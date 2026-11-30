@@ -18,6 +18,13 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Reference installed plugins from the `@` menu**: the combined menu now
+  lists installed plugin bundles after files and sessions. Picking one inserts
+  the canonical `@[title](dsh-plugin:package-name)` mention as an atomic chip;
+  the host appends the bounded plugin metadata message before the model step.
+  Plugin mentions collapse to their title in transcripts and are display-only
+  locally. (rationale: [postmortem/192](postmortem/192-plugin-mentions.md))
+
 - **Switch services through an explicit connection lifecycle**: connect waits
   for authentication, core baselines and a session snapshot; disconnect protects
   unsent work, retires old buffers, cancels reads and clears service state while

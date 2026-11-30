@@ -1228,6 +1228,54 @@
         (should (eq (aref (cdr (assq 'submittedAttachments args)) 0)
                     (car parts)))))))
 
+(ert-deftest dsh-emacs-test-protocol-inbound-session-reference-candidates ()
+  :tags '(dsh-unit)
+  (let ((candidate
+         (dsh-protocol-session-reference-candidate--from-alist
+          '((sessionId . "s1") (label . "Talk")
+            (sameWorkspace . :json-false)
+            (mention . "@[Talk](dsh-session:eyJpZCI6InMxIn0)")))))
+    (ert-info ((format "%s" "session-candidate-false-normalized"))
+      (should (equal (dsh-protocol-session-reference-candidate-session-id
+                      candidate)
+                     "s1"))
+      (should-not (dsh-protocol-session-reference-candidate-same-workspace
+                   candidate))))
+  (let ((candidate
+         (dsh-protocol-session-reference-candidate--from-alist
+          '((sameWorkspace . t)))))
+    (ert-info ((format "%s" "session-candidate-true-kept"))
+      (should (dsh-protocol-session-reference-candidate-same-workspace
+               candidate)))))
+
+(ert-deftest dsh-emacs-test-protocol-inbound-plugin-reference-candidates ()
+  :tags '(dsh-unit)
+  (let ((candidate
+         (dsh-protocol-plugin-reference-candidate--from-alist
+          '((name . "@scope/dsh-plugin-x")
+            (version . "1.2.3")
+            (installed . t)
+            (meta . ((title . ((en . "X Plugin") (zh . "X 插件")))))))))
+    (ert-info ((format "%s" "plugin-candidate-decoded"))
+      (should (equal (dsh-protocol-plugin-reference-candidate-name candidate)
+                     "@scope/dsh-plugin-x"))
+      (should (equal (dsh-protocol-plugin-reference-candidate-version candidate)
+                     "1.2.3"))
+      (should (eq (dsh-protocol-plugin-reference-candidate-installed candidate)
+                  t))
+      (should (equal (dsh-protocol-plugin-reference-candidate-title candidate)
+                     '((en . "X Plugin") (zh . "X 插件"))))))
+  (let ((candidate
+         (dsh-protocol-plugin-reference-candidate--from-alist
+          '((name . "bare") (installed . :json-false)))))
+    (ert-info ((format "%s" "plugin-candidate-missing-fields"))
+      (should (equal (dsh-protocol-plugin-reference-candidate-name candidate)
+                     "bare"))
+      (should-not (dsh-protocol-plugin-reference-candidate-installed
+                   candidate))
+      (should (null (dsh-protocol-plugin-reference-candidate-title candidate)))
+      (should (null (dsh-protocol-plugin-reference-candidate-version candidate))))))
+
 (ert-deftest dsh-emacs-test-protocol-outbound-reference-query-request ()
   :tags '(dsh-unit)
   (dolist (case '(("" "{\"agentId\":\"s\",\"query\":\"\"}")

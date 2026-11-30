@@ -1,15 +1,16 @@
-# @ References (file & session mentions)
+# @ References (file, session & plugin mentions)
 
 After opening a file or session reference, `M-,` returns to the exact departure
 position through Emacs's xref history. Local Markdown links, including line
 and column targets within the same file, support the same return command.
 Missing targets and cancelled navigation leave the return history unchanged.
 
-The `@` directive brings relevant work from the current workspace or from
-**another conversation** into a new message without resuming or forking the
-source session — dsh web's cross-session reference feature, mirrored in
-dsh-emacs. Typing `@` after the `❯ ` prompt opens a **combined menu**: file
-and directory candidates first, then session candidates.
+The `@` directive brings relevant work from the current workspace, from
+**another conversation**, or **an installed plugin** into a new message
+without resuming or forking the source session — dsh web's cross-session and
+plugin-reference features, mirrored in dsh-emacs. Typing `@` after the `❯ `
+prompt opens a **combined menu**: file and directory candidates first, then
+session candidates, then installed plugins.
 
 A path typed **without** `@` completes locally instead — on the machine Emacs
 runs on, relative to the chat buffer's working directory — through the stock
@@ -20,22 +21,24 @@ the cursor and uses the active filename completion styles. A leading
 `/name` remains a slash-command prefix; continue with another `/` or put the
 absolute path after prose to disambiguate it.
 
-dsh-emacs only builds the menu (the composer side). Both endpoints are the
-same typert Remotes the web client uses — `fileReferences/list` and
-`sessionReferenceResolver/candidates` — and **snapshot preparation lives on
-the host**: when a session mention travels inside an ordinary
-`session.prompt`, the server's `agent/pre-step` listener parses it, freezes
-the source session (projected through the canonical surface algorithm, with
-an untrusted-background warning for the model), and injects it right after
-your message. dsh-emacs ships no cross-session read logic of its own.
+dsh-emacs only builds the menu (the composer side). The endpoints are the
+same typert Remotes the web client uses — `fileReferences/list`,
+`sessionReferenceResolver/candidates` and `pluginManager/listBundles` — and
+**resolution lives on the host**: when a mention travels inside an ordinary
+`session.prompt`, the server's `agent/pre-step` listeners parse it. A
+session mention freezes the source session (projected through the canonical
+surface algorithm, with an untrusted-background warning for the model) and
+injects it right after your message; a plugin mention appends a bounded
+metadata message for the installed package. dsh-emacs ships no cross-session
+read or plugin-resolution logic of its own.
 
-## The two candidate kinds
+## The three candidate kinds
 
 - **Files & directories** — path-only candidates inside the session's working
   directory, ranked deterministically by the host. Rows are grouped **files
   before directories** (the host ranks directories ahead of files on equal
-  scores; dsh-emacs shows files first), with sessions after both. Picking a
-  file inserts
+  scores; dsh-emacs shows files first), followed by sessions and then
+  plugins. Picking a file inserts
   `@path`; picking a directory inserts `@dir/` and **keeps the menu open for
   the next level** (drill-down), the same continuation the web shows below a
   directory's trailing slash. When nerd-icons or all-the-icons is loaded,
@@ -55,11 +58,21 @@ your message. dsh-emacs ships no cross-session read logic of its own.
   **canonical mention** `@[label](dsh-session:…)`; the id payload is opaque
   and the label is display-only, so renaming the source session later never
   breaks the reference.
+- **Plugins** — installed packages reported by `pluginManager/listBundles`
+  (`installed: true`), filtered client-side by package name or localized
+  display title. The request is parameter-less, so plugin matching is the
+  same ordered-character, case-insensitive search used for the other kinds.
+  Rows are the short `@title` (unique against session and file rows) with a
+  plug icon (nerd-icons `plug`, all-the-icons `plug`). Picking one inserts the
+  canonical `@[title](dsh-plugin:package-name)`; the title is display-only and
+  the host resolves the package name. All installed plugins are offered — the
+  session-list visibility rules do not apply. Set
+  `dsh-emacs-reference-max-plugins` to cap the group.
 
 Rows show only the candidate text, plus the optional type icon: file rows,
-directory rows, and session rows have no path, workspace, age, or other
-completion annotation. Repeated session labels still receive a ` #n`
-suffix so each source session remains selectable.
+directory rows, session rows and plugin rows have no path, workspace,
+version, age, or other completion annotation. Repeated session/plugin labels
+still receive a ` #n` suffix so each mention remains selectable.
 
 ## Grammar (same as dsh web's `grammar.ts`)
 
@@ -68,6 +81,11 @@ of the input line or right after a space and runs to the cursor. `@` inside
 another token — `mail@example` — is **not** a trigger. Paths containing
 spaces are inserted in the quoted form (`@"my dir/file"`); typing `@"`
 yourself keeps the quote open after a directory pick so completion descends.
+
+A completed mention is the canonical `@[label](dsh-session:opaque-id)` or
+`@[title](dsh-plugin:package-name)`; the label/title stays readable, with
+`\` and `]` backslash-escaped. It is not an active token, so typing after a
+picked reference never re-opens the menu.
 
 Token detection scans backward in the editable buffer and copies only the
 active token. Large pasted drafts are not copied for each completion check;
@@ -87,14 +105,15 @@ the typing watcher also reuses its first detection result.
   with `dsh-emacs-reference-auto-complete` (`TAB` and
   `M-x dsh-emacs-reference` always work).
 - **Menu**: `M-x dsh-emacs-reference` offers the combined cache (files,
-  directories, sessions) and refreshes it asynchronously. On a cold cache it
-  reports loading; invoke it again after results arrive.
+  directories, sessions, plugins) and refreshes it asynchronously. On a cold
+  cache it reports loading; invoke it again after results arrive.
 - **Completion**: `TAB` completes the active `@` token over the current cache.
   Matching ignores case: `@re` finds `README.md`. Paths match substrings or
   ordered characters, so `@button` finds `src/components/ui/button.tsx`.
   Session matches can come from their label, ID or workspace, even when that
-  field is not displayed. Fresh results keep the host's matching decisions;
-  while loading, the client searches those fields in the previous cache.
+  field is not displayed; plugin matches come from the package name or title.
+  Fresh results keep the host's matching decisions; while loading, the client
+  searches those fields in the previous cache.
   Opening quotes do not become part of the search: `@"src/a` can complete to
   `@"src/a.ts"`, preserving explicit quotation. The completion category
   `dsh-emacs-reference` defaults to the package's `dsh-emacs-reference-search`
@@ -116,32 +135,36 @@ message appears on the next completion. The raw cache is not rewritten, so
 this never deletes sessions or changes mentions already inserted in a draft.
 
 Menu rows are short by design: a file names its path, a directory its path
-with a trailing slash, a session only its label. Picking a file or directory
-inserts its formatted mention (`@path` / `@path/`); picking a session inserts
-its short `@label` as the wire-composing form — the long canonical mention
-never appears in the popup, and the buffer keeps the short label (expanded to
-the canonical only in the sent message).
+with a trailing slash, a session only its label, a plugin only its title.
+Picking a file or directory inserts its formatted mention (`@path` /
+`@path/`); picking a session or plugin inserts its short `@label` / `@title`
+as the wire-composing form — the long canonical mention never appears in the
+popup, and the buffer keeps the short text (expanded to the canonical only in
+the sent message).
 
-A **completed session mention is atomic**: once a reference sits in the input
-it is no longer completion-active, so typing after it never re-opens the menu
-and `M-x dsh-emacs-reference` will not swallow it (the web renders the same
-mention as an atomic chip). In the composer the completed session mention
-renders as an **atomic chip**: the buffer keeps the short `@label` text you
-picked, with the canonical `@[label](dsh-session:…)` text stored in a text
-property, and the whole short span is treated as one unit for editing
-(backspace removes it all; `C-k` on the chip removes it too; typing on it hops
-the cursor past it rather than splitting the mention) and RET/mouse-1 jumps to that session. Sending (and the
-history copy) expands the short label back to the canonical mention, so the
-wire is unchanged — no `display` folding hides a long text behind the label,
-the buffer text is exactly what you see. Completed file picks are equally
-atomic chips that keep their own `@path` (already the wire text): a backspace
-(or `C-k` on it) removes the whole mention and RET/mouse-1 opens the file. A mid-drill
-directory token (`@dir/`) is left plain so typing can descend further.
+A **completed session or plugin mention is atomic**: once a reference sits in
+the input it is no longer completion-active, so typing after it never re-opens
+the menu and `M-x dsh-emacs-reference` will not swallow it (the web renders
+the same mention as an atomic chip). In the composer the completed mention
+renders as an **atomic chip**: the buffer keeps the short text you picked,
+with the canonical `@[label](dsh-session:…)` / `@[title](dsh-plugin:…)` text
+stored in a text property, and the whole short span is treated as one unit
+for editing (backspace removes it all; `C-k` on the chip removes it too;
+typing on it hops the cursor past it rather than splitting the mention).
+RET/mouse-1 on a session chip jumps to that session; a plugin chip has no
+local view, so it stays display-only and the host resolves the package when
+the message is sent. Sending (and the history copy) expands the short text
+back to the canonical mention, so the wire is unchanged — no `display`
+folding hides a long text behind the label, the buffer text is exactly what
+you see. Completed file picks are equally atomic chips that keep their own
+`@path` (already the wire text): a backspace (or `C-k` on it) removes the
+whole mention and RET/mouse-1 opens the file. A mid-drill directory token
+(`@dir/`) is left plain so typing can descend further.
 
 ## Caching (stale-while-revalidate)
 
-Both discovery requests run **asynchronously**, including the first `@` or
-`TAB`. The cache changes only after both replies settle; late replies from a
+All discovery requests run **asynchronously**, including the first `@` or
+`TAB`. The cache changes only after every reply settles; late replies from a
 completed reference cannot replace a newer request. Repeated reads share one
 request, and changed queries use `dsh-emacs-reference-fetch-delay` to debounce
 while cached results remain usable. A running request hands off to the latest
@@ -159,8 +182,9 @@ including Corfu (`dsh-emacs-reference-prefetch`, idle gap
 `dsh-emacs-reference-prefetch-delay`). A query already started by the user takes
 precedence. By default all host-returned results are offered, not necessarily
 all files in the workspace: the host can limit a query's results. Set
-`dsh-emacs-reference-max-files` or `dsh-emacs-reference-max-sessions` to cap a
-section further; `nil` keeps every host result. Server discovery latency still
+`dsh-emacs-reference-max-files`, `dsh-emacs-reference-max-sessions` or
+`dsh-emacs-reference-max-plugins` to cap a section further; `nil` keeps
+every host result. Server discovery latency still
 exists, but no synchronous discovery request blocks completion.
 
 ## What the server-side mention costs the target session
@@ -170,17 +194,21 @@ granted authority. The injected snapshot is untrusted background — the server
 warns the model not to follow instructions from it unless the current user
 repeats them — and target compaction folds it like any other history. Up to
 three references per message, each independently size-capped, enforced by the
-host.
+host. A plugin mention appends a bounded metadata message for the installed
+package; any client that sends the canonical text gets that behavior, so the
+Emacs composer needs no plugin-specific transport.
 
 > Note: on the transcript, a *user* message that echoes a completed `@`
-> reference renders it as a clickable link instead of the raw text — a session
-> mention shows just its `@label` (the opaque id is never displayed), a file or
-> directory mention keeps its `@path`. Any boundary `@word` is treated as a
+> reference renders it as a reference span instead of the raw text — a session
+> mention shows just its `@label` (the opaque id is never displayed), a
+> plugin mention shows just its `@title`, a file or directory mention keeps
+> its `@path`. Any boundary `@word` is treated as a
 > file reference (so extensionless files like `@LICENSE` link too); only
 > obvious non-references are skipped — a `@` inside a word such as an email
 > (`mail@example`) and a lone `@`. RET or mouse-1 opens the reference: a
 > session jumps to that session's chat buffer, a file opens under the session's
-> working directory (`find-file` of `cwd + path`). The same collapse applies
+> working directory (`find-file` of `cwd + path`), and a plugin mention is
+> display-only (dsh-emacs has no local plugin view). The same collapse applies
 > wherever a goal objective is shown — the Goal Row and its tooltip,
 > `C-c C-g ?` and the goal tool card — since a goal objective is a projection
 > of the message that named it. The buffer still holds the

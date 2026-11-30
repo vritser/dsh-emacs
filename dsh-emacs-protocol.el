@@ -1201,8 +1201,9 @@ in the same next-turn-then-next-step order."
 
 ;; `fileReferences/list' VALUE is a bare array of path-only candidates;
 ;; `sessionReferenceResolver/candidates' a bare array of mention-carrying
-;; candidates.  Both are mapped with `dsh-protocol--list' + the matching
-;; --from-alist constructor, the same pattern as `commands.list'.
+;; candidates; `pluginManager/listBundles' a parameter-less bare array of
+;; installed/missing bundle rows.  All are mapped with `dsh-protocol--list' +
+;; the matching --from-alist constructor, the same pattern as `commands.list'.
 
 (cl-defstruct (dsh-protocol-file-reference-candidate
                (:constructor dsh-protocol-file-reference-candidate--from-alist
@@ -1223,7 +1224,9 @@ PATH is the user-facing path inside the session cwd, KIND \\='file or
                               (session-id (cdr (assq 'sessionId alist)))
                               (label (cdr (assq 'label alist)))
                               (cwd (cdr (assq 'cwd alist)))
-                              (same-workspace (cdr (assq 'sameWorkspace alist)))
+                              (same-workspace
+                               (dsh-protocol--boolean
+                                (cdr (assq 'sameWorkspace alist))))
                               (created-at (cdr (assq 'createdAt alist)))
                               (mention (cdr (assq 'mention alist))))))
   "One `sessionReferenceResolver/candidates' item.
@@ -1238,6 +1241,29 @@ canonical `@[label](dsh-session:...)' prompt text the client inserts."
   same-workspace
   created-at
   mention)
+
+(cl-defstruct (dsh-protocol-plugin-reference-candidate
+               (:constructor dsh-protocol-plugin-reference-candidate--from-alist
+                             (alist
+                              &aux
+                              (name (dsh-protocol--field 'name alist))
+                              (version (dsh-protocol--field 'version alist))
+                              (installed
+                               (dsh-protocol--boolean
+                                (dsh-protocol--field 'installed alist)))
+                              (title (dsh-protocol--field
+                                      'title
+                                      (dsh-protocol--field 'meta alist))))))
+  "One `pluginManager/listBundles' item.
+NAME is the package name (the `dsh-plugin:' URI payload), VERSION the
+released version when one is readable, INSTALLED whether the profile
+declares the package (a strict boolean), and TITLE the package's localized
+display text: a string or a locale-keyed alist (see the harness's
+`LocalizedText')."
+  name
+  version
+  installed
+  title)
 
 ;; ---------------------------------------------------------------------------
 ;; goal projection (§9 `goal` cell) — parsed for the Composer Goal Row

@@ -130,9 +130,10 @@ and cached Git detection. See [Mode-line](docs/modeline.md).
 
 ### References, commands, and attachments
 
-- **`@` references** select server-side files, directories, or sessions.
-  Discovery runs in the background; Corfu refreshes as results arrive, while
-  other frontends may need another `TAB`. See [@ references](docs/reference.md).
+- **`@` references** select server-side files, directories, sessions, or
+  installed plugins. Discovery runs in the background; Corfu refreshes as
+  results arrive, while other frontends may need another `TAB`. See
+  [@ references](docs/reference.md).
 - **`/` commands and skills** complete with `TAB`, including after a space
   inside a message. Use `/plan` for plan mode and `/plan off` to leave it.
   Submitted plans open in a review buffer. See

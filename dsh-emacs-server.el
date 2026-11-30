@@ -1011,6 +1011,7 @@ pending writes block disconnect.  Stop alone still settles expired responses."
                                              "commands/list" "skills/list" "job/list"
                                              "agentPresets/list" "fileReferences/list"
                                              "sessionReferenceResolver/candidates"
+                                             "pluginManager/listBundles"
                                              "permissionPresets/catalog"
                                              "llm/listConfigurableProviders"
                                              "credentials/describe" "settings/describe")))))

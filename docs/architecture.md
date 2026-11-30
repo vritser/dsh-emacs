@@ -26,7 +26,7 @@ dsh-emacs/
 ├── dsh-emacs-command.el      # Slash surface: commands/list + commands/execute, "/" completion and menu
 ├── dsh-emacs-skill.el        # Skill catalog (skills/list) and /name gestures
 ├── dsh-emacs-shell.el        # Client-side `!command` shell commands (local execution)
-├── dsh-emacs-reference.el    # @ reference completion, chips and navigation
+├── dsh-emacs-reference.el    # @ file/session/plugin completion, chips and navigation
 ├── dsh-emacs-input.el        # Input geometry, editing/undo, completion and prompt history
 ├── dsh-emacs-composer.el     # Composer chrome: Next Message and Goal rows above the input
 ├── dsh-emacs-reload.el       # Local source reload and bounded presentation refresh
@@ -727,11 +727,14 @@ content encoders; feature modules do not construct their wire fields.
 
 Command catalog reads and execution keep flat `agentId` arguments, without a
 `request` wrapper. The execute encoder owns the required `submittedAttachments`
-array, preserving resolved parts and using `[]` for text-only commands. Both
-reference discovery endpoints share `dsh-protocol-reference-query-request` for
-flat `agentId` / `query` arguments, including the empty warm-up query. Command
-admission, sync/async catalogs, reference generations and callback settlement
-remain with their feature modules.
+array, preserving resolved parts and using `[]` for text-only commands. The
+file and session reference endpoints share
+`dsh-protocol-reference-query-request` for flat `agentId` / `query` arguments,
+including the empty warm-up query; the parameter-less
+`pluginManager/listBundles` reply decodes through
+`dsh-protocol-plugin-reference-candidate`. Command admission, sync/async
+catalogs, reference generations and callback settlement remain with their
+feature modules.
 
 Interaction encoders own the flat `$events/result` envelope, timed wait/late
 answer arguments, answer rows and explicit result/rejected/next outcomes.

@@ -1148,7 +1148,7 @@ input-area draft (which carries no such property) is not counted."
       ;; Cursor at the input end: nothing to delete, so input and chip stay and
       ;; the separator newline survives
       (insert "@My Talk")
-      (dsh-emacs-reference--session-chip (point-min) (point) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (point) canon 'session nil)
       (insert "\n")                   ; structural separator newline (mode-line)
       (goto-char (1- (point-max)))
       (kill-line)
@@ -1162,7 +1162,7 @@ input-area draft (which carries no such property) is not counted."
       (insert "say ")
       (let ((chip-start (point)))
         (insert "@My Talk")
-        (dsh-emacs-reference--session-chip chip-start (point) canon))
+        (dsh-emacs-reference--mention-chip chip-start (point) canon 'session nil))
       (insert "\n")
       (goto-char (1+ (point-min)))    ; cursor inside "say " (after 's')
       (kill-line)

@@ -19,8 +19,17 @@
               dsh-emacs--reference-fetch-gen 0
               dsh-emacs--reference-files nil
               dsh-emacs--reference-sessions nil
+              dsh-emacs--reference-plugins nil
               dsh-emacs--reference-fetch-timer nil
               dsh-emacs--reference-pop-token nil))
+
+(defun dsh-test-reference--rpc-call (calls method)
+  "The recorded RPC CALLS entry for METHOD, or nil."
+  (cl-find method calls :key #'car :test #'equal))
+
+(defun dsh-test-reference--rpc-callback (calls method)
+  "The recorded RPC callback for METHOD in CALLS, or nil."
+  (nth 2 (dsh-test-reference--rpc-call calls method)))
 
 ;; A short @ token must not copy the entire preceding draft on each keypress.
 (ert-deftest dsh-emacs-test-reference-active-token-copies-only-the-token ()
@@ -147,33 +156,94 @@
       (should (equal (plist-get (cdr (car entries)) :session-id) "s1"))
       (should (equal (plist-get (cdr (car entries)) :same-workspace) t)))))
 
-;; --- combine: by default keep all files and sessions returned by the host ---
+;; --- collect-plugins: installed bundles only, localized title resolution and
+;; the canonical `@[title](dsh-plugin:name)' mention ---
+(ert-deftest dsh-emacs-test-reference-collect-plugins-titles-and-filter ()
+  :tags '(dsh-unit)
+  (let ((entries
+         (dsh-emacs-reference--collect-plugins
+          [((name . "dsh-plugin-a") (version . "1.0.0") (installed . t)
+            (meta . ((title . "Alpha"))))
+           ((name . "dsh-plugin-b") (installed . :json-false)
+            (meta . ((title . "Beta"))))
+           ((name . "dsh-plugin-c") (installed . t))
+           ((name . "@scope/dsh-plugin-d") (installed . t)
+            (meta . ((title . ((en . "Delta") (zh . "德尔塔"))))))
+           ((name . "@scope/dsh-plugin-e") (installed . t)
+            (meta . ((title . ((zh . "Epsilon"))))))
+           ((name . "dsh-plugin-f") (installed . t)
+            (meta . ((title . "F]G\\H"))))]
+          "")))
+    (ert-info ((format "%s" "collect-plugins-installed-and-titles"))
+      (should (equal (mapcar #'car entries)
+                     '("@[Alpha](dsh-plugin:dsh-plugin-a)"
+                       "@[dsh-plugin-c](dsh-plugin:dsh-plugin-c)"
+                       "@[Delta](dsh-plugin:@scope/dsh-plugin-d)"
+                       "@[Epsilon](dsh-plugin:@scope/dsh-plugin-e)"
+                       "@[F\\]G\\\\H](dsh-plugin:dsh-plugin-f)"))))
+    (ert-info ((format "%s" "collect-plugins-props"))
+      (let ((props (cdr (car entries))))
+        (should (eq (plist-get props :kind) 'plugin))
+        (should (equal (plist-get props :label) "Alpha"))
+        (should (equal (plist-get props :plugin-name) "dsh-plugin-a"))))
+    (ert-info ((format "%s" "collect-plugins-query-filters-name-and-title"))
+      (should (equal (mapcar #'car
+                             (dsh-emacs-reference--collect-plugins
+                              [((name . "dsh-plugin-a") (installed . t)
+                                (meta . ((title . "Alpha"))))
+                               ((name . "other") (installed . t)
+                                (meta . ((title . "Beta"))))]
+                              "alp"))
+                     '("@[Alpha](dsh-plugin:dsh-plugin-a)")))
+      (should (equal (mapcar #'car
+                             (dsh-emacs-reference--collect-plugins
+                              [((name . "dsh-plugin-a") (installed . t)
+                                (meta . ((title . "Alpha"))))]
+                              "OTHER"))
+                     nil)))
+    (ert-info ((format "%s" "collect-plugins-empty-english-falls-through"))
+      (should (equal (mapcar #'car
+                             (dsh-emacs-reference--collect-plugins
+                              [((name . "dsh-plugin-empty") (installed . t)
+                                (meta . ((title . ((en . "") (zh . "空"))))))]
+                              ""))
+                     '("@[空](dsh-plugin:dsh-plugin-empty)"))))))
+
+;; --- combine: by default keep all candidates returned by the host ---
 (ert-deftest dsh-emacs-test-reference-combine-default-keeps-all-candidates ()
   :tags '(dsh-unit)
   (let* ((dsh-emacs-reference-max-files nil)
          (dsh-emacs-reference-max-sessions nil)
+         (dsh-emacs-reference-max-plugins nil)
          (files (list (cons "@a" '(:kind file))
                       (cons "@b" '(:kind directory))
                       (cons "@c" '(:kind file))))
          (sessions (list (cons "@s1" '(:kind session))
-                         (cons "@s2" '(:kind session)))))
+                         (cons "@s2" '(:kind session))))
+         (plugins (list (cons "@[p1](dsh-plugin:p1)" '(:kind plugin))
+                        (cons "@[p2](dsh-plugin:p2)" '(:kind plugin)))))
     (ert-info ((format "%s" "combine-default-keeps-all-candidates"))
-      (should (= 5 (length (dsh-emacs-reference--combine files sessions)))))))
+      (should (= 7 (length (dsh-emacs-reference--combine
+                            files sessions plugins)))))))
 
 ;; --- combine: files first, sessions after, each truncated to its cap ---
 (ert-deftest dsh-emacs-test-reference-combine-order-and-caps ()
   :tags '(dsh-unit)
   (let* ((dsh-emacs-reference-max-files 2)
          (dsh-emacs-reference-max-sessions 1)
+         (dsh-emacs-reference-max-plugins 1)
          (files (list (cons "@a" '(:kind file :path "a"))
                       (cons "@b" '(:kind file :path "b"))
                       (cons "@c" '(:kind file :path "c"))))
          (sessions (list (cons "@[s1](dsh-session:x)" '(:kind session))
                          (cons "@[s2](dsh-session:y)" '(:kind session))))
-         (combined (dsh-emacs-reference--combine files sessions)))
+         (plugins (list (cons "@[p1](dsh-plugin:p1)" '(:kind plugin))
+                        (cons "@[p2](dsh-plugin:p2)" '(:kind plugin))))
+         (combined (dsh-emacs-reference--combine files sessions plugins)))
     (ert-info ((format "%s" "combine-order-and-caps"))
       (should (equal (mapcar #'car combined)
-                     '("@a" "@b" "@[s1](dsh-session:x)"))))))
+                     '("@a" "@b" "@[s1](dsh-session:x)"
+                       "@[p1](dsh-plugin:p1)"))))))
 
 ;; --- M-x menu: use the ordered completion helper so the framework does not
 ;; reorder by text ---
@@ -247,6 +317,44 @@
                          "hi @Design"))
           (should (equal (dsh-emacs--get-input)
                          (concat "hi " mention))))))))
+
+(ert-deftest dsh-emacs-test-reference-plugin-menu-pick-expands-canonical ()
+  :tags '(dsh-unit)
+  (let* ((mention "@[Read Plugin](dsh-plugin:dsh-plugin-read)")
+         (entries (list (cons mention
+                              '(:kind plugin :label "Read Plugin"
+                                      :plugin-name "dsh-plugin-read"))))
+         (pick "Read Plugin"))
+    (with-temp-buffer
+      (dsh-test-reference-reset)
+      (insert "hi @re")
+      (setq-local dsh-emacs--input-marker (point-min-marker))
+      (goto-char (point-max))
+      (setq dsh-emacs--reference-query ""
+            dsh-emacs--reference-candidates entries)
+      (ert-info ((format "%s" "plugin-menu-row-is-short-title"))
+        (should (equal (mapcar #'car (dsh-emacs-reference--display-pairs))
+                       '("Read Plugin"))))
+      (cl-letf (((symbol-function 'dsh-emacs-server-ensure) (lambda () nil))
+                ((symbol-function 'dsh-emacs--active-session-id)
+                 (lambda () "sess"))
+                ((symbol-function 'dsh-emacs-reference--require-cache)
+                 (lambda (&rest _) t))
+                ((symbol-function 'dsh-emacs-ui--completing-read-ordered)
+                 (lambda (_prompt _coll &rest _args) pick)))
+        (dsh-emacs-reference)
+        (ert-info ((format "%s" "plugin-menu-pick-keeps-short-title"))
+          (should (equal (buffer-substring-no-properties
+                          (point-min) (point-max))
+                         "hi @Read Plugin"))
+          (should (equal (dsh-emacs--get-input)
+                         (concat "hi " mention))))
+        (ert-info ((format "%s" "plugin-menu-pick-is-atomic-chip"))
+          (should (get-text-property (- (point) (length "@Read Plugin"))
+                                     'dsh-emacs-reference-chip))
+          (should (null (get-text-property
+                         (- (point) (length "@Read Plugin"))
+                         'dsh-emacs-reference-ref))))))))
 
 (ert-deftest dsh-emacs-test-reference-refresh-updates-only-current-corfu ()
   :tags '(dsh-unit)
@@ -369,7 +477,7 @@
                 (should-not fetched)))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
-(ert-deftest dsh-emacs-test-reference-fetch-waits-for-both-slices ()
+(ert-deftest dsh-emacs-test-reference-fetch-waits-for-all-slices ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-test-reference-reset)
@@ -381,16 +489,25 @@
                  #'ignore))
         (setq dsh-emacs--reference-requested "read")
         (dsh-emacs-reference--fetch-query "sess" "read")
+        (should (= 3 (length callbacks)))
         (funcall (cdr (assoc "fileReferences/list" callbacks))
                  t [((path . "README.md") (kind . "file"))])
         (should dsh-emacs--reference-inflight)
         (should-not dsh-emacs--reference-query)
         (funcall (cdr (assoc "sessionReferenceResolver/candidates" callbacks))
                  t [])
+        (should dsh-emacs--reference-inflight)
+        (should-not dsh-emacs--reference-query)
+        (funcall (cdr (assoc "pluginManager/listBundles" callbacks))
+                 t [((name . "dsh-plugin-read-helper")
+                     (version . "1.2.3")
+                     (installed . t)
+                     (meta . ((title . "Read Helper"))))])
         (should-not dsh-emacs--reference-inflight)
         (should (equal dsh-emacs--reference-query "read"))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates)
-                       '("@README.md")))))))
+                       '("@README.md"
+                         "@[Read Helper](dsh-plugin:dsh-plugin-read-helper)")))))))
 
 (ert-deftest dsh-emacs-test-reference-native-matching-and-live-results ()
   :tags '(dsh-unit)
@@ -430,9 +547,9 @@
                              (if (string-prefix-p "@\"" input)
                                  "@\"src/button.ts\"" "@src/button.ts"))))))))))
 
-;; --- fetch-query: two remotes concurrently, install the cache after both
-;; slices land ---
-(ert-deftest dsh-emacs-test-reference-fetch-query-both-remotes-called ()
+;; --- fetch-query: all remotes concurrently, install the cache after every
+;; slice lands ---
+(ert-deftest dsh-emacs-test-reference-fetch-query-all-remotes-called ()
   :tags '(dsh-unit)
   (let ((rpc-calls nil))
     (with-temp-buffer
@@ -447,24 +564,34 @@
                      (funcall cb t [((sessionId . "s1") (label . "T")
                                      (mention
                                       . "@[T](dsh-session:cyJpZCI6InMxIn0)"))]))
+                    ((string= method "pluginManager/listBundles")
+                     (funcall cb t [((name . "dsh-plugin-read")
+                                     (version . "0.1.0")
+                                     (installed . t)
+                                     (meta . ((title . "Read Plugin"))))]))
                     (t (funcall cb nil nil))))))
         (setq dsh-emacs--reference-requested "re")
         (dsh-emacs-reference--fetch-query "sess" "re"))
-      (ert-info ((format "%s" "fetch-query-both-remotes-called"))
-        (should (= 2 (length rpc-calls)))
+      (ert-info ((format "%s" "fetch-query-all-remotes-called"))
+        (should (= 3 (length rpc-calls)))
         (should (cl-every (lambda (m) (member m '("fileReferences/list"
-                                                  "sessionReferenceResolver/candidates")))
+                                                  "sessionReferenceResolver/candidates"
+                                                  "pluginManager/listBundles")))
                           (mapcar #'car rpc-calls))))
       (ert-info ((format "%s" "fetch-query-wire-args-flat"))
         (dolist (method '("fileReferences/list"
                           "sessionReferenceResolver/candidates"))
-          (should (equal (cadr (assoc method rpc-calls))
-                         '((agentId . "sess") (query . "re"))))))
+          (should (equal (cadr (dsh-test-reference--rpc-call
+                                rpc-calls method))
+                         '((agentId . "sess") (query . "re")))))
+        (should (null (cadr (dsh-test-reference--rpc-call
+                             rpc-calls "pluginManager/listBundles")))))
       (ert-info ((format "%s" "fetch-query-installs-cache"))
         (should (equal dsh-emacs--reference-query "re"))
         (should (null dsh-emacs--reference-inflight))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates)
-                       '("@README.md" "@[T](dsh-session:cyJpZCI6InMxIn0)")))))))
+                       '("@README.md" "@[T](dsh-session:cyJpZCI6InMxIn0)"
+                         "@[Read Plugin](dsh-plugin:dsh-plugin-read)")))))))
 
 (ert-deftest dsh-emacs-test-reference-require-cache-is-nonblocking ()
   :tags '(dsh-unit)
@@ -483,14 +610,15 @@
                    (push (list method params) calls)
                    (push (cons method cb) callbacks))))
         (should-not (dsh-emacs-reference--require-cache "sess" ""))
-        (should (= (length calls) 2))
+        (should (= (length calls) 3))
         (should dsh-emacs--reference-inflight)
         (funcall (cdr (assoc "fileReferences/list" callbacks))
                  t [((path . "F") (kind . "file"))])
         (funcall (cdr (assoc "sessionReferenceResolver/candidates" callbacks)) t [])
+        (funcall (cdr (assoc "pluginManager/listBundles" callbacks)) t [])
         (should (equal dsh-emacs--reference-query ""))
         (should (dsh-emacs-reference--require-cache "sess" "F2"))
-        (should (= (length calls) 4))
+        (should (= (length calls) 6))
         (should (equal dsh-emacs--reference-requested "F2"))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates) '("@F")))))))
 
@@ -517,7 +645,7 @@
                                  ((path . "b.ts") (kind . "file"))]
                               [])))))
         (should (dsh-emacs-reference--require-cache "sess" ""))
-        (should (= (length calls) 2))
+        (should (= (length calls) 3))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates)
                        '("@a.ts" "@b.ts")))))))
 
@@ -546,9 +674,9 @@
                         (dsh-emacs--reference-candidates nil))
                     (null (dsh-emacs-reference--require-cache "sess" "re2")))))))))
 
-;; --- session-rows: session row short label + duplicate-name disambiguation
+;; --- mention-rows: short label + duplicate-name disambiguation
 ;; (mention stays in the cache) ---
-(ert-deftest dsh-emacs-test-reference-session-rows-short-and-unique ()
+(ert-deftest dsh-emacs-test-reference-mention-rows-short-and-unique ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--reference-candidates
          (list (cons "@README.md" '(:kind file :path "README.md"))
@@ -556,14 +684,14 @@
                      '(:kind session :label "My Talk" :session-id "s1"))
                (cons "@[My Talk](dsh-session:cyJpZCI6InMyIn0)"
                      '(:kind session :label "My Talk" :session-id "s2")))))
-    (ert-info ((format "%s" "session-rows-short-and-unique"))
-      (should (equal (dsh-emacs-reference--session-rows)
+    (ert-info ((format "%s" "mention-rows-short-and-unique"))
+      (should (equal (dsh-emacs-reference--mention-rows)
                      '(("@My Talk" . "@[My Talk](dsh-session:cyJpZCI6InMxIn0)")
                        ("@My Talk #2" . "@[My Talk](dsh-session:cyJpZCI6InMyIn0)")))))))
 
-;; --- session-rows: a literal suffix in a label cannot collide with a generated
+;; --- mention-rows: a literal suffix in a label cannot collide with a generated
 ;; suffix row; every final row still resolves to its own session in the cache ---
-(ert-deftest dsh-emacs-test-reference-session-rows-suffixed-label-collision ()
+(ert-deftest dsh-emacs-test-reference-mention-rows-suffixed-label-collision ()
   :tags '(dsh-unit)
   (let* ((entries
           (mapcar (lambda (spec)
@@ -576,8 +704,8 @@
                     ("s2" "same")
                     ("s3" "same #2"))))
          (dsh-emacs--reference-candidates entries)
-         (rows (dsh-emacs-reference--session-rows)))
-    (ert-info ((format "%s" "session-rows-suffixed-label-collision"))
+         (rows (dsh-emacs-reference--mention-rows)))
+    (ert-info ((format "%s" "mention-rows-suffixed-label-collision"))
       (should (equal (mapcar #'car rows)
                      '("@same" "@same #2" "@same #2 #2")))
       (should (= (length rows)
@@ -594,9 +722,9 @@
       (should-not (eq (dsh-emacs-reference--entry-for "@same #2 #2")
                       (nth 1 entries))))))
 
-;; --- session-rows: a session label that spells a file path cannot take the
+;; --- mention-rows: a session label that spells a file path cannot take the
 ;; file's row; each row still resolves to its own cache entry ---
-(ert-deftest dsh-emacs-test-reference-session-rows-avoid-file-rows ()
+(ert-deftest dsh-emacs-test-reference-mention-rows-avoid-file-rows ()
   :tags '(dsh-unit)
   (let* ((mention (concat "@[README.md]("
                           (dsh-test-reference--session-uri "other-session") ")"))
@@ -606,14 +734,40 @@
                               '(:kind session :label "README.md"
                                       :session-id "other-session"))))
          (dsh-emacs--reference-candidates entries)
-         (rows (dsh-emacs-reference--session-rows)))
-    (ert-info ((format "%s" "session-rows-avoid-file-rows"))
+         (rows (dsh-emacs-reference--mention-rows)))
+    (ert-info ((format "%s" "mention-rows-avoid-file-rows"))
       (should (equal (mapcar #'car rows) '("@README.md #2")))
       (should (equal (mapcar #'cdr rows) (list mention)))
       (should (eq (dsh-emacs-reference--entry-for "@README.md")
                   (nth 0 entries)))
       (should (eq (dsh-emacs-reference--entry-for "@README.md #2")
                   (nth 1 entries))))))
+
+;; --- mention rows: session and plugin labels share one uniqueness pool with
+;; file rows, so the exit lookup stays unambiguous across all kinds ---
+(ert-deftest dsh-emacs-test-reference-mention-rows-share-one-pool ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-test-reference-reset)
+    (let* ((session (concat "@[Same](dsh-session:"
+                            (dsh-test-reference--session-uri "session-same")
+                            ")"))
+           (plugin "@[Same](dsh-plugin:dsh-plugin-same)")
+           (entries (list (cons "@Same" '(:kind file :path "Same"))
+                          (cons session '(:kind session :label "Same"
+                                                  :session-id "session-same"))
+                          (cons plugin '(:kind plugin :label "Same"
+                                                 :plugin-name "dsh-plugin-same"))))
+           (dsh-emacs--reference-candidates entries)
+           (rows (dsh-emacs-reference--mention-rows)))
+      (ert-info ((format "%s" "mention-rows-share-one-pool"))
+        (should (equal (mapcar #'car rows)
+                       '("@Same #2" "@Same #3")))
+        (should (equal (mapcar #'cdr rows) (list session plugin)))
+        (should (eq (dsh-emacs-reference--entry-for "@Same") (nth 0 entries)))
+        (should (eq (dsh-emacs-reference--entry-for "@Same #2") (nth 1 entries)))
+        (should (eq (dsh-emacs-reference--entry-for "@Same #3")
+                    (nth 2 entries)))))))
 
 ;; --- capf: when a file and a session share a label, the file row stays a
 ;; file pick and the suffixed session row stays a session pick ---
@@ -637,7 +791,7 @@
       (let* ((capf (dsh-emacs-reference-completion-at-point))
              (table (nth 2 capf))
              (exit (plist-get (nthcdr 3 capf) :exit-function)))
-        (ert-info ((format "%s" "capf-file-session-rows-are-unique"))
+        (ert-info ((format "%s" "capf-file-mention-rows-are-unique"))
           (should (equal (dsh-test-completion-items table)
                          '("@README.md" "@README.md #2"))))
         ;; The front-end inserted the file row; exit must leave a file chip,
@@ -669,7 +823,7 @@
                               '(:kind session :label "T" :cwd "/w"
                                       :same-workspace t))))
          (map (dsh-emacs-reference--snapshot-affix
-               entries (dsh-emacs-reference--session-rows entries))))
+               entries (dsh-emacs-reference--mention-rows entries))))
     (cl-letf (((symbol-function 'dsh-emacs-reference--row-icon)
                (lambda (path kind)
                  (pcase kind
@@ -722,7 +876,7 @@
   (let* ((entries (list (cons "@a.ts" '(:kind file :path "src/a.ts"))
                         (cons "@sub/" '(:kind directory :path "sub"))))
          (dsh-emacs--reference-candidates entries)
-         (rows (dsh-emacs-reference--session-rows entries))
+         (rows (dsh-emacs-reference--mention-rows entries))
          (map (dsh-emacs-reference--snapshot-affix entries rows)))
     ;; A narrower fetch lands, replacing the global cache
     (setq dsh-emacs--reference-candidates
@@ -831,6 +985,39 @@
       (should (equal (get-text-property (string-match "@My Talk" out)
                                         'dsh-emacs-reference-ref out)
                      `(session . ,sid))))))
+
+;; Plugin mentions collapse to their title like session mentions; the title is
+;; display-only and the span is not a local jump target, but the URI package
+;; name parses back out of the canonical text.
+(ert-deftest dsh-emacs-test-reference-fontify-plugin-collapses-to-title ()
+  :tags '(dsh-unit)
+  (let* ((canon "@[Read\\]Me](dsh-plugin:@scope/dsh-plugin-read)")
+         (out (dsh-emacs-reference-fontify
+               (concat "see " canon " and @src/a.ts"))))
+    (ert-info ((format "%s" "fontify-plugin-collapses-to-title"))
+      (should (string= (substring-no-properties out)
+                       "see @Read]Me and @src/a.ts")))
+    (ert-info ((format "%s" "fontify-plugin-is-display-only"))
+      (should (null (get-text-property (string-match "@Read" out)
+                                       'dsh-emacs-reference-ref out))))
+    (ert-info ((format "%s" "plugin-mention-info"))
+      (should (equal (dsh-emacs-reference--mention-info canon)
+                     '(plugin "Read]Me" "@scope/dsh-plugin-read"))))
+    (ert-info ((format "%s" "plugin-mention-span-not-a-file"))
+      (should (equal (dsh-emacs-reference--link-spans canon)
+                     (list (list 0 (length canon) 'plugin
+                                 "@scope/dsh-plugin-read")))))))
+
+(ert-deftest dsh-emacs-test-reference-fontify-plugin-plain-title ()
+  :tags '(dsh-unit)
+  (let* ((canon "@[Web Search](dsh-plugin:dsh-plugin-web-search)")
+         (out (dsh-emacs-reference-fontify (concat canon " then @tail.md"))))
+    (ert-info ((format "%s" "fontify-plugin-plain-title"))
+      (should (string= (substring-no-properties out)
+                       "@Web Search then @tail.md"))
+      (should (equal (get-text-property (string-match "@tail.md" out)
+                                        'dsh-emacs-reference-ref out)
+                     '(file . "tail.md"))))))
 
 (ert-deftest dsh-emacs-test-reference-fontify-quoted-file-path-linked ()
   :tags '(dsh-unit)
@@ -974,7 +1161,7 @@
       (setq-local dsh-emacs--input-marker (point-min-marker))
       (insert "@My Talk")
       (ert-info ((format "%s" "chip-keeps-short-label-and-canonical"))
-        (should (and (dsh-emacs-reference--session-chip (point-min) (point) canon)
+        (should (and (dsh-emacs-reference--mention-chip (point-min) (point) canon 'session sid)
                      (string= (buffer-substring-no-properties (point-min) (point))
                               "@My Talk")
                      (string= (get-text-property (point-min)
@@ -1008,7 +1195,7 @@
         (should (string= (buffer-substring-no-properties (point-min) (point-max)) "")))
       ;; typing after the chip must not inherit its link/face style
       (insert "@My Talk")
-      (dsh-emacs-reference--session-chip (point-min) (point) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (point) canon 'session sid)
       (insert " tail")
       (ert-info ((format "%s" "chip-typed-after-stays-plain"))
         (should (let ((p (- (point) 5)))
@@ -1024,7 +1211,7 @@
     (with-temp-buffer
       (setq-local dsh-emacs--input-marker (point-min-marker))
       (insert "@My Talk")
-      (dsh-emacs-reference--session-chip (point-min) (point-max) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (point-max) canon 'session nil)
       (goto-char (point-min))
       (let ((this-command 'self-insert-command))
         (dsh-emacs-reference--chip-guard-before))
@@ -1049,7 +1236,7 @@
     (with-temp-buffer
       (setq-local dsh-emacs--input-marker (point-min-marker))
       (insert "@My Talk")
-      (dsh-emacs-reference--session-chip (point-min) (point-max) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (point-max) canon 'session nil)
       (overwrite-mode 1)
       (goto-char (point-min))
       (let ((this-command 'self-insert-command))
@@ -1071,7 +1258,7 @@
     (with-temp-buffer
       (setq-local dsh-emacs--input-marker (point-min-marker))
       (insert "@My Talk tail")
-      (dsh-emacs-reference--session-chip (point-min) (+ (point-min) 8) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (+ (point-min) 8) canon 'session nil)
       (binary-overwrite-mode 1)
       (goto-char (point-min))
       (let ((this-command 'quoted-insert))
@@ -1101,7 +1288,7 @@
     (with-temp-buffer
       (setq-local dsh-emacs--input-marker (point-min-marker))
       (insert "@My Talk tail")
-      (dsh-emacs-reference--session-chip (point-min) (+ (point-min) 8) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (+ (point-min) 8) canon 'session nil)
       ;; cursor on the chip's leading edge -> C-k deletes the whole chip + tail
       (goto-char (point-min))
       (let ((this-command 'kill-line))
@@ -1112,7 +1299,7 @@
                  (buffer-substring-no-properties (point-min) (point-max)))))
       ;; cursor on plain text AFTER the chip -> only the tail is killed, chip kept
       (insert "@My Talk tail")
-      (dsh-emacs-reference--session-chip (point-min) (+ (point-min) 8) canon)
+      (dsh-emacs-reference--mention-chip (point-min) (+ (point-min) 8) canon 'session nil)
       (goto-char (+ (point-min) 9))
       (let ((this-command 'kill-line))
         (dsh-emacs-reference--chip-guard-before))
@@ -1248,6 +1435,54 @@
                                (null dsh-emacs--reference-requested))))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+;; --- capf plugin rows: short title row + exit-function rewrites to the
+;; canonical dsh-plugin mention ---
+(ert-deftest dsh-emacs-test-reference-capf-plugin-row-short ()
+  :tags '(dsh-unit)
+  (let* ((buf (generate-new-buffer " *t-ref-plugin-exit*"))
+         (canon "@[Read Plugin](dsh-plugin:dsh-plugin-read)"))
+    (unwind-protect
+        (with-current-buffer buf
+          (insert "hi @Re")
+          (setq-local dsh-emacs--input-marker (point-min-marker))
+          (goto-char (point-max))
+          (let ((dsh-emacs--reference-query "")
+                (dsh-emacs--reference-candidates
+                 (list (cons canon
+                             '(:kind plugin :label "Read Plugin"
+                                     :plugin-name "dsh-plugin-read")))))
+            (cl-letf (((symbol-function 'dsh-emacs--active-session-id)
+                       (lambda () "sess")))
+              (let* ((res (dsh-emacs-reference-completion-at-point))
+                     (cands (nth 2 res))
+                     (exit (plist-get (nthcdr 3 res) :exit-function)))
+                (ert-info ((format "%s" "capf-plugin-row-short"))
+                  (should (equal (dsh-test-completion-items cands)
+                                 '("@Read Plugin"))))
+                (delete-region (- (point) 3) (point))
+                (insert "@Read Plugin")
+                (ert-info ((format "%s" "capf-plugin-exit-keeps-short-title-chip"))
+                  (should (progn
+                            (funcall exit "@Read Plugin" 'finished)
+                            (string= (buffer-substring-no-properties
+                                      (point-min) (point-max))
+                                     "hi @Read Plugin")
+                            (string= (get-text-property
+                                      (- (point) (length "@Read Plugin"))
+                                      'dsh-emacs-reference-canonical)
+                                     canon)
+                            (string= (dsh-emacs--get-input)
+                                     (concat "hi " canon)))))
+                ;; A plugin chip has no local jump target: RET stays plain text.
+                (ert-info ((format "%s" "capf-plugin-chip-is-display-only"))
+                  (should (null (get-text-property
+                                 (- (point) (length "@Read Plugin"))
+                                 'dsh-emacs-reference-ref))))
+                (ert-info ((format "%s" "capf-plugin-exit-resets-fetch-state"))
+                  (should (and (null dsh-emacs--reference-query)
+                               (null dsh-emacs--reference-requested))))))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 ;; --- directory candidates: after selection immediately request the next level so
 ;; Corfu can keep expanding ---
 (ert-deftest dsh-emacs-test-reference-directory-pick-fetches-next-level ()
@@ -1337,6 +1572,28 @@
             (should (equal (dsh-emacs-reference--active-token) '("@re" "re" nil)))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest dsh-emacs-test-reference-active-token-ignores-completed-plugin-mention ()
+  :tags '(dsh-unit)
+  (let ((buf (generate-new-buffer " *t-ref-plugin-active*")))
+    (unwind-protect
+        (with-current-buffer buf
+          (setq-local dsh-emacs--input-marker (point-min-marker))
+          (insert "@[Read](dsh-plugin:dsh-plugin-read)")
+          (goto-char (point-max))
+          (ert-info ((format "%s" "active-token-completed-plugin-nil"))
+            (should (null (dsh-emacs-reference--active-token))))
+          (insert " tail")
+          (ert-info ((format "%s" "active-token-after-completed-plugin-nil"))
+            (should (null (dsh-emacs-reference--active-token))))
+          (erase-buffer)
+          (insert "hi @re")
+          (setq-local dsh-emacs--input-marker (point-min-marker))
+          (goto-char (point-max))
+          (ert-info ((format "%s" "active-token-plugin-query-still-triggers"))
+            (should (equal (dsh-emacs-reference--active-token)
+                           '("@re" "re" nil)))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 ;; Async regressions retain real callback ordering without a server or timers.
 (ert-deftest dsh-emacs-test-reference-regression-reset-rejects-old-generation ()
   :tags '(dsh-unit)
@@ -1349,8 +1606,12 @@
                  #'ignore))
         (setq dsh-emacs--reference-requested "old")
         (dsh-emacs-reference--fetch-query "sess" "old")
-        (let ((old-file (nth 2 (cadr calls)))
-              (old-session (nth 2 (car calls))))
+        (let ((old-file (dsh-test-reference--rpc-callback
+                         calls "fileReferences/list"))
+              (old-session (dsh-test-reference--rpc-callback
+                            calls "sessionReferenceResolver/candidates"))
+              (old-plugin (dsh-test-reference--rpc-callback
+                           calls "pluginManager/listBundles")))
           (funcall old-file t [((path . "old.txt") (kind . "file"))])
           (should dsh-emacs--reference-inflight)
           (should-not dsh-emacs--reference-query)
@@ -1358,14 +1619,22 @@
           (setq dsh-emacs--reference-requested "new")
           (dsh-emacs-reference--fetch-query "sess" "new")
           (funcall old-session t [])
+          (funcall old-plugin t [])
           (funcall old-file t [((path . "obsolete.txt") (kind . "file"))])
           (should (eq dsh-emacs--reference-files 'pending))
           (should (eq dsh-emacs--reference-sessions 'pending))
+          (should (eq dsh-emacs--reference-plugins 'pending))
           (should dsh-emacs--reference-inflight)
-          (funcall (nth 2 (car calls)) t [])
+          (funcall (dsh-test-reference--rpc-callback
+                    calls "sessionReferenceResolver/candidates")
+                   t [])
+          (funcall (dsh-test-reference--rpc-callback
+                    calls "pluginManager/listBundles")
+                   t [])
           (should dsh-emacs--reference-inflight)
           (should-not dsh-emacs--reference-query)
-          (funcall (nth 2 (cadr calls))
+          (funcall (dsh-test-reference--rpc-callback
+                    calls "fileReferences/list")
                    t [((path . "new.txt") (kind . "file"))])
           (should-not dsh-emacs--reference-inflight)
           (should (equal dsh-emacs--reference-query "new"))
@@ -1390,22 +1659,40 @@
         (dsh-emacs-reference--fetch-query "sess" "a")
         (dsh-emacs-reference--require-cache "sess" "ab")
         (dsh-emacs-reference--require-cache "sess" "abc")
-        (should (= (length calls) 2))
+        (should (= (length calls) 3))
         (should-not timers)
-        (funcall (nth 2 (cadr calls))
+        (funcall (dsh-test-reference--rpc-callback
+                  calls "fileReferences/list")
                  t [((path . "a.txt") (kind . "file"))])
         (should dsh-emacs--reference-inflight)
         (should-not timers)
-        (funcall (nth 2 (car calls)) t [])
+        (funcall (dsh-test-reference--rpc-callback
+                  calls "sessionReferenceResolver/candidates")
+                 t [])
+        (should dsh-emacs--reference-inflight)
+        (funcall (dsh-test-reference--rpc-callback
+                  calls "pluginManager/listBundles")
+                 t [])
         (should-not dsh-emacs--reference-query)
         (should-not dsh-emacs--reference-candidates)
         (should (= (length timers) 1))
         (funcall (cdar timers))
-        (should (equal (mapcar #'cadr (reverse calls))
+        (should (equal (mapcar #'cadr
+                               (cl-remove-if-not
+                                (lambda (call)
+                                  (not (equal (car call)
+                                              "pluginManager/listBundles")))
+                                (reverse calls)))
                        '("a" "a" "abc" "abc")))
-        (funcall (nth 2 (car calls)) t [])
+        (funcall (dsh-test-reference--rpc-callback
+                  calls "sessionReferenceResolver/candidates")
+                 t [])
+        (funcall (dsh-test-reference--rpc-callback
+                  calls "pluginManager/listBundles")
+                 t [])
         (should dsh-emacs--reference-inflight)
-        (funcall (nth 2 (cadr calls))
+        (funcall (dsh-test-reference--rpc-callback
+                  calls "fileReferences/list")
                  t [((path . "abc.txt") (kind . "file"))])
         (should (equal dsh-emacs--reference-query "abc"))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates)
@@ -1426,7 +1713,8 @@
                  (lambda (timer) (push timer cancelled)))
                 ((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (_method params _callback)
-                   (push (cdr (assq 'query params)) calls))))
+                   (when (cdr (assq 'query params))
+                     (push (cdr (assq 'query params)) calls)))))
         (dsh-emacs-reference--require-cache "sess" "a")
         (let ((old (car timers)))
           (dsh-emacs-reference--require-cache "sess" "ab")

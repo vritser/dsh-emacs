@@ -1189,7 +1189,9 @@ args     { agentId, query: string }        // agent lookup → agentId; query is
 value    FileReferenceCandidate[]          // [{ path, kind: 'file'|'directory' }]
 ```
 Produces path candidates in the agent's cwd; a directory keeps completion open.
-Cancellation follows the caller's signal.
+Cancellation follows the caller's signal. Installed-plugin mentions
+(`@[title](dsh-plugin:package-name)`) have no resolver endpoint of their own;
+their candidates come from `pluginManager/listBundles` (§4.23).
 
 ### 4.4 workspace.*
 
@@ -1801,8 +1803,9 @@ crosses it** (that is the separate `credentials` namespace, §4.8).
 
 ### 4.23 pluginManager.* / pluginRegistryProbe.* / officeToPdf.* (new in 0.1.7)
 
-Three more namespaces join the client wiring at 0.1.7; **dsh-emacs uses none of
-them**.
+Three more namespaces join the client wiring at 0.1.7. dsh-emacs uses
+`pluginManager/listBundles` for installed-plugin `@` references; the other
+plugin-manager verbs, `pluginRegistryProbe` and `officeToPdf` remain unused.
 
 - `pluginManager` (`packages/boot/plugin-manager`) — persistent current-profile
   management: `listVersionExemptions`, `setVersionExemption`, `listPlugins`,
@@ -1819,6 +1822,18 @@ them**.
 - `officeToPdf` (`packages/document/office-to-pdf`) — `officeToPdf/render`
   (unary, `(workspaceFileScope, path, priority)`) and `officeToPdf/generation`
   (unary) for converting Office documents to PDF.
+
+**Installed-plugin `@` references (later alpha, host commit `90ec88f48b`).**
+`pluginManager/listBundles` takes no arguments (`{}`) and returns
+`BundleInfo[]`. For reference candidates the relevant fields are `name`
+(the package name), optional `version`, `installed` (declared in the profile's
+dependencies, not necessarily readable on disk), and optional localized
+`meta.title` (`LocalizedText`: a string or a locale-keyed map). A client filters
+`installed` rows, matches the typed query against `name`/title, and inserts the
+canonical `@[title](dsh-plugin:package-name)`. The host's `agent/pre-step`
+listener parses that mention from any client's ordinary prompt and appends a
+bounded plugin metadata message; no dedicated resolver, approval or streaming
+endpoint exists.
 
 **0.2.1 manager changes:** `BundleInfo` adds `official`,
 `availability:'installation'|'profile'|'missing'`, `installTarget?:{spec,version}`

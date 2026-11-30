@@ -1,4 +1,4 @@
-;;; dsh-emacs-reference.el --- @ file/session references (web-style mentions) -*- lexical-binding: t; -*-
+;;; dsh-emacs-reference.el --- @ file/session/plugin references (web-style mentions) -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2025 vritser
 
@@ -8,9 +8,9 @@
 
 ;;; Commentary:
 
-;; dsh web's `@' directive: typing `@' in the input area pops a file and session
-;; reference menu.  This file is the composer side of dsh-emacs — it shares one
-;; wire with the web client:
+;; dsh web's `@' directive: typing `@' in the input area pops a file, session and
+;; plugin reference menu.  This file is the composer side of dsh-emacs — it
+;; shares one wire with the web client:
 ;;
 ;;   - `fileReferences/list'              workspace file/directory path hints
 ;;                                        (typert Remote, HTTP POST
@@ -19,19 +19,24 @@
 ;;                                       session reference candidates (with
 ;;                                       canonical mention text, HTTP POST
 ;;                                       /api/sessionReferenceResolver/candidates)
+;;   - `pluginManager/listBundles'        installed plugin packages (name,
+;;                                        version, installed, localized
+;;                                        meta.title; HTTP POST
+;;                                        /api/pluginManager/listBundles)
 ;;
-;; Both payloads are {args: {agentId, query}} and ride the same envelope as
-;; `commands.list'.  The completion popup's session rows show a short label
-;; (`@label', matching web rows); a pick keeps that short `@label' text in the
-;; input area as an atomic chip — the canonical
-;; `@[label](dsh-session:…)' hangs off the `dsh-emacs-reference-canonical' text
-;; property, and reading the input (send/history) expands that span back into
-;; the full mention, so `session.prompt' still receives the host-produced
-;; canonical text; once delivered, the server's agent/pre-step listener parses
-;; the mention, freezes the source session snapshot and injects the context (see
-;; the harness's dsh-session-reference package) — all snapshot logic lives in
-;; the host, and this file is only the composer, mirroring the responsibility of
-;; web's dsh-client-ui-reference.
+;; The two query endpoints take {args: {agentId, query}}; `listBundles' is
+;; parameter-less and its matches are filtered here.  All ride the same envelope
+;; as `commands.list'.  The completion popup's session and plugin rows show a
+;; short label (`@label', matching web rows); a pick keeps that short `@label'
+;; text in the input area as an atomic chip — the canonical
+;; `@[label](dsh-session:…)' / `@[title](dsh-plugin:…)' hangs off the
+;; `dsh-emacs-reference-canonical' text property, and reading the input
+;; (send/history) expands that span back into the full mention, so
+;; `session.prompt' still receives the canonical text; once delivered, the
+;; server's agent/pre-step listeners parse the mention and inject the snapshot
+;; or plugin metadata (see the harness's dsh-session-reference and
+;; dsh-plugin-reference packages) — all resolution lives in the host, and this
+;; file is only the composer, mirroring web's dsh-client-ui-reference.
 ;;
 ;; Syntax and insertion rules align token for token with web's grammar.ts
 ;; (`dsh-emacs-reference--at-token' = activeAtToken,
@@ -41,7 +46,7 @@
 ;; containing control characters or quotes are unrepresentable and are skipped;
 ;; `@' inside another token (an email address, say) is not a trigger.
 ;;
-;; Discovery never blocks completion: both remotes run asynchronously while
+;; Discovery never blocks completion: every remote runs asynchronously while
 ;; the live completion table filters the last settled cache.  A shared debounce
 ;; coalesces query changes for every frontend.  Fresh host results are matched
 ;; by search fields, not by their display labels or mention punctuation.
@@ -52,6 +57,8 @@
 ;;   - `dsh-emacs-reference--at-token'      input-area `@path' / `@"path' token parsing
 ;;   - `dsh-emacs-reference--format-file-mention'
 ;;                                          candidate → hint text (matches web rules)
+;;   - `dsh-emacs-reference--format-plugin-mention'
+;;                                          installed package → canonical mention
 ;;   - `dsh-emacs-reference-completion-at-point'
 ;;                                         `completion-at-point-functions' entry
 ;;   - `dsh-emacs-reference-auto-trigger-setup'
@@ -90,8 +97,8 @@
 (declare-function corfu--exhibit "corfu" ())
 
 (defgroup dsh-emacs-reference nil
-  "@ file/session references (fileReferences.list /
-sessionReferenceResolver.candidates)."
+  "@ file/session/plugin references (fileReferences.list /
+sessionReferenceResolver.candidates / pluginManager.listBundles)."
   :group 'dsh-emacs)
 
 (defcustom dsh-emacs-reference-auto-complete t
@@ -110,9 +117,9 @@ TAB and `M-x dsh-emacs-reference' always work regardless."
 
 (defcustom dsh-emacs-reference-prefetch t
   "Whether opening a chat pre-fetches its bare-query @ candidate lists.
-Files and sessions load asynchronously after a short idle delay for every
-completion frontend, including Corfu.  A query the user has already
-started takes precedence over pre-fetching."
+Files, sessions and plugins load asynchronously after a short idle delay
+for every completion frontend, including Corfu.  A query the user has
+already started takes precedence over pre-fetching."
   :type 'boolean
   :group 'dsh-emacs-reference)
 
@@ -142,6 +149,13 @@ set, the host-ranked list is truncated to this many entries."
   "Maximum session candidates kept in the popup at once, or nil.
 Nil includes every candidate returned by the host (the default); when
 set, the host-ranked list is truncated to this many entries."
+  :type '(choice (const :tag "All candidates" nil) natnum)
+  :group 'dsh-emacs-reference)
+
+(defcustom dsh-emacs-reference-max-plugins nil
+  "Maximum plugin candidates kept in the popup at once, or nil.
+Nil includes every installed plugin matching the query (the default);
+when set, the client-filtered list is truncated to this many entries."
   :type '(choice (const :tag "All candidates" nil) natnum)
   :group 'dsh-emacs-reference)
 
@@ -176,10 +190,11 @@ Set to nil to always keep the rows text-only."
   "Combined candidate cache: list of (TEXT . PROPS).
 TEXT is the formatted mention inserted on pick (`@path', `@path/',
 `@\"path with spaces\"', or the canonical `@[label](dsh-session:...)').
-PROPS is a plist: `:kind' (`file'/`directory'/`session'), `:path' for
-files, `:label'/`:session-id'/`:cwd'/`:same-workspace' for sessions.
-Files precede directories, which precede sessions; each group keeps the
-host's deterministic order.")
+PROPS is a plist: `:kind' (`file'/`directory'/`session'/`plugin'),
+`:path' for files, `:label'/`:session-id'/`:cwd'/`:same-workspace' for
+sessions, and `:label'/`:plugin-name' for plugins.
+Files precede directories, then sessions, then plugins; each group keeps
+the host's deterministic order (plugins keep the package order).")
 
 (defvar-local dsh-emacs--reference-query nil
   "The query whose results `dsh-emacs--reference-candidates' holds.
@@ -206,6 +221,9 @@ dropped instead of overwriting the newer slices out of order.")
 
 (defvar-local dsh-emacs--reference-sessions nil
   "Session slice: pending, failed, or a settled candidate list (possibly nil).")
+
+(defvar-local dsh-emacs--reference-plugins nil
+  "Plugin slice: pending, failed, or a settled candidate list (possibly nil).")
 
 (defvar-local dsh-emacs--reference-fetch-timer nil
   "Pending debounce timer for the latest reference query.")
@@ -248,6 +266,38 @@ Scan backward in the buffer and copy only the resulting token."
                (+ (point) (if quoted 2 1)) end)
               quoted)))))
 
+(defconst dsh-emacs-reference--session-mention-re
+  "@\\[\\(\\(?:\\\\.\\|[^]\\\\]\\)*\\)\\](dsh-session:\\([A-Za-z0-9_-]+\\))"
+  "Regexp matching a completed session mention `@[label](dsh-session:…)'.
+Group 1 is the raw label interior (possibly carrying `\\]' / `\\\\' escapes),
+group 2 the base64url URI payload that encodes the session id (see
+`dsh-protocol-session-uri--from-string') — not the id itself.")
+
+(defconst dsh-emacs-reference--plugin-mention-re
+  "@\\[\\(\\(?:\\\\.\\|[^]\\\\]\\)*\\)\\](dsh-plugin:\\([^][() \t\r\n\f]+\\))"
+  "Regexp matching a canonical plugin mention `@[title](dsh-plugin:name)'.
+Group 1 is the raw title interior (possibly carrying `\\]' / `\\\\'
+escapes), group 2 the installed package name (a scoped name keeps its
+`@scope/' prefix).  The title is display-only; the host resolves NAME.")
+
+(defun dsh-emacs-reference--escape-mention-label (label)
+  "Escape LABEL for a canonical `@[label](…)' mention.
+Backslashes and closing brackets are backslash-escaped, the same
+convention the host uses when it formats session mentions."
+  (let ((out '()))
+    (dolist (char (string-to-list label))
+      (when (memq char '(?\\ ?\]))
+        (push ?\\ out))
+      (push char out))
+    (apply #'string (nreverse out))))
+
+(defun dsh-emacs-reference--format-plugin-mention (title name)
+  "Format installed plugin NAME with display TITLE as a canonical mention.
+Produces `@[title](dsh-plugin:name)', the grammar the dsh client uses;
+the title is display-only and the host resolves the package from NAME."
+  (concat "@[" (dsh-emacs-reference--escape-mention-label title)
+          "](dsh-plugin:" name ")"))
+
 (defun dsh-emacs-reference--format-file-mention (path kind &optional preserve-quote)
   "Format file PATH (KIND is the wire string `file'/`directory') as prompt text.
 Web `formatFileMention' semantics:
@@ -271,6 +321,20 @@ user's own quote stays open)."
 ;; ---------------------------------------------------------------------------
 ;; Candidate normalization (wire array → cache entries)
 ;; ---------------------------------------------------------------------------
+
+(defun dsh-emacs-reference--query-string (string)
+  "Reference query text inside completion STRING.
+`@path' and `@\"quoted path' both yield the text after the marker."
+  (cond ((string-prefix-p "@\"" string) (substring string 2))
+        ((string-prefix-p "@" string) (substring string 1))
+        (t string)))
+
+(defun dsh-emacs-reference--query-regexp (query)
+  "Ordered-character regexp matching reference QUERY case-insensitively.
+Backslashes read as path separators, so `src\\a' and `src/a' match alike."
+  (mapconcat
+   (lambda (char) (regexp-quote (char-to-string char)))
+   (downcase (subst-char-in-string ?\\ ?/ query)) ".*"))
 
 (defun dsh-emacs-reference--collect-files (value)
   "Normalize a `fileReferences/list' VALUE into cache entries.
@@ -326,9 +390,59 @@ URI encoding.  Host rank order is kept."
                                                candidate))))))
          (dsh-protocol--list value))))
 
-(defun dsh-emacs-reference--combine (files sessions)
-  "Deterministic cache order: files, directories, then SESSIONS.
-Each group keeps its host order; a non-nil configured cap truncates it."
+(defun dsh-emacs-reference--plugin-title (candidate)
+  "Display title of CANDIDATE, falling back to its package name.
+The wire can carry the localized title as a plain string or as a
+locale-keyed alist; prefer English, then the first nonempty translation."
+  (let* ((raw (dsh-protocol-plugin-reference-candidate-title candidate))
+         (title (cond
+                 ((and (stringp raw) (not (string-empty-p raw))) raw)
+                 ((listp raw)
+                  (or (let ((en (dsh-protocol--field 'en raw)))
+                        (and (stringp en) (not (string-empty-p en)) en))
+                      (cl-loop for pair in raw
+                               when (and (consp pair)
+                                         (stringp (cdr pair))
+                                         (not (string-empty-p (cdr pair))))
+                               return (cdr pair)))))))
+    (or title (dsh-protocol-plugin-reference-candidate-name candidate))))
+
+(defun dsh-emacs-reference--collect-plugins (value query)
+  "Normalize a `pluginManager/listBundles' VALUE into plugin cache entries.
+Only installed bundles are offered; the host resolves their package names
+inside `dsh-plugin:' mentions.  Each entry is (TEXT . (:kind plugin
+:label TITLE :plugin-name NAME)) with TEXT the canonical
+`@[title](dsh-plugin:name)' mention.  QUERY filters NAME and TITLE with
+the same ordered-character rule the completion cache uses for sessions."
+  (let ((regexp (dsh-emacs-reference--query-regexp (or query "")))
+        (case-fold-search t))
+    (delq nil
+          (mapcar
+           (lambda (wire)
+             (let* ((candidate
+                     (dsh-protocol-plugin-reference-candidate--from-alist wire))
+                    (name (dsh-protocol-plugin-reference-candidate-name
+                           candidate))
+                    (title (dsh-emacs-reference--plugin-title candidate)))
+               (when (and (stringp name)
+                          (not (string-empty-p name))
+                          (dsh-protocol-plugin-reference-candidate-installed
+                           candidate)
+                          (cl-some (lambda (field)
+                                     (and (stringp field)
+                                          (string-match-p
+                                           regexp
+                                           (subst-char-in-string ?\\ ?/ field))))
+                                   (list title name)))
+                 (cons (dsh-emacs-reference--format-plugin-mention title name)
+                       (list :kind 'plugin
+                             :label title
+                             :plugin-name name)))))
+           (dsh-protocol--list value)))))
+
+(defun dsh-emacs-reference--combine (files sessions plugins)
+  "Deterministic cache order: files, directories, SESSIONS, then PLUGINS.
+Each group keeps its order; a non-nil configured cap truncates it."
   (append (if dsh-emacs-reference-max-files
               (cl-subseq files 0
                          (min (length files) dsh-emacs-reference-max-files))
@@ -337,16 +451,22 @@ Each group keeps its host order; a non-nil configured cap truncates it."
               (cl-subseq sessions 0
                          (min (length sessions)
                               dsh-emacs-reference-max-sessions))
-            sessions)))
+            sessions)
+          (if dsh-emacs-reference-max-plugins
+              (cl-subseq plugins 0
+                         (min (length plugins)
+                              dsh-emacs-reference-max-plugins))
+            plugins)))
 
 ;; ---------------------------------------------------------------------------
 ;; Fetch state machine
 ;; ---------------------------------------------------------------------------
 
 (defun dsh-emacs-reference--fetch-query (session-id query)
-  "Fetch both reference slices for SESSION-ID and QUERY asynchronously.
+  "Fetch all reference slices for SESSION-ID and QUERY asynchronously.
 Only one generation runs at a time; obsolete callbacks cannot alter a
-newer generation.  Empty and failed replies are distinct from pending."
+newer generation.  Empty and failed replies are distinct from pending.
+`pluginManager/listBundles' takes no arguments and is filtered here."
   (when (and session-id query
              (not (equal query dsh-emacs--reference-query))
              (not dsh-emacs--reference-inflight))
@@ -355,7 +475,8 @@ newer generation.  Empty and failed replies are distinct from pending."
     (setq dsh-emacs--reference-fetch-timer nil
           dsh-emacs--reference-inflight t
           dsh-emacs--reference-files 'pending
-          dsh-emacs--reference-sessions 'pending)
+          dsh-emacs--reference-sessions 'pending
+          dsh-emacs--reference-plugins 'pending)
     (let ((gen (cl-incf dsh-emacs--reference-fetch-gen)))
       (dsh-emacs--rpc-async
        "fileReferences/list"
@@ -376,25 +497,39 @@ newer generation.  Empty and failed replies are distinct from pending."
                  (if ok (dsh-emacs-reference--collect-sessions value)
                    (message "Reference session discovery failed: %s" value)
                    'failed))
+           (dsh-emacs-reference--fetch-settle session-id query))))
+      (dsh-emacs--rpc-async
+       "pluginManager/listBundles"
+       nil
+       (lambda (ok value)
+         (when (= gen dsh-emacs--reference-fetch-gen)
+           (setq dsh-emacs--reference-plugins
+                 (if ok (dsh-emacs-reference--collect-plugins value query)
+                   (message "Reference plugin discovery failed: %s" value)
+                   'failed))
            (dsh-emacs-reference--fetch-settle session-id query)))))
     t))
 
 (defun dsh-emacs-reference--fetch-settle (session-id query)
-  "Install QUERY only after both slices settle, or request the latest query.
+  "Install QUERY only after every slice settles, or request the latest query.
 A total failure keeps the old cache and allows the next trigger to retry."
   (unless (or (eq dsh-emacs--reference-files 'pending)
-              (eq dsh-emacs--reference-sessions 'pending))
+              (eq dsh-emacs--reference-sessions 'pending)
+              (eq dsh-emacs--reference-plugins 'pending))
     (setq dsh-emacs--reference-inflight nil)
     (if (equal query dsh-emacs--reference-requested)
         (when (or (listp dsh-emacs--reference-files)
-                  (listp dsh-emacs--reference-sessions))
+                  (listp dsh-emacs--reference-sessions)
+                  (listp dsh-emacs--reference-plugins))
           (setq dsh-emacs--reference-query query
                 dsh-emacs--reference-candidates
                 (dsh-emacs-reference--combine
                  (and (listp dsh-emacs--reference-files)
                       dsh-emacs--reference-files)
                  (and (listp dsh-emacs--reference-sessions)
-                      dsh-emacs--reference-sessions)))
+                      dsh-emacs--reference-sessions)
+                 (and (listp dsh-emacs--reference-plugins)
+                      dsh-emacs--reference-plugins)))
           (dsh-emacs-reference--schedule-popup-refresh))
       (when dsh-emacs--reference-requested
         (dsh-emacs-reference--require-cache
@@ -437,7 +572,7 @@ insertion.  Other frontends see the new table on their next completion."
 
 (defun dsh-emacs-reference--require-cache (session-id query)
   "Request QUERY for SESSION-ID without blocking; return cache availability.
-Keep serving the previous results while both remotes run asynchronously.
+Keep serving the previous results while all remotes run asynchronously.
 Repeated reads share one timer or in-flight request, independent of the
 completion frontend.  Empty queries and directory drills start immediately."
   (unless (equal query dsh-emacs--reference-requested)
@@ -486,11 +621,12 @@ completion frontend.  Empty queries and directory drills start immediately."
   "Return the active @ token ending at point, or nil.
 Extracts the token from the editable input text (input marker to
 point); nil outside a chat buffer or when no `@path' / `@\"path' token
-is in progress at the cursor.  A COMPLETED host session mention
-(`@[label](dsh-session:…)') is not an active token: the web keeps it
-behind an atomic chip so typing after a pick never re-opens the menu,
-and our M-x insert must not swallow it either.  Returns (PREFIX QUERY
-QUOTED), see `dsh-emacs-reference--at-token'."
+is in progress at the cursor.  A completed canonical session or plugin
+mention (`@[label](dsh-session:…)' / `@[title](dsh-plugin:…)') is not an
+active token: the web keeps it behind an atomic chip so typing after a
+pick never re-opens the menu, and our M-x insert must not swallow it
+either.  Returns (PREFIX QUERY QUOTED), see
+`dsh-emacs-reference--at-token'."
   (when (and dsh-emacs--input-marker
              (markerp dsh-emacs--input-marker)
              (eq (marker-buffer dsh-emacs--input-marker) (current-buffer))
@@ -500,13 +636,15 @@ QUOTED), see `dsh-emacs-reference--at-token'."
       (and token
            ;; Completed canonical mention text (the host escapes `\` and `]`
            ;; in the label as `\\` / `\]`; see the harness's
-           ;; formatSessionReferenceMention for the exact convention):
-           ;; label area = any number of (escape pair `\X` | a char that is
-           ;; neither `]` nor `\`), then the closing
-           ;; `](dsh-session:<base64url>)`.
-           (not (string-match-p
-                 "\\`@\\[\\(?:\\\\.\\|[^]\\\\]\\)*\\](dsh-session:[A-Za-z0-9_-]+)\\'"
-                 (nth 0 token)))
+           ;; formatSessionReferenceMention for the exact convention).
+           ;; Session and plugin mentions are both complete references, not
+           ;; tokens being typed.
+           (not (or (string-match-p
+                     (concat "\\`" dsh-emacs-reference--session-mention-re "\\'")
+                     (nth 0 token))
+                    (string-match-p
+                     (concat "\\`" dsh-emacs-reference--plugin-mention-re "\\'")
+                     (nth 0 token))))
            ;; A completed file reference is an atomic chip in the buffer: it
            ;; has no session-style canonical form to exclude, but its `@path'
            ;; text is still recognized as an active token by the @-token
@@ -580,32 +718,38 @@ first message restores candidates without a fetch."
                          (not (dsh-emacs-session--visible-p session))))))))
      dsh-emacs--reference-candidates)))
 
-(defun dsh-emacs-reference--session-rows (&optional entries)
-  "Alist (ROW . MENTION) for every session cache entry, in cache order.
+(defun dsh-emacs-reference--row-label (props)
+  "Short display label for a canonical-mention cache entry with PROPS.
+Sessions fall back to their id, plugins to their package name."
+  (or (plist-get props :label)
+      (plist-get props :session-id)
+      (plist-get props :plugin-name)))
+
+(defun dsh-emacs-reference--mention-rows (&optional entries)
+  "Alist (ROW . MENTION) for every session and plugin cache entry.
 ENTRIES defaults to the current cache.  ROW is the short completion row
-(`@label'; a repeated label gains a ` #n' suffix so every session stays
-reachable); MENTION is the canonical text the pick inserts.  Every
-final ROW is unique, both against the other session rows (a label that
-already reads like a suffixed row cannot steal a generated one) and
-against every file/directory row: an @label that spells a file path is
-suffixed, so picking the file can never resolve to the session.  That
-keeps the exit lookup unambiguous."
+(`@label'; a repeated label gains a ` #n' suffix so every mention stays
+reachable); MENTION is the canonical text the pick inserts.  Every final
+ROW is unique, both against the other mention rows (a label that already
+reads like a suffixed row cannot steal a generated one) and against every
+file/directory row: an @label that spells a file path is suffixed, so
+picking the file can never resolve to the mention.  That keeps the exit
+lookup unambiguous."
   (let* ((entries (or entries dsh-emacs--reference-candidates))
          (seen (make-hash-table :test 'equal))
          (used (make-hash-table :test 'equal)))
     ;; Reserve the file/directory rows first: cache order puts them before
-    ;; sessions, but reserve every one so a later session cannot alias one.
+    ;; sessions and plugins, but reserve every one so a later mention cannot
+    ;; alias one.
     (dolist (entry entries)
-      (unless (eq (plist-get (cdr entry) :kind) 'session)
+      (unless (memq (plist-get (cdr entry) :kind) '(session plugin))
         (puthash (car entry) t used)))
     (delq nil
           (mapcar
            (lambda (entry)
-             (when (eq (plist-get (cdr entry) :kind) 'session)
+             (when (memq (plist-get (cdr entry) :kind) '(session plugin))
                (let* ((props (cdr entry))
-                      (label (or (plist-get props :label)
-                                 (plist-get props :session-id)))
-                      (base (concat "@" label))
+                      (base (concat "@" (dsh-emacs-reference--row-label props)))
                       (n (1+ (gethash base seen 0)))
                       (row (if (= n 1) base (format "%s #%d" base n))))
                  (while (gethash row used)
@@ -618,52 +762,55 @@ keeps the exit lookup unambiguous."
 
 (defun dsh-emacs-reference--entry-for (text)
   "The cache entry (MENTION . PROPS) behind completion row TEXT.
-A session row (the short `@label' display) resolves first through
-`dsh-emacs-reference--session-rows' to its canonical mention; a
+A session/plugin row (the short `@label' display) resolves first through
+`dsh-emacs-reference--mention-rows' to its canonical mention; a
 file/directory row is its own mention."
-  (or (let ((mention (cdr (assoc text (dsh-emacs-reference--session-rows)))))
+  (or (let ((mention (cdr (assoc text (dsh-emacs-reference--mention-rows)))))
         (and mention (assoc mention dsh-emacs--reference-candidates)))
       (assoc text dsh-emacs--reference-candidates)))
 
 (defun dsh-emacs-reference--row-icon (path kind)
   "Type icon for a completion row of KIND, or nil when none can render.
-KIND is `file', `directory' or `session'.  Prefers nerd-icons (its
-`icon-for-file' picks the glyph by the file's extension,
-`icon-for-dir' the folder glyph, and the codicon `references' marks
-session mentions — the same glyph nerd-icons-corfu used for the
-`reference' kind), then all-the-icons (a link glyph for sessions).
-PATH is the file/directory path, ignored for sessions.  Returns nil
-on non-graphic frames — nerd-font PUA codepoints render as garbage in
-terminals, so icon-free setups get plain text rows there — and nil
-when no icon provider is loaded."
+KIND is `file', `directory', `session' or `plugin'.  Prefers nerd-icons
+\(its `icon-for-file' picks the glyph by the file's extension,
+`icon-for-dir' the folder glyph, the codicon `references' marks session
+mentions — the same glyph nerd-icons-corfu used for the `reference' kind
+— and `plug' marks plugin mentions), then all-the-icons (a link glyph
+for sessions, a plug glyph for plugins).  PATH is the file/directory
+path, ignored for sessions and plugins.  Returns nil on non-graphic
+frames — nerd-font PUA codepoints render as garbage in terminals, so
+icon-free setups get plain text rows there — and nil when no icon
+provider is loaded."
   (when (display-graphic-p)
     (cond
      ((and (featurep 'nerd-icons)
            (fboundp 'nerd-icons-icon-for-file)
            (fboundp 'nerd-icons-icon-for-dir))
-      (if (eq kind 'session)
-          (nerd-icons-codicon "nf-cod-references")
-        (funcall (symbol-function (if (eq kind 'directory)
-                                      'nerd-icons-icon-for-dir
-                                    'nerd-icons-icon-for-file))
-                 path)))
+      (pcase kind
+        ('session (nerd-icons-codicon "nf-cod-references"))
+        ('plugin (nerd-icons-codicon "nf-cod-plug"))
+        (_ (funcall (symbol-function (if (eq kind 'directory)
+                                         'nerd-icons-icon-for-dir
+                                       'nerd-icons-icon-for-file))
+                    path))))
      ((and (featurep 'all-the-icons)
            (fboundp 'all-the-icons-icon-for-file)
            (fboundp 'all-the-icons-icon-for-dir))
-      (if (eq kind 'session)
-          (all-the-icons-faicon "link")
-        (funcall (symbol-function (if (eq kind 'directory)
-                                      'all-the-icons-icon-for-dir
-                                    'all-the-icons-icon-for-file))
-                 path)))
+      (pcase kind
+        ('session (all-the-icons-faicon "link"))
+        ('plugin (all-the-icons-faicon "plug"))
+        (_ (funcall (symbol-function (if (eq kind 'directory)
+                                         'all-the-icons-icon-for-dir
+                                       'all-the-icons-icon-for-file))
+                    path))))
      (t nil))))
 
 (defun dsh-emacs-reference--snapshot-affix (entries rows)
   "Map completion rows to their (KIND . PATH) icon metadata.
-ENTRIES is the cache snapshot the table renders, ROWS the session rows
-that alias canonical mentions.  The returned hash owns its copy, so a
-later cache reply cannot change it; building it is linear in the rows
-instead of scanning the full cache for each one."
+ENTRIES is the cache snapshot the table renders, ROWS the session and
+plugin rows that alias canonical mentions.  The returned hash owns its
+copy, so a later cache reply cannot change it; building it is linear in
+the rows instead of scanning the full cache for each one."
   (let ((map (make-hash-table :test 'equal)))
     (dolist (entry entries)
       (unless (gethash (car entry) map)
@@ -682,7 +829,8 @@ PREFIX is the per-type icon (consult-buffer style, see
 `dsh-emacs-reference--row-icon') resolved from MAP, the captured
 TEXT -> (KIND . PATH) snapshot `dsh-emacs-reference--snapshot-affix'
 took when the table was built: a file's extension glyph, the folder
-glyph for directories, the `references'/link glyph for session rows.
+glyph for directories, the `references'/link glyph for session rows,
+the plug glyph for plugin rows.
 Prefixes are empty on non-graphic frames, when
 `dsh-emacs-reference-inline-icons' is nil or when no icon provider is
 loaded.  The column is drawn by this module itself: no `:company-kind'
@@ -716,18 +864,20 @@ completion inserts the plain candidate regardless."
 
 (defun dsh-emacs-reference--exit (cand status rows)
   "Finish a picked @ candidate CAND in the composer.
-The completion UI already inserted CAND's row text; ROWS maps session rows to
-their canonical mention.  A session row is kept as its short `@label' text and
-wrapped as an atomic composer chip that stores the canonical mention in a
-`dsh-emacs-reference-canonical' text property — sending
-(`dsh-emacs-reference--expanded-text') expands the span back to the wire form.
-A file row stays editable but is styled as a composer link (RET/mouse opens
-it); a directory row keeps its `@dir/' token and its children are fetched so
-drilling can continue.  Only accepted STATUS values `finished' and
-`sole' finalize a reference; an ambiguous `exact' remains editable."
+The completion UI already inserted CAND's row text; ROWS maps session and
+plugin rows to their canonical mention.  Such a row is kept as its short
+`@label' text and wrapped as an atomic composer chip that stores the
+canonical mention in a `dsh-emacs-reference-canonical' text property —
+sending (`dsh-emacs-reference--expanded-text') expands the span back to the
+wire form.  A file row stays editable but is styled as a composer link
+(RET/mouse opens it); a directory row keeps its `@dir/' token and its
+children are fetched so drilling can continue.  Only accepted STATUS values
+`finished' and `sole' finalize a reference; an ambiguous `exact' remains
+editable."
   (let* ((entry (dsh-emacs-reference--entry-for cand))
          (props (cdr entry))
-         (mention (and (eq (plist-get props :kind) 'session)
+         (kind (plist-get props :kind))
+         (mention (and (memq kind '(session plugin))
                        (cdr (assoc cand rows))))
          (start (- (point) (length cand))))
     (when (and (memq status '(finished sole))
@@ -744,12 +894,16 @@ drilling can continue.  Only accepted STATUS values `finished' and
          (dsh-emacs--active-session-id) dsh-emacs--reference-requested))
       (if mention
           (progn
-            ;; The picked session row is the short `@label' the front-end
-            ;; already inserted: keep that text and mark it an atomic chip that
-            ;; carries the canonical mention as a text property for send-time
-            ;; expansion (no delete + insert of the long mention, no `display'
-            ;; folding).
-            (dsh-emacs-reference--session-chip start (point) mention)
+            ;; The picked session/plugin row is the short `@label' the
+            ;; front-end already inserted: keep that text and mark it an
+            ;; atomic chip that carries the canonical mention as a text
+            ;; property for send-time expansion (no delete + insert of the
+            ;; long mention, no `display' folding).
+            (dsh-emacs-reference--mention-chip
+             start (point) mention kind
+             (if (eq kind 'session)
+                 (plist-get props :session-id)
+               (plist-get props :plugin-name)))
             ;; This mention consumed the @ token; forget the narrowed fetch so
             ;; the next `@' re-broadens to the full list.
             (dsh-emacs-reference--reset-fetch))
@@ -789,18 +943,10 @@ buffer session.  The table refreshes its snapshot before dispatching,
 so the live cache query says whether the host already answered STRING:
 when it did, its matches are returned unchanged; otherwise each query
 character must appear in order in the path, label, session id or
-workspace.  An @ token also requests a background fetch."
-  (let* ((query (cond ((string-prefix-p "@\"" string)
-                       (substring string 2))
-                      ((string-prefix-p "@" string)
-                       (substring string 1))
-                      (t string)))
-         (normalized (downcase (subst-char-in-string ?\\ ?/ query)))
+workspace or plugin name.  An @ token also requests a background fetch."
+  (let* ((query (dsh-emacs-reference--query-string string))
          (fresh (equal query dsh-emacs--reference-query))
-         (regexp (mapconcat
-                  (lambda (char)
-                    (regexp-quote (char-to-string char)))
-                  normalized ".*"))
+         (regexp (dsh-emacs-reference--query-regexp query))
          (case-fold-search t))
     (when (string-prefix-p "@" string)
       (dsh-emacs-reference--require-cache session-id query))
@@ -819,6 +965,7 @@ workspace.  An @ token also requests a background fetch."
                         (list (plist-get props :path)
                               (plist-get props :label)
                               (plist-get props :session-id)
+                              (plist-get props :plugin-name)
                               (plist-get props :cwd))))
               collect row)
      pred)))
@@ -835,8 +982,9 @@ workspace.  An @ token also requests a background fetch."
 (defun dsh-emacs-reference-completion-at-point ()
   "Complete the active @ token without waiting for the network.
 The table follows asynchronous cache replacements.  Fresh host matches
-are authoritative; while a query is loading, match cached paths and
-session labels, IDs and directories case-insensitively.  Formatting
+are authoritative; while a query is loading, match cached paths,
+session labels, IDs, workspaces and plugin names case-insensitively.
+Formatting
 and quoting affect insertion only, not matching."
   (when-let* ((token (dsh-emacs-reference--active-token))
               (session-id (dsh-emacs--active-session-id)))
@@ -869,7 +1017,7 @@ and quoting affect insertion only, not matching."
                                      props)))
                            (dsh-emacs-reference--visible-candidates)))
                     (let ((mention-to-row (make-hash-table :test 'equal)))
-                      (setq rows (dsh-emacs-reference--session-rows snapshot))
+                      (setq rows (dsh-emacs-reference--mention-rows snapshot))
                       (dolist (row rows)
                         (puthash (cdr row) (car row) mention-to-row))
                       (setq candidates
@@ -922,13 +1070,6 @@ and quoting affect insertion only, not matching."
 command; without it a click would fall back to `mouse-yank-primary' and hit
 the read-only transcript (`insert-for-yank: Text is read-only').")
 
-(defconst dsh-emacs-reference--session-mention-re
-  "@\\[\\(\\(?:\\\\.\\|[^]\\\\]\\)*\\)\\](dsh-session:\\([A-Za-z0-9_-]+\\))"
-  "Regexp matching a completed session mention `@[label](dsh-session:…)'.
-Group 1 is the raw label interior (possibly carrying `\\]' / `\\\\' escapes),
-group 2 the base64url URI payload that encodes the session id (see
-`dsh-protocol-session-uri--from-string') — not the id itself.")
-
 (defconst dsh-emacs-reference--file-mention-re
   "\\(?:^\\|[ \t\r\n\f]\\)\\(@\"[^\"]*\"\\|@[^ \t\r\n\f@]+\\)"
   "Regexp matching a file reference `@path' or `@\"quoted path\"'.
@@ -944,11 +1085,12 @@ Decodes the `\\\\X' escapes the host emits (`\\\\]' → `]', `\\\\\\\\' → `\\'
 
 (defun dsh-emacs-reference--link-spans (string &optional references)
   "Reference spans (BEG END KIND VALUE) in STRING, non-overlapping, by start.
-KIND is `session' or `file'; VALUE is the session id or the relative file
-path (quotes/`@' stripped).  A session mention's span covers the whole
-`@[label](dsh-session:…)' text (labels may contain spaces); a file span the
-`@…' token.  File tokens falling inside a session mention (its `@[label'
-prefix) are not matched as files.
+KIND is `session', `plugin' or `file'; VALUE is the session id, the plugin
+package name, or the relative file path (quotes/`@' stripped).  A session
+or plugin mention's span covers the whole `@[label](dsh-session:…)' /
+`@[title](dsh-plugin:…)' text (labels may contain spaces); a file span the
+`@…' token.  File tokens falling inside a mention (its `@[label' prefix)
+are not matched as files.
 Optional REFERENCES (list of (LABEL . SESSION-ID)) additionally marks
 readable `@LABEL' session tokens — dsh persists a referencing message with
 its canonical mention collapsed to readable `@label' (id stripped) and
@@ -966,13 +1108,20 @@ matcher)."
                      (match-string 2 string)))
               spans)
         (setq pos (match-end 0))))
+    ;; Canonical `@[title](dsh-plugin:…)' mentions.
+    (let ((pm dsh-emacs-reference--plugin-mention-re)
+          (pos 0))
+      (while (and (<= pos limit) (string-match pm string pos))
+        (push (list (match-beginning 0) (match-end 0) 'plugin
+                    (match-string 2 string))
+              spans)
+        (setq pos (match-end 0))))
     ;; Readable `@label' session tokens recovered from the recall event.
     (when references
       (let ((readable (dsh-emacs-reference--reseed-session-spans string references)))
         (dolist (s readable)
           (unless (cl-some (lambda (x)
-                             (and (eq (nth 2 x) 'session)
-                                  (< (nth 0 s) (nth 1 x))
+                             (and (< (nth 0 s) (nth 1 x))
                                   (> (nth 1 s) (nth 0 x))))
                            spans)
             (push s spans)))))
@@ -997,18 +1146,28 @@ matcher)."
     (sort spans (lambda (a b) (< (nth 0 a) (nth 0 b))))))
 
 (defun dsh-emacs-reference--propertize-span (text kind value)
-  "Return TEXT propertized as a clickable reference of KIND for VALUE."
-  (let ((str (copy-sequence text)))
+  "Return TEXT propertized as a reference of KIND for VALUE.
+Session and file spans are clickable; a plugin span is display-only —
+the client has no local plugin view, and the host resolves the mention
+when the message is sent — so it carries a help-echo but no keymap or
+`dsh-emacs-reference-ref'."
+  (let ((str (copy-sequence text))
+        (clickable (memq kind '(session file))))
     (add-text-properties
      0 (length str)
-     (list 'face 'dsh-emacs-reference-face
-           'mouse-face 'highlight
-           'follow-link t
-           'keymap dsh-emacs-reference--mention-keymap
-           'help-echo (if (eq kind 'session)
-                          "RET/mouse-1: open this session"
-                        "RET/mouse-1: open this file")
-           'dsh-emacs-reference-ref (cons kind value))
+     (append
+      (list 'face 'dsh-emacs-reference-face)
+      (when clickable
+        (list 'mouse-face 'highlight
+              'follow-link t
+              'keymap dsh-emacs-reference--mention-keymap
+              'dsh-emacs-reference-ref (cons kind value)))
+      (list 'help-echo
+            (pcase kind
+              ('session "RET/mouse-1: open this session")
+              ('file "RET/mouse-1: open this file")
+              ('plugin (format "Plugin reference: %s (resolved by dsh)"
+                               value)))))
      str)
     str))
 
@@ -1041,17 +1200,20 @@ SESSION-ID."
       (let ((beg (nth 0 s)) (end (nth 1 s))
             (kind (nth 2 s)) (value (nth 3 s)))
         (push (substring string pos beg) out)
-        (push (dsh-emacs-reference--propertize-span
-               (if (and (eq kind 'session)
-                        (dsh-emacs-reference--session-label-at string beg))
-                   ;; Canonical `@[label](dsh-session:…)': collapse to `@label'.
-                   (concat "@" (dsh-emacs-reference--session-label-at string beg))
-                 ;; File reference, or a readable `@label' session token the
-                 ;; server persisted with the canonical id stripped — keep the
-                 ;; text as-is, only add the link/id properties.
-                 (substring string beg end))
-               kind value)
-              out)
+        (let* ((label (and (memq kind '(session plugin))
+                           (dsh-emacs-reference--mention-label-at
+                            string beg
+                            (if (eq kind 'session)
+                                dsh-emacs-reference--session-mention-re
+                              dsh-emacs-reference--plugin-mention-re)))))
+          (push (dsh-emacs-reference--propertize-span
+                 ;; A canonical `@[label](dsh-session:…)' collapses to
+                 ;; `@label'; a file reference or a readable `@label' session
+                 ;; token the server persisted with the canonical id stripped
+                 ;; keeps its text, with only the link/id properties added.
+                 (if label (concat "@" label) (substring string beg end))
+                 kind value)
+                out))
         (setq pos end)))
     (push (substring string pos) out)
     (apply #'concat (nreverse out))))
@@ -1087,12 +1249,28 @@ session span carrying the real SESSION-ID."
                 (setq pos e)))))))
     (sort spans (lambda (a b) (< (nth 0 a) (nth 0 b))))))
 
-(defun dsh-emacs-reference--session-label-at (string beg)
-  "Label display text of the session mention in STRING starting at BEG."
-  (let ((m dsh-emacs-reference--session-mention-re))
-    (and (string-match m string beg)
-         (= (match-beginning 0) beg)
-         (dsh-emacs-reference--unescape-label (match-string 1 string)))))
+(defun dsh-emacs-reference--mention-label-at (string beg re)
+  "Display label of the canonical mention in STRING starting at BEG.
+RE is the mention regexp; group 1 is the escaped label interior."
+  (and (string-match re string beg)
+       (= (match-beginning 0) beg)
+       (dsh-emacs-reference--unescape-label (match-string 1 string))))
+
+(defun dsh-emacs-reference--mention-info (text)
+  "Return (KIND LABEL VALUE) of canonical mention TEXT, else nil.
+KIND is `session' or `plugin'; VALUE is the session id the URI payload
+encodes, or the installed package name."
+  (cond
+   ((string-match (concat "\\`" dsh-emacs-reference--session-mention-re "\\'")
+                  text)
+    (list 'session
+          (dsh-emacs-reference--unescape-label (match-string 1 text))
+          (dsh-protocol-session-uri--from-string (match-string 2 text))))
+   ((string-match (concat "\\`" dsh-emacs-reference--plugin-mention-re "\\'")
+                  text)
+    (list 'plugin
+          (dsh-emacs-reference--unescape-label (match-string 1 text))
+          (match-string 2 text)))))
 
 (defun dsh-emacs-reference--open-ref (kind value)
   "Open reference KIND (`session' / `file') with VALUE."
@@ -1113,19 +1291,10 @@ session span carrying the real SESSION-ID."
          (user-error "Reference file not found locally: %s"
                      (or value "")))))))
 
-(defun dsh-emacs-reference--mention-label-id (text)
-  "Return (LABEL . ID) of canonical session mention TEXT, else nil.
-ID is the session id the mention's URI payload encodes, not the payload."
-  (let ((m dsh-emacs-reference--session-mention-re))
-    (and (string-match (concat "\\`" m "\\'") text)
-         (cons (dsh-emacs-reference--unescape-label (match-string 1 text))
-               (dsh-protocol-session-uri--from-string
-                (match-string 2 text))))))
-
 (defun dsh-emacs-reference-open-at-point ()
   "Open the @ reference under point: jump to its session or open its file.
 The reference data rides the `dsh-emacs-reference-ref' text property set by
-`dsh-emacs-reference-fontify' / the composer chip makers (`--session-chip',
+`dsh-emacs-reference-fontify' / the composer chip makers (`--mention-chip',
 `--composer-file-chip').  RET / mouse-1 on the span call this."
   (interactive)
   (let ((ref (get-text-property (point) 'dsh-emacs-reference-ref)))
@@ -1134,48 +1303,51 @@ The reference data rides the `dsh-emacs-reference-ref' text property set by
       (dsh-emacs-reference--open-ref (car ref) (cdr ref)))))
 
 ;; ---------------------------------------------------------------------------
-;; Composer atomic chip: a completed session mention stores the short `@label'
-;; text in the buffer, while the canonical source (the `@[label](dsh-session:…)'
-;; needed for sending) hangs off the `dsh-emacs-reference-canonical' text
-;; property; `dsh-emacs-reference--expanded-text' expands it back into the full
-;; mention before the input is read (send/history).  `display' folding is no
-;; longer used — the buffer text is the visible text, and the editing guards act
-;; on the short text with no fold geometry to worry about.  A file chip's
-;; `@path' is wire text already, so it has no canonical property and expands to
-;; itself.
+;; Composer atomic chip: a completed session or plugin mention stores the short
+;; `@label' text in the buffer, while the canonical source (the
+;; `@[label](dsh-session:…)' / `@[title](dsh-plugin:…)' needed for sending)
+;; hangs off the `dsh-emacs-reference-canonical' text property;
+;; `dsh-emacs-reference--expanded-text' expands it back into the full mention
+;; before the input is read (send/history).  `display' folding is no longer
+;; used — the buffer text is the visible text, and the editing guards act on
+;; the short text with no fold geometry to worry about.  A file chip's `@path'
+;; is wire text already, so it has no canonical property and expands to itself.
 ;; ---------------------------------------------------------------------------
 
-(defun dsh-emacs-reference--session-chip (start end canonical)
-  "Mark the short session label in START..END as an atomic composer chip.
+(defun dsh-emacs-reference--mention-chip (start end canonical kind value)
+  "Mark the short label in START..END as an atomic composer chip.
 The buffer keeps the short `@label' text a pick inserted; the canonical
-`@[label](dsh-session:…)' MENTION is stored in the text property
-`dsh-emacs-reference-canonical' so sending
-(`dsh-emacs-reference--expanded-text') expands the span back to the wire form.
-Marks the span with `dsh-emacs-reference-chip' (editing guard), a link face /
-RET-mouse binding and the session id.  `rear-nonsticky' keeps the style from
-bleeding onto text typed right after the chip.  No-op unless MENTION is a
-complete session mention."
-  (let ((li (dsh-emacs-reference--mention-label-id canonical)))
-    (when (and li (< start end))
-      (add-text-properties
-       start end
-       (list 'face 'dsh-emacs-reference-face
-             'mouse-face 'highlight
-             'follow-link t
-             'keymap dsh-emacs-reference--mention-keymap
-             'help-echo "RET/mouse-1: open this session"
-             'dsh-emacs-reference-ref (cons 'session (cdr li))
-             'dsh-emacs-reference-canonical canonical
-             'dsh-emacs-reference-chip t
-             'rear-nonsticky
-             '(face mouse-face keymap follow-link help-echo
-                    dsh-emacs-reference-ref dsh-emacs-reference-canonical
-                    dsh-emacs-reference-chip)))
-      (dsh-emacs-reference--chip-guard-install)
-      t)))
+MENTION for KIND (`session' or `plugin') and VALUE (session id or package
+name) is stored in the text property `dsh-emacs-reference-canonical' so
+sending (`dsh-emacs-reference--expanded-text') expands the span back to the
+wire form.  Marks the span with `dsh-emacs-reference-chip' (editing guard),
+a link face and, for a session, a RET-mouse binding and the session id.
+`rear-nonsticky' keeps the style from bleeding onto text typed right after
+the chip.  No-op unless START..END is a nonempty span."
+  (when (< start end)
+    (add-text-properties
+     start end
+     (append
+      (list 'face 'dsh-emacs-reference-face)
+      (when (eq kind 'session)
+        (list 'mouse-face 'highlight
+              'follow-link t
+              'keymap dsh-emacs-reference--mention-keymap
+              'dsh-emacs-reference-ref (cons 'session value)))
+      (list 'help-echo (if (eq kind 'session)
+                           "RET/mouse-1: open this session"
+                         "Plugin reference (resolved by dsh)")
+            'dsh-emacs-reference-canonical canonical
+            'dsh-emacs-reference-chip t
+            'rear-nonsticky
+            '(face mouse-face keymap follow-link help-echo
+                   dsh-emacs-reference-ref dsh-emacs-reference-canonical
+                   dsh-emacs-reference-chip))))
+    (dsh-emacs-reference--chip-guard-install)
+    t))
 
 (defun dsh-emacs-reference--expanded-text (start end)
-  "Return buffer text START..END with composer session chips expanded.
+  "Return buffer text START..END with composer mention chips expanded.
 A chip span (text carrying a `dsh-emacs-reference-canonical' property) is
 replaced by its canonical mention; all other text — plain runs and file chips
 whose `@path' is already the wire form — is copied verbatim, so a region with
@@ -1310,11 +1482,11 @@ original single-character delete."
 
 (defun dsh-emacs-reference--composer-file-chip (start end path)
   "Wrap a completed file mention START..END as a composer chip.
-Like a session chip it is one atomic unit: the buffer keeps the file's own
-`@path' text (no `display' collapse — the path already is the wire text), a
-backspace at its boundary removes the whole mention, typing on it hops the
-cursor past it, and RET/mouse opens the file.  `rear-nonsticky' stops the
-style from bleeding onto following typed text."
+Like a session/plugin chip it is one atomic unit: the buffer keeps the
+file's own `@path' text (no `display' collapse — the path already is the
+wire text), a backspace at its boundary removes the whole mention, typing
+on it hops the cursor past it, and RET/mouse opens the file.
+`rear-nonsticky' stops the style from bleeding onto following typed text."
   (add-text-properties
    start end
    (list 'face 'dsh-emacs-reference-face
@@ -1346,10 +1518,10 @@ style from bleeding onto following typed text."
 (defun dsh-emacs-reference--display-pairs ()
   "Completion display pairs for the M-x menu: (DISPLAY . MENTION).
 DISPLAY is the web-style row (file path / directory with slash /
-session label); MENTION is the text inserted on pick.  DISPLAY rows are
-unique: a session label gains a ` #n' suffix when it spells a file path
-or an earlier session row, so the picked DISPLAY maps back to exactly
-one MENTION."
+session or plugin label); MENTION is the text inserted on pick.  DISPLAY
+rows are unique: a mention label gains a ` #n' suffix when it spells a
+file path or an earlier mention row, so the picked DISPLAY maps back to
+exactly one MENTION."
   (let* ((entries (dsh-emacs-reference--visible-candidates))
          (used (make-hash-table :test 'equal))
          (seen (make-hash-table :test 'equal))
@@ -1358,12 +1530,12 @@ one MENTION."
            (lambda (entry)
              (let ((props (cdr entry)))
                (pcase (plist-get props :kind)
-                 ('session nil)
+                 ((or 'session 'plugin) nil)
                  ('directory (concat (plist-get props :path) "/"))
                  (_ (plist-get props :path)))))
            entries)))
-    ;; Reserve every file/directory row before a session can claim a suffix,
-    ;; so a session label earlier in the cache cannot shadow a later file.
+    ;; Reserve every file/directory row before a mention can claim a suffix,
+    ;; so a mention label earlier in the cache cannot shadow a later file.
     (dolist (row base-rows)
       (when row (puthash row t used)))
     (cl-loop for entry in entries
@@ -1372,8 +1544,7 @@ one MENTION."
              (cons
               (or base
                   (let* ((props (cdr entry))
-                         (label (or (plist-get props :label)
-                                    (plist-get props :session-id)))
+                         (label (dsh-emacs-reference--row-label props))
                          (n (1+ (gethash label seen 0)))
                          (row (if (= n 1) label (format "%s #%d" label n))))
                     (while (gethash row used)
@@ -1387,8 +1558,8 @@ one MENTION."
 (defun dsh-emacs-reference--insert-at-point (mention)
   "Insert MENTION into the editable input area at point.
 An @ token ending at point is replaced; the cursor is clamped into
-the input area first.  A session MENTION is inserted as its short
-`@label' text carrying the canonical mention in a
+the input area first.  A session or plugin MENTION is inserted as its
+short `@label' text carrying the canonical mention in a
 `dsh-emacs-reference-canonical' text property (send expands it back);
 a file/directory MENTION inserts its own text, styled as an editable
 composer chip."
@@ -1402,14 +1573,15 @@ composer chip."
              (start (if token
                         (- (point) (length (nth 0 token)))
                       (point)))
-             (li (dsh-emacs-reference--mention-label-id mention)))
+             (info (dsh-emacs-reference--mention-info mention)))
         (delete-region start (point))
-        (if li
-            ;; Session mention -> short @label kept in the buffer, canonical
-            ;; mention on a text property for send-time expansion.
+        (if info
+            ;; Session/plugin mention -> short @label kept in the buffer,
+            ;; canonical mention on a text property for send-time expansion.
             (progn
-              (insert (concat "@" (car li)))
-              (dsh-emacs-reference--session-chip start (point) mention))
+              (insert (concat "@" (nth 1 info)))
+              (dsh-emacs-reference--mention-chip
+               start (point) mention (nth 0 info) (nth 2 info)))
           ;; File/directory mention: editable composer chip (path is wire text).
           (insert mention)
           (let ((path (dsh-emacs-reference--mention-relpath mention)))
@@ -1421,11 +1593,11 @@ composer chip."
         (dsh-emacs-reference--reset-fetch)))))
 
 (defun dsh-emacs-reference ()
-  "Insert an @ file or session reference into the chat input, at point.
+  "Insert an @ file, session or plugin reference into the chat input.
 Requests reference candidates asynchronously for the current @ token
 (or an empty query when none is active), then offers cached results via
-`completing-read' (files, then directories, then sessions; rows show
-plain candidate text) and replaces the active token — or
+`completing-read' (files, then directories, then sessions, then plugins;
+rows show plain candidate text) and replaces the active token — or
 inserts at point when the cursor already sits inside the input area —
 with the formatted mention.  On a cold cache, reports loading; invoke
 again once results arrive.  Requires a chat buffer with a session."
