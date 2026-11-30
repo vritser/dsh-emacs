@@ -180,11 +180,51 @@ generation and a new clientId.")
   "Return the chat buffer attached to PROCESS."
   (process-get process 'dsh-emacs-chat-buffer))
 
+(defun dsh-emacs-events--process-owner-current-p (process)
+  "Whether PROCESS belongs to the active server generation and endpoint."
+  (let ((owner (and (processp process) (process-get process 'dsh-server-owner))))
+    (and owner (dsh-emacs--server-current-p (car owner) (cdr owner)))))
+
 (defun dsh-emacs-events--process-current-p (process)
-  "Whether PROCESS still belongs to the current server work generation."
-  (let ((owner (process-get process 'dsh-server-owner)))
-    (and owner (not (process-get process 'dsh-emacs-event-retired))
-         (dsh-emacs--server-current-p (car owner) (cdr owner)))))
+  "Whether PROCESS is unretired and still belongs to the active server."
+  (and (processp process)
+       (not (process-get process 'dsh-emacs-event-retired))
+       (dsh-emacs-events--process-owner-current-p process)))
+
+(defun dsh-emacs-events--write-error-p (err)
+  "Whether ERR is a socket write that found the peer gone.
+`process-live-p' can stay true until the sentinel observes the reset;
+the failed write is the first evidence that the stream is lost."
+  (let ((text (error-message-string err)))
+    (or (string-prefix-p "Writing to process" text)
+        (string-match-p "no longer connected to pipe" text)
+        (string-match-p "\\`Process .* not running" text))))
+
+(defun dsh-emacs-events--socket-loss-p (process err)
+  "Whether ERR on an unretired PROCESS is socket loss rather than a bug.
+Once `dsh-emacs-event-retired' is set, any error escaping teardown is a
+stream cleanup failure and must surface instead of being swallowed."
+  (and (processp process)
+       (not (process-get process 'dsh-emacs-event-retired))
+       (or (not (process-live-p process))
+           (dsh-emacs-events--write-error-p err))))
+
+(defun dsh-emacs-events--send (process bytes)
+  "Write BYTES to a current, live event PROCESS; return non-nil if sent.
+A peer reset can surface here before the sentinel runs; retire the socket
+through `dsh-emacs-events--lost' instead of surfacing a write error."
+  (when (and (process-live-p process)
+             (dsh-emacs-events--process-current-p process))
+    (condition-case err
+        (progn
+          (process-send-string process bytes)
+          t)
+      (error
+       (if (dsh-emacs-events--socket-loss-p process err)
+           (progn
+             (dsh-emacs-events--lost process)
+             nil)
+         (signal (car err) (cdr err)))))))
 
 (defun dsh-emacs-events--send-handshake (process)
   "Send the WebSocket upgrade request for PROCESS.
@@ -215,8 +255,7 @@ socket; the caller opens its specific stream (a chat's
                                 headers "")
                      "\r\n")))
       (dsh-emacs--server-capture-owner)
-      (when (dsh-emacs-events--process-current-p process)
-        (process-send-string process request)))))
+      (dsh-emacs-events--send process request))))
 
 (defun dsh-emacs-events--random-mask ()
   "Return four random bytes as a unibyte string."
@@ -255,10 +294,7 @@ socket; the caller opens its specific stream (a chat's
 
 (defun dsh-emacs-events--send-pong (process payload)
   "Reply to a WebSocket ping PAYLOAD on PROCESS."
-  (when (and (process-live-p process)
-             (dsh-emacs-events--process-current-p process))
-    (process-send-string process
-                         (dsh-emacs-events--frame 10 payload))))
+  (dsh-emacs-events--send process (dsh-emacs-events--frame 10 payload)))
 
 (cl-defun dsh-emacs-events--read-frame (input &optional (start 0))
   "Read INPUT at START; return (OPCODE FIN PAYLOAD NEXT), or nil.
@@ -422,7 +458,10 @@ is dropped."
                       (dsh-protocol-read-json json))))
           (when (dsh-protocol-mux-frame-stream-id frame)
             (dsh-emacs-events--dispatch-stream process frame))))
-    (error (message "dsh event decode error: %S" err))))
+    (error
+     (if (dsh-emacs-events--socket-loss-p process err)
+         (dsh-emacs-events--lost process)
+       (message "dsh event decode error: %S" err)))))
 
 (defun dsh-emacs-events--dispatch-stream (process frame)
   "Route one decoded chat-socket mux FRAME on PROCESS.
@@ -459,25 +498,20 @@ because the registration lives on the process."
   (when (and (process-live-p process)
              (dsh-emacs-events--process-current-p process))
     (let ((stream-id (dsh-emacs-events--stream-id)))
-      (process-put process 'dsh-emacs-stream-handlers
-                   (cons (cons stream-id (cons name handler))
-                         (process-get process 'dsh-emacs-stream-handlers)))
-      (process-send-string
-       process
-       (dsh-emacs-events--frame
-        1 (dsh-protocol-mux-open-json stream-id endpoint args)))
-      stream-id)))
+      (when (dsh-emacs-events--send
+             process
+             (dsh-emacs-events--frame
+              1 (dsh-protocol-mux-open-json stream-id endpoint args)))
+        (process-put process 'dsh-emacs-stream-handlers
+                     (cons (cons stream-id (cons name handler))
+                           (process-get process 'dsh-emacs-stream-handlers)))
+        stream-id))))
 
 (defun dsh-emacs-events-close-stream (process stream-id)
   "Cancel STREAM-ID on PROCESS and retire its handler.
 Sends the `cancel' uplink (so the host stops producing frames) and calls
 the handler once with nil, which is the same signal a server `end' gives.
 Safe on an unknown STREAM-ID or a dead PROCESS."
-  (when (and (processp process) (process-live-p process)
-             (dsh-emacs-events--process-current-p process))
-    (process-send-string
-     process
-     (dsh-emacs-events--frame 1 (dsh-protocol-mux-cancel-json stream-id))))
   (when (processp process)
     (let* ((handlers (process-get process 'dsh-emacs-stream-handlers))
            (entry (assoc stream-id handlers))
@@ -488,8 +522,12 @@ Safe on an unknown STREAM-ID or a dead PROCESS."
         ;; the lookup above used.
         (process-put process 'dsh-emacs-stream-handlers
                      (cl-remove-if (lambda (e) (equal (car e) stream-id))
-                                   handlers))
-        (when (functionp handler) (funcall handler nil))))))
+                                   handlers)))
+      (dsh-emacs-events--send
+       process
+       (dsh-emacs-events--frame 1 (dsh-protocol-mux-cancel-json stream-id)))
+      (when (and entry (functionp handler))
+        (funcall handler nil)))))
 
 (defun dsh-emacs-events--close-streams (process)
   "Retire custom streams on PROCESS independently, with one cleanup retry.
@@ -560,23 +598,25 @@ frames (dsh 0.1.5).  They are the only incremental text source left:
 opt-in a reply would appear only once its `assistant/message' settles.
 The opening snapshot replaces the local revision and attempt baseline."
   (let ((session-id (process-get process 'dsh-emacs-follow-session)))
-    (when (and session-id (process-live-p process)
-               (dsh-emacs-events--process-current-p process))
-      (let* ((stream-id (or (process-get process 'dsh-emacs-follow-stream-id)
-                            (let ((id (dsh-emacs-events--stream-id)))
-                              (process-put process 'dsh-emacs-follow-stream-id id)
-                              id)))
-             (chat (dsh-emacs-events--chat process))
-             (json (dsh-protocol-mux-open-json
-                    stream-id "session/follow"
-                    (dsh-protocol-session-follow-request
-                     session-id (process-get process 'dsh-emacs-follow-address)
-                     (bound-and-true-p dsh-emacs-history-window) 1))))
-        (when (buffer-live-p chat)
-          (with-current-buffer chat
-            (setq dsh-emacs--assistant-stream-revision nil
-                  dsh-emacs--assistant-stream-attempt nil)))
-        (process-send-string process (dsh-emacs-events--frame 1 json))))))
+    (if (not session-id)
+        t
+      (when (and (process-live-p process)
+                 (dsh-emacs-events--process-current-p process))
+        (let* ((stream-id (or (process-get process 'dsh-emacs-follow-stream-id)
+                              (let ((id (dsh-emacs-events--stream-id)))
+                                (process-put process 'dsh-emacs-follow-stream-id id)
+                                id)))
+               (chat (dsh-emacs-events--chat process))
+               (json (dsh-protocol-mux-open-json
+                      stream-id "session/follow"
+                      (dsh-protocol-session-follow-request
+                       session-id (process-get process 'dsh-emacs-follow-address)
+                       (bound-and-true-p dsh-emacs-history-window) 1))))
+          (when (buffer-live-p chat)
+            (with-current-buffer chat
+              (setq dsh-emacs--assistant-stream-revision nil
+                    dsh-emacs--assistant-stream-attempt nil)))
+          (dsh-emacs-events--send process (dsh-emacs-events--frame 1 json)))))))
 
 (defun dsh-emacs-events--dispatch-follow (process frame)
   "Dispatch one decoded `session/follow' mux FRAME on PROCESS.
@@ -625,14 +665,14 @@ cannot affect the replacement snapshot. Keep the socket and durable anchor."
     (when (and (process-live-p process)
                (process-get process 'dsh-emacs-follow-session))
       (let ((old (process-get process 'dsh-emacs-follow-stream-id)))
-        (when old
-          (process-send-string
-           process (dsh-emacs-events--frame
-                    1 (dsh-protocol-mux-cancel-json old)))))
-      (process-put process 'dsh-emacs-follow-stream-id
-                   (dsh-emacs-events--stream-id))
-      (dsh-emacs-modeline-reset-execution)
-      (dsh-emacs-events--follow-open process))))
+        (when (or (not old)
+                  (dsh-emacs-events--send
+                   process (dsh-emacs-events--frame
+                            1 (dsh-protocol-mux-cancel-json old))))
+          (process-put process 'dsh-emacs-follow-stream-id
+                       (dsh-emacs-events--stream-id))
+          (dsh-emacs-modeline-reset-execution)
+          (dsh-emacs-events--follow-open process))))))
 
 (defun dsh-emacs-events--assistant-stream-render-chunk (chat chunk)
   "Render raw CHUNK as live assistant output in CHAT.
@@ -909,9 +949,9 @@ deadline when more input arrives."
                         (delete-process process))
                     (dsh-emacs-events--dispatch-json process (cdar queue)))))
             (error
-             (if (process-live-p process)
-                 (message "dsh WebSocket frame error: %S" err)
-               (dsh-emacs-events--lost process))))
+             (if (dsh-emacs-events--socket-loss-p process err)
+                 (dsh-emacs-events--lost process)
+               (message "dsh WebSocket frame error: %S" err))))
         (process-put process 'dsh-emacs-event-draining nil)
         (when (and (dsh-emacs-events--process-current-p process)
                    (process-live-p process)
@@ -965,9 +1005,9 @@ cannot hold its own connection's heartbeat behind a rendering backlog."
                                     messages))
                           (process-put process 'dsh-emacs-event-fragment fragment))))))))
             (error
-             (if (process-live-p process)
-                 (message "dsh WebSocket frame error: %S" err)
-               (dsh-emacs-events--lost process))))
+             (if (dsh-emacs-events--socket-loss-p process err)
+                 (dsh-emacs-events--lost process)
+               (message "dsh WebSocket frame error: %S" err))))
         ;; Teardown can run while replying to a control frame.  Its cleared
         ;; input and queues must stay cleared when this parser unwinds.
         (when (dsh-emacs-events--process-current-p process)
@@ -1007,61 +1047,73 @@ No repeating timer is needed: a quiet socket stays normally readable."
   "Process raw HTTP/WebSocket STRING received by PROCESS."
   (when (and (dsh-emacs-events--process-current-p process)
              (buffer-live-p (process-buffer process)))
-    ;; Each process read can make Emacs redisplay, even when the renderer
-    ;; merely queues text.  Let the socket accumulate the next 50ms of bytes
-    ;; instead.  A filter of t suspends reads without dropping data or
-    ;; changing connection status; the first received bytes still run below.
-    ;; Keep the handshake and the host's question/approval channel immediate.
-    (when (and (process-live-p process)
-               (process-get process 'dsh-emacs-event-ready)
-               (not (process-get process 'dsh-emacs-host-stream))
-               (not (process-get process 'dsh-emacs-event-read-timer)))
-      (process-put process 'dsh-emacs-event-read-timer
-                   (run-at-time dsh-emacs-events--read-batch-interval nil
-                                #'dsh-emacs-events--resume-reads process))
-      (process-put process 'dsh-emacs-event-read-filter (process-filter process))
-      (set-process-filter process t))
-    (with-current-buffer (process-buffer process)
-      (let ((input (concat (or (process-get process 'dsh-emacs-event-input) "")
-                           (string-to-unibyte string))))
-        (if (process-get process 'dsh-emacs-event-ready)
-            ;; Data is already past the handshake: buffer the raw bytes and
-            ;; parse complete frames immediately so the live stream is
-            ;; actually consumed.  (Frames must be parsed on EVERY chunk,
-            ;; not just the one that happened to carry the handshake.)
-            (progn
-              (process-put process 'dsh-emacs-event-input input)
-              (dsh-emacs-events--consume-frames process))
-          (let ((header-end (string-match "\r\n\r\n" input)))
-            (when header-end
-              (if (string-match-p "\\`HTTP/[0-9.]+ 101" input)
+    (condition-case err
+        (progn
+          ;; Each process read can make Emacs redisplay, even when the renderer
+          ;; merely queues text.  Let the socket accumulate the next 50ms of
+          ;; bytes instead.  A filter of t suspends reads without dropping data
+          ;; or changing connection status; the first received bytes still run
+          ;; below.  Keep the handshake and the host's question/approval channel
+          ;; immediate.
+          (when (and (process-live-p process)
+                     (process-get process 'dsh-emacs-event-ready)
+                     (not (process-get process 'dsh-emacs-host-stream))
+                     (not (process-get process 'dsh-emacs-event-read-timer)))
+            (process-put process 'dsh-emacs-event-read-timer
+                         (run-at-time dsh-emacs-events--read-batch-interval nil
+                                      #'dsh-emacs-events--resume-reads process))
+            (process-put process 'dsh-emacs-event-read-filter
+                         (process-filter process))
+            (set-process-filter process t))
+          (with-current-buffer (process-buffer process)
+            (let ((input (concat (or (process-get process 'dsh-emacs-event-input) "")
+                                 (string-to-unibyte string))))
+              (if (process-get process 'dsh-emacs-event-ready)
+                  ;; Data is already past the handshake: buffer the raw bytes
+                  ;; and parse complete frames immediately so the live stream is
+                  ;; actually consumed.  (Frames must be parsed on EVERY chunk,
+                  ;; not just the one that happened to carry the handshake.)
                   (progn
-                    (process-put process 'dsh-emacs-event-ready t)
-                    (process-put process 'dsh-emacs-event-input
-                                 (substring input (+ header-end 4)))
-                    (if (process-get process 'dsh-emacs-host-stream)
-                        ;; The core stream has no owning chat buffer: mark the
-                        ;; client-wide handshake and open its logical streams
-                        ;; only when this is still the current socket (a late
-                        ;; handshake from a replaced socket must not take over).
-                        (when (eq process dsh-emacs-events--host-process)
-                          (setq dsh-emacs-events--host-ready t)
-                          (dsh-emacs-events--host-open process))
-                      (let ((chat (dsh-emacs-events--chat process)))
-                        (when (buffer-live-p chat)
-                          (with-current-buffer chat
-                            (setq dsh-emacs--event-ready t)
-                            (setq dsh-emacs--ws-last-event-time (float-time))
-                            (dsh-emacs-events--health-stop)))
-                        ;; 0.1.2: open the chat's `session/follow' logical
-                        ;; stream once the socket upgrade completed.
-                        (dsh-emacs-events--follow-open process)
-                        ;; Feature streams (the `job' namespace roster)
-                        ;; are per-connection too: re-open them on the
-                        ;; replacement socket after a reconnect.
-                        (dsh-emacs-jobs-reopen chat)))
+                    (process-put process 'dsh-emacs-event-input input)
                     (dsh-emacs-events--consume-frames process))
-                (delete-process process)))))))))
+                (let ((header-end (string-match "\r\n\r\n" input)))
+                  (when header-end
+                    (if (string-match-p "\\`HTTP/[0-9.]+ 101" input)
+                        (progn
+                          (process-put process 'dsh-emacs-event-ready t)
+                          (process-put process 'dsh-emacs-event-input
+                                       (substring input (+ header-end 4)))
+                          (if (process-get process 'dsh-emacs-host-stream)
+                              ;; The core stream has no owning chat buffer: mark
+                              ;; the client-wide handshake and open its logical
+                              ;; streams only when this is still the current
+                              ;; socket (a late handshake from a replaced socket
+                              ;; must not take over).
+                              (when (eq process dsh-emacs-events--host-process)
+                                (setq dsh-emacs-events--host-ready t)
+                                (dsh-emacs-events--host-open process))
+                            (let ((chat (dsh-emacs-events--chat process)))
+                              (when (buffer-live-p chat)
+                                (with-current-buffer chat
+                                  (setq dsh-emacs--event-ready t)
+                                  (setq dsh-emacs--ws-last-event-time (float-time))
+                                  (dsh-emacs-events--health-stop)))
+                              ;; 0.1.2: open the chat's `session/follow' logical
+                              ;; stream once the socket upgrade completed, then
+                              ;; re-open per-connection feature streams.
+                              (when (dsh-emacs-events--follow-open process)
+                                (dsh-emacs-jobs-reopen chat))))
+                          (dsh-emacs-events--consume-frames process))
+                      (delete-process process))))))))
+      (error
+       (when (dsh-emacs-events--process-owner-current-p process)
+         (unless (dsh-emacs-events--socket-loss-p process err)
+           (message "dsh: event stream error: %S" err))
+         (unless (process-get process 'dsh-emacs-event-retired)
+           (condition-case close-err
+               (dsh-emacs-events--lost process)
+             (error
+              (message "dsh: event stream error: %S" close-err)))))))))
 
 (defun dsh-emacs-events--schedule-reconnect ()
   "Arm a one-shot reconnect for the current chat buffer, unless one is pending.
@@ -1089,34 +1141,47 @@ never stack parallel reconnect timers."
     (if (process-get process 'dsh-emacs-host-stream)
         (dsh-emacs-events--host-lost process)
       (let ((chat (dsh-emacs-events--chat process)))
-        (when (and (buffer-live-p chat)
-                   (eq process (with-current-buffer chat dsh-emacs--event-process)))
-          (process-put process 'dsh-emacs-event-retired t)
-          (with-current-buffer chat
-            (setq dsh-emacs--event-ready nil)
-            (unwind-protect
-                (progn
-                  (dsh-emacs-subagent--sync-animation)
-                  (dsh-emacs-modeline-reset-execution))
-              (dsh-emacs-events--health-stop)
-              (dsh-emacs-events--watchdog-stop)
-              (dsh-emacs-events--schedule-reconnect)
-              ;; Keep the old handle if a feature needs its bounded retry.
-              ;; Recovery is already scheduled before invoking feature code.
-              (dsh-emacs-events--retire-process process)
-              (when (eq process dsh-emacs--event-process)
-                (setq dsh-emacs--event-process nil)))))))))
+        (if (and (buffer-live-p chat)
+                 (eq process (with-current-buffer chat dsh-emacs--event-process)))
+            (progn
+              (process-put process 'dsh-emacs-event-retired t)
+              (with-current-buffer chat
+                (setq dsh-emacs--event-ready nil)
+                (unwind-protect
+                    (progn
+                      (dsh-emacs-subagent--sync-animation)
+                      (dsh-emacs-modeline-reset-execution))
+                  (dsh-emacs-events--health-stop)
+                  (dsh-emacs-events--watchdog-stop)
+                  (dsh-emacs-events--schedule-reconnect)
+                  ;; Keep the old handle if a feature needs its bounded retry.
+                  ;; Recovery is already scheduled before invoking feature code.
+                  (dsh-emacs-events--retire-process process)
+                  (when (eq process dsh-emacs--event-process)
+                    (setq dsh-emacs--event-process nil)))))
+          (dsh-emacs-events--retire-process process))))))
 
 (defun dsh-emacs-events--sentinel (process _event)
   "Handle PROCESS lifecycle changes."
   (when (dsh-emacs-events--process-current-p process)
-    (when (and (process-live-p process)
-               (eq (process-status process) 'open)
-               (not (process-get process 'dsh-emacs-event-handshake-sent)))
-      (process-put process 'dsh-emacs-event-handshake-sent t)
-      (dsh-emacs-events--send-handshake process))
-    (when (memq (process-status process) '(closed failed exit signal))
-      (dsh-emacs-events--lost process))))
+    (condition-case err
+        (progn
+          (when (and (process-live-p process)
+                     (eq (process-status process) 'open)
+                     (not (process-get process 'dsh-emacs-event-handshake-sent)))
+            (process-put process 'dsh-emacs-event-handshake-sent t)
+            (dsh-emacs-events--send-handshake process))
+          (when (memq (process-status process) '(closed failed exit signal))
+            (dsh-emacs-events--lost process)))
+      (error
+       (when (dsh-emacs-events--process-owner-current-p process)
+         (unless (dsh-emacs-events--socket-loss-p process err)
+           (message "dsh: event stream error: %S" err))
+         (unless (process-get process 'dsh-emacs-event-retired)
+           (condition-case close-err
+               (dsh-emacs-events--lost process)
+             (error
+              (message "dsh: event stream error: %S" close-err)))))))))
 
 (defun dsh-emacs-events--watchdog-tick (buffer)
   "Probe BUFFER's quiet WebSocket while a turn runs.
@@ -1571,7 +1636,10 @@ buffers (see `dsh-emacs-events--host-item')."
                     (dsh-protocol-mux-frame-error frame)))
           ("end" (dsh-emacs-events--host-lost process))
           (_ nil)))
-    (error (message "dsh core event decode error: %S" err))))
+    (error
+     (if (dsh-emacs-events--socket-loss-p process err)
+         (dsh-emacs-events--lost process)
+       (message "dsh core event decode error: %S" err)))))
 
 (defun dsh-emacs-events--host-item (process item)
   "Consume one logical core ITEM arriving on PROCESS.
@@ -1828,11 +1896,8 @@ outlive its ownership, and losing it must still reconnect while the list or
 a chat needs the stream."
   (when (dsh-emacs-events--process-current-p process)
     (process-put process 'dsh-emacs-event-retired t)
-    (dsh-emacs-events--cancel-dispatch process)
-    (dsh-emacs-events--cancel-read-timer process)
     (when (eq process dsh-emacs-events--host-process)
-      (setq dsh-emacs-events--host-process nil
-            dsh-emacs-events--host-ready nil
+      (setq dsh-emacs-events--host-ready nil
             dsh-emacs-events--client-id nil)
       (when (memq dsh-emacs--connection-status '(initial connected))
         (setq dsh-emacs--connection-session-status 'stale))
@@ -1840,7 +1905,10 @@ a chat needs the stream."
       (dsh-emacs-plan--cancel))
     (when (and (not (dsh-emacs-events-host-connected-p))
                (dsh-emacs-events--host-needed-p))
-      (dsh-emacs-events--host-schedule-reconnect))))
+      (dsh-emacs-events--host-schedule-reconnect))
+    (dsh-emacs-events--retire-process process)
+    (when (eq process dsh-emacs-events--host-process)
+      (setq dsh-emacs-events--host-process nil))))
 
 (defun dsh-emacs-events--host-adoptable-process ()
   "The single live core socket that completed its handshake, or nil.
@@ -2022,13 +2090,13 @@ re-opening (never two live workspace streams on one socket)."
                    (dsh-emacs-modeline-set-plan nil)
                    (dsh-emacs--session-questions-apply nil))))
              dsh-emacs--chat-buffers)
-    (dolist (endpoint '("session/control" "workspace/follow" "$events"))
-      (let* ((stream-id (dsh-emacs-events--stream-id))
-             (json (dsh-protocol-mux-open-json stream-id endpoint nil)))
-        (when (equal endpoint "workspace/follow")
-          (process-put process 'dsh-emacs-host-ws-stream-id stream-id))
-        (process-send-string process
-                             (dsh-emacs-events--frame 1 json))))))
+    (cl-loop for endpoint in '("session/control" "workspace/follow" "$events")
+             for stream-id = (dsh-emacs-events--stream-id)
+             for json = (dsh-protocol-mux-open-json stream-id endpoint nil)
+             when (equal endpoint "workspace/follow")
+             do (process-put process 'dsh-emacs-host-ws-stream-id stream-id)
+             always (dsh-emacs-events--send
+                     process (dsh-emacs-events--frame 1 json)))))
 
 (defun dsh-emacs-events--core-workspace-rebaseline ()
   "Ask the core connection to resend the `workspace/follow' baseline.
@@ -2051,16 +2119,17 @@ writing mux frames into the unfinished upgrade."
       ;; Retire the workspace/follow stream opened at connect (or by the last
       ;; re-baseline) so exactly one live workspace stream feeds the caches.
       (let ((old (process-get proc 'dsh-emacs-host-ws-stream-id)))
-        (when old
-          (process-send-string
-           proc (dsh-emacs-events--frame
-                 1 (dsh-protocol-mux-cancel-json old)))))
-      (let* ((stream-id (dsh-emacs-events--stream-id))
-             (json (dsh-protocol-mux-open-json
-                    stream-id "workspace/follow" nil)))
-        (process-put proc 'dsh-emacs-host-ws-stream-id stream-id)
-        (process-send-string proc (dsh-emacs-events--frame 1 json)))
-      t)))
+        (when (or (not old)
+                  (dsh-emacs-events--send
+                   proc (dsh-emacs-events--frame
+                         1 (dsh-protocol-mux-cancel-json old))))
+          (let* ((stream-id (dsh-emacs-events--stream-id))
+                 (json (dsh-protocol-mux-open-json
+                        stream-id "workspace/follow" nil)))
+            (when (dsh-emacs-events--send
+                   proc (dsh-emacs-events--frame 1 json))
+              (process-put proc 'dsh-emacs-host-ws-stream-id stream-id)
+              t)))))))
 
 (defun dsh-emacs-events-host-disconnect ()
   "Disconnect the client's core stream without scheduling recovery.

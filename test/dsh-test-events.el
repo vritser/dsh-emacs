@@ -726,6 +726,9 @@
           (process-put stale 'dsh-emacs-host-stream t)
           (dsh-emacs-events--host-lost stale)
           (ert-info ((format "%s" "host-lost-reconnects-an-unowned-core"))
+            ;; A reset peer can still be `live' when the write fails; loss
+            ;; must retire that socket instead of leaking it.
+            (should-not (process-live-p stale))
             (should (timerp dsh-emacs-events--host-reconnect-timer))))
       (when (timerp dsh-emacs-events--host-reconnect-timer)
         (cancel-timer dsh-emacs-events--host-reconnect-timer))
@@ -2459,6 +2462,341 @@
               (should (= lost 1))
               (should-not messages)
               (should-not (process-live-p process))))
+        (delete-process process)))))
+
+;; A write can discover a peer that is gone while `process-live-p' still
+;; reports the socket open (ECONNRESET/EPIPE).  Exercise the real mux ->
+;; `session/follow' gap -> `dsh-emacs-events--follow-rebaseline' path so
+;; `dsh-emacs-events--dispatch-json' cannot swallow the write error as a
+;; decode failure.
+(ert-deftest dsh-emacs-test-events-live-write-error-is-quiet ()
+  :tags '(dsh-unit)
+  (dolist (kind '(reset pipe not-running renderer))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (let* ((chat (current-buffer))
+             (stream-buf (generate-new-buffer " *dsh-live-write-stream*"))
+             (process (dsh-test--event-process :name "dsh-live-write-test"
+                                               :buffer stream-buf :noquery t))
+             (gap-json
+              (dsh-protocol-write-json
+               '((streamId . "follow-1")
+                 (type . "item")
+                 (value . ((type . "assistant-stream")
+                           (frame . ((type . "chunk")
+                                     (revision . 5)
+                                     (attemptId . "a1")
+                                     (index . 0)
+                                     (chunk . ((type . "text-delta")
+                                               (index . 0)
+                                               (text . "hi"))))))))))
+             (event-json
+              (dsh-protocol-write-json
+               '((streamId . "follow-1")
+                 (type . "item")
+                 (value . ((type . "event")
+                           (event . ((type . "user/message")
+                                     (seq . 2)
+                                     (data . ((content . [((type . "text")
+                                                           (text . "boom"))]))))))))))
+             (messages nil)
+             (lost 0))
+        (unwind-protect
+            (progn
+              (setq-local dsh-emacs--buffer-session "live-write-sess"
+                          dsh-emacs--event-process process
+                          dsh-emacs--assistant-stream-revision 1)
+              (process-put process 'dsh-emacs-chat-buffer chat)
+              (process-put process 'dsh-emacs-follow-session "live-write-sess")
+              (process-put process 'dsh-emacs-follow-stream-id "follow-1")
+              (process-put process 'dsh-emacs-event-ready t)
+              (cl-letf (((symbol-function 'process-send-string)
+                         (lambda (proc _data)
+                           (pcase kind
+                             ('reset
+                              (signal 'file-error
+                                      (list "Writing to process"
+                                            "Connection reset by peer" proc)))
+                             ('pipe
+                              (error "Process %s no longer connected to pipe; closed it"
+                                     (process-name proc)))
+                             ('not-running
+                              (error "Process %s not running: deleted"
+                                     (process-name proc))))))
+                        ((symbol-function 'dsh-emacs-render-event)
+                         (lambda (_event)
+                           (error "renderer exploded")))
+                        ((symbol-function 'dsh-emacs-events--lost)
+                         (lambda (proc)
+                           (cl-incf lost)
+                           (process-put proc 'dsh-emacs-event-retired t)))
+                        ((symbol-function 'message)
+                         (lambda (format-string &rest args)
+                           (push (apply #'format format-string args) messages))))
+                (process-put process 'dsh-emacs-event-input
+                             (if (eq kind 'renderer)
+                                 (dsh-emacs-events--frame 1 event-json)
+                               ;; Queue a trailing frame too: socket loss must
+                               ;; stop draining subsequent messages.
+                               (concat (dsh-emacs-events--frame 1 gap-json)
+                                       (dsh-emacs-events--frame 1 event-json))))
+                (dsh-emacs-events--consume-frames process))
+              (ert-info ((format "%s" (format "live-write-%s" kind)))
+                (if (eq kind 'renderer)
+                    (progn
+                      (should (= lost 0))
+                      (should (= (length messages) 1))
+                      (should (string-match-p "renderer exploded"
+                                              (car messages))))
+                  (should (= lost 1))
+                  (should-not messages))))
+          (delete-process process)
+          (when (buffer-live-p stream-buf) (kill-buffer stream-buf)))))))
+
+;; Direct stream open/close/rebaseline writes can hit a reset peer before the
+;; sentinel runs; they must retire the socket cleanly instead of signaling.
+(ert-deftest dsh-emacs-test-events-stream-writes-retire-reset-socket ()
+  :tags '(dsh-unit)
+  ;; 1. `open-stream' returns nil without registering or firing its handler,
+  ;;    and retires even an unowned live socket.
+  (let ((proc (dsh-test--event-process :name "dsh-open-reset" :noquery t))
+        (called 0)
+        (messages nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-send-string)
+                   (lambda (p _data)
+                     (signal 'file-error
+                             (list "Writing to process"
+                                   "Connection reset by peer" p))))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (push (apply #'format fmt args) messages))))
+          (ert-info ((format "%s" "open-stream-reset"))
+            (should-not (dsh-emacs-events-open-stream
+                         proc "job/list" nil "job/list"
+                         (lambda (_v) (cl-incf called))))
+            (should (= called 0))
+            (should-not (process-get proc 'dsh-emacs-stream-handlers))
+            (should-not (process-live-p proc))
+            (should-not messages)))
+      (delete-process proc)))
+  ;; 2. `close-stream' drops the handler, runs its nil teardown once, and
+  ;;    retires the reset socket without signaling.
+  (let ((proc (dsh-test--event-process :name "dsh-close-reset" :noquery t))
+        (closed 0)
+        (messages nil))
+    (unwind-protect
+        (progn
+          (process-put proc 'dsh-emacs-stream-handlers
+                       (list (cons "s-1"
+                                   (cons "job/follow"
+                                         (lambda (v)
+                                           (unless v (cl-incf closed)))))))
+          (cl-letf (((symbol-function 'process-send-string)
+                     (lambda (p _data)
+                       (signal 'file-error
+                               (list "Writing to process"
+                                     "Connection reset by peer" p))))
+                    ((symbol-function 'message)
+                     (lambda (fmt &rest args)
+                       (push (apply #'format fmt args) messages))))
+            (dsh-emacs-events-close-stream proc "s-1"))
+          (ert-info ((format "%s" "close-stream-reset"))
+            (should (= closed 1))
+            (should-not (process-get proc 'dsh-emacs-stream-handlers))
+            (should-not (process-live-p proc))
+            (should-not messages)))
+      (delete-process proc)))
+  ;; 3. `core-workspace-rebaseline' retires the reset core socket and returns
+  ;;    nil so callers fall back to `dsh-emacs-events-host-connect'.
+  (let* ((proc (dsh-test--event-process :name "dsh-rebaseline-reset" :noquery t))
+         (dsh-emacs-events--host-process proc)
+         (dsh-emacs-events--host-ready t)
+         (dsh-emacs-events--host-reconnect-timer nil)
+         (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
+         (dsh-emacs--sessions-buffer nil)
+         (messages nil))
+    (unwind-protect
+        (progn
+          (process-put proc 'dsh-emacs-host-stream t)
+          (process-put proc 'dsh-emacs-host-ws-stream-id "ws-old")
+          (process-put proc 'dsh-emacs-inboxes (make-hash-table :test 'equal))
+          (cl-letf (((symbol-function 'process-send-string)
+                     (lambda (p _data)
+                       (signal 'file-error
+                               (list "Writing to process"
+                                     "Connection reset by peer" p))))
+                    ((symbol-function 'dsh-emacs-subagent-host-reset) #'ignore)
+                    ((symbol-function 'dsh-emacs-plan--cancel) #'ignore)
+                    ((symbol-function 'message)
+                     (lambda (fmt &rest args)
+                       (push (apply #'format fmt args) messages))))
+            (ert-info ((format "%s" "core-rebaseline-reset"))
+              (should-not (dsh-emacs-events--core-workspace-rebaseline))
+              (should-not dsh-emacs-events--host-process)
+              (should-not (process-get proc 'dsh-emacs-inboxes))
+              (should-not (process-live-p proc))
+              (should-not messages))))
+      (when (timerp dsh-emacs-events--host-reconnect-timer)
+        (cancel-timer dsh-emacs-events--host-reconnect-timer))
+      (delete-process proc))))
+
+;; A Pong reply written to a reset socket fails inside the frame reader;
+;; the write error must take the same quiet loss path.
+(ert-deftest dsh-emacs-test-events-pong-write-error-is-quiet ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let* ((process (dsh-test--event-process :name "dsh-pong-write-test"
+                                             :buffer (current-buffer) :noquery t))
+           (messages nil)
+           (lost 0))
+      (unwind-protect
+          (progn
+            (process-put process 'dsh-emacs-event-ready t)
+            (cl-letf (((symbol-function 'process-send-string)
+                       (lambda (proc _data)
+                         (signal 'file-error
+                                 (list "Writing to process"
+                                       "Connection reset by peer" proc))))
+                      ((symbol-function 'dsh-emacs-events--lost)
+                       (lambda (_process) (cl-incf lost)))
+                      ((symbol-function 'message)
+                       (lambda (format-string &rest args)
+                         (push (apply #'format format-string args) messages))))
+              (process-put process 'dsh-emacs-event-input
+                           (dsh-emacs-events--frame 9 "probe"))
+              (dsh-emacs-events--consume-frames process))
+            (ert-info ((format "%s" "pong-write-error-is-quiet"))
+              (should (= lost 1))
+              (should-not messages)))
+        (delete-process process)))))
+
+;; A write failure while opening the logical streams happens inside the
+;; process filter; it must recover instead of escaping as
+;; "error in process filter" (which would leave Emacs to close the socket).
+(ert-deftest dsh-emacs-test-events-filter-write-error-is-contained ()
+  :tags '(dsh-unit)
+  (dolist (kind '(write protocol))
+    (with-temp-buffer
+      (let* ((process (dsh-test--event-process :name "dsh-filter-write-test"
+                                               :buffer (current-buffer) :noquery t))
+             (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
+             (dsh-emacs-events--host-process process)
+             (dsh-emacs-events--host-ready nil)
+             (dsh-emacs-events--host-reconnect-timer nil)
+             (messages nil)
+             (lost 0)
+             escaped)
+        (unwind-protect
+            (progn
+              (process-put process 'dsh-emacs-host-stream t)
+              (process-put process 'dsh-emacs-event-input "")
+              (process-put process 'dsh-emacs-event-ready nil)
+              (cl-letf (((symbol-function 'process-send-string)
+                         (lambda (proc _data)
+                           (if (eq kind 'write)
+                               (signal 'file-error
+                                       (list "Writing to process"
+                                             "Connection reset by peer" proc))
+                             (error "bad handshake state"))))
+                        ((symbol-function 'dsh-emacs-events--lost)
+                         (lambda (_process) (cl-incf lost)))
+                        ((symbol-function 'message)
+                         (lambda (format-string &rest args)
+                           (push (apply #'format format-string args) messages))))
+                (condition-case err
+                    (dsh-emacs-events--filter
+                     process "HTTP/1.1 101 Switching Protocols\r\n\r\n")
+                  (error (setq escaped err))))
+              (ert-info ((format "%s" (format "filter-write-%s" kind)))
+                (should-not escaped)
+                (should (= lost 1))
+                (if (eq kind 'write)
+                    (should-not messages)
+                  (should (= (length messages) 1))
+                  (should (string-match-p "bad handshake state" (car messages))))))
+          (delete-process process)))))
+  ;; A close-handler failure inside `--lost' (after `dsh-emacs-event-retired'
+  ;; is set) must surface via `message' without escaping the process filter.
+  (with-temp-buffer
+    (let* ((process (dsh-test--event-process :name "dsh-filter-close-err"
+                                             :buffer (current-buffer) :noquery t))
+           (messages nil)
+           escaped)
+      (unwind-protect
+          (progn
+            (process-put process 'dsh-emacs-event-ready t)
+            (process-put process 'dsh-emacs-event-input "")
+            (process-put process 'dsh-emacs-stream-handlers
+                         (list (cons "s1" (cons "broken"
+                                                (lambda (_v)
+                                                  (error "close bug"))))))
+            (cl-letf (((symbol-function 'process-send-string)
+                       (lambda (proc _data)
+                         (signal 'file-error
+                                 (list "Writing to process"
+                                       "Connection reset by peer" proc))))
+                      ((symbol-function 'message)
+                       (lambda (format-string &rest args)
+                         (push (apply #'format format-string args) messages))))
+              (condition-case err
+                  (dsh-emacs-events--filter
+                   process (dsh-emacs-events--frame 9 "probe"))
+                (error (setq escaped err))))
+            (ert-info ((format "%s" "filter-surfaces-close-handler-error"))
+              (should-not escaped)
+              (should (= (length messages) 1))
+              (should (string-match-p "close bug" (car messages)))))
+        (delete-process process)))))
+
+;; A handshake write from the sentinel has the same boundary contract, and a
+;; server generation retired mid-handshake stays quiet.
+(ert-deftest dsh-emacs-test-events-sentinel-write-error-is-contained ()
+  :tags '(dsh-unit)
+  (dolist (kind '(write cancelled cleanup-error))
+    (let* ((process (dsh-test--event-process :name "dsh-sentinel-write-test"
+                                             :noquery t))
+           (dsh-emacs--server-generation dsh-emacs--server-generation)
+           (messages nil)
+           (lost 0)
+           escaped)
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs-events--send-handshake)
+                     (lambda (_process)
+                       (pcase kind
+                         ('cancelled
+                          (cl-incf dsh-emacs--server-generation)
+                          (user-error
+                           "dsh request belongs to a cancelled server attempt"))
+                         (_
+                          (signal 'file-error
+                                  (list "Writing to process"
+                                        "Connection reset by peer" process))))))
+                    ((symbol-function 'dsh-emacs-events--lost)
+                     (lambda (proc)
+                       (cl-incf lost)
+                       (when (eq kind 'cleanup-error)
+                         (process-put proc 'dsh-emacs-event-retired t)
+                         (error "sentinel close bug"))))
+                    ((symbol-function 'message)
+                     (lambda (format-string &rest args)
+                       (push (apply #'format format-string args) messages))))
+            (condition-case err
+                (dsh-emacs-events--sentinel process "open")
+              (error (setq escaped err)))
+            (ert-info ((format "%s" (format "sentinel-%s" kind)))
+              (should-not escaped)
+              (pcase kind
+                ('write
+                 (should (= lost 1))
+                 (should-not messages))
+                ('cancelled
+                 (should (= lost 0))
+                 (should-not messages))
+                ('cleanup-error
+                 (should (= lost 1))
+                 (should (= (length messages) 1))
+                 (should (string-match-p "sentinel close bug" (car messages)))))))
         (delete-process process)))))
 
 (ert-deftest dsh-emacs-test-events-follow-snapshot-serializes-reentrant-input ()

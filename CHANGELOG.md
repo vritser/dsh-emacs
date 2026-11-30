@@ -40,6 +40,12 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
+  stream open/close, and follow/workspace rebaseline writes that discover a
+  reset peer before its sentinel runs now take the disconnect/reconnect path
+  instead of reporting frame/decode errors or escaping the process filter or
+  sentinel.
+
 - **Render escaped labels in session mentions**: a canonical session label
   containing `\]` or `\\` now displays the decoded text instead of a literal
   `\1` replacement.
