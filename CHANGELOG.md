@@ -33,6 +33,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Render escaped labels in session mentions**: a canonical session label
+  containing `\]` or `\\` now displays the decoded text instead of a literal
+  `\1` replacement.
+
 - **Reconnect when explicitly opening dsh after disconnect**: `M-x dsh-emacs`
   reconnects to the configured running service, prompts for a token if needed,
   and opens the session list after initialization. Background calls remain

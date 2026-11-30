@@ -67,6 +67,16 @@
               (should (equal (dsh-emacs-reference--at-token start end) expected))
               (should (= (point) start)))))))))
 
+;; --- label unescaping: canonical mention labels escape `]` and `\\` ---
+(ert-deftest dsh-emacs-test-reference-unescape-label-escapes ()
+  :tags '(dsh-unit)
+  (let ((raw (concat "A" (string 92) "]B" (string 92) (string 92) "C"))
+        (decoded (concat "A]B" (string 92) "C")))
+    (ert-info ((format "%s" "unescape-label-escapes"))
+      (should (equal (dsh-emacs-reference--unescape-label raw) decoded))
+      (should (equal (dsh-emacs-reference--unescape-label "plain")
+                     "plain")))))
+
 ;; --- syntax: formatFileMention aligned with web formatFileMention ---
 (ert-deftest dsh-emacs-test-reference-format-file-mention-cases ()
   :tags '(dsh-unit)

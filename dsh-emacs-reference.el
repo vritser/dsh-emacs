@@ -940,7 +940,7 @@ character, so a lone `@' and prose like `mail@example' are not linked.")
   "Unescape a raw session-label interior RAW into its display text.
 Decodes the `\\\\X' escapes the host emits (`\\\\]' → `]', `\\\\\\\\' → `\\')."
   (replace-regexp-in-string
-   "\\\\\\(.\\)" "\\1" raw t t))
+   "\\\\\\(.\\)" "\\1" raw t nil))
 
 (defun dsh-emacs-reference--link-spans (string &optional references)
   "Reference spans (BEG END KIND VALUE) in STRING, non-overlapping, by start.
