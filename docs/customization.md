@@ -193,9 +193,9 @@ and `➤` text glyphs.
 | `C-u 5 C-c C-o` | Same, with prefix | Load five complete earlier rounds |
 | `C-c >` | `dsh-emacs-goto-latest` | End of draft, following new output in this window |
 
-`M-x imenu` (`imenu`) chooses from the loaded questions using your normal
-Imenu frontend; the chat buffer installs its user-message index and rescans it
-automatically.
+`M-x imenu` (`imenu`) chooses from the loaded questions, newest first, using
+your normal Imenu frontend; the chat buffer installs its user-message index and
+rescans it automatically.
 
 `dsh-emacs-history-rounds` defaults to 3 and controls manual `C-c C-o` loads.
 Opening a fresh chat completes only the latest human round, independently of

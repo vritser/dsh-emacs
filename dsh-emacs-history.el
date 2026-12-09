@@ -26,7 +26,7 @@
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 
 (defun dsh-emacs-imenu-create-user-index ()
-  "Build an Imenu index of loaded user questions.
+  "Build an Imenu index of loaded user questions, newest first.
 Targets are advancing markers so a menu opened before an older page lands
 still jumps to the original question.  Labels include line numbers to
 identify repeated questions."
@@ -40,12 +40,13 @@ identify repeated questions."
                  (preview (if (> (length content) 60)
                               (concat (substring content 0 57) "...")
                             content)))
+            ;; Forward scan plus `push' leaves the newest question first.
             (push (cons (format "%d: %s" (line-number-at-pos) preview)
                         (copy-marker (point) t))
                   index)))
         (goto-char (next-single-property-change
                     (point) 'dsh-emacs-user-message nil (point-max)))))
-    (nreverse index)))
+    index))
 
 (defun dsh-emacs-goto-latest ()
   "Return this window to the draft and resume following new output.

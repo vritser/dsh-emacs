@@ -38,6 +38,13 @@ minor) and stay undated until the release is cut.
   `extensions/` uses only public core APIs and declares core 0.9.0 as its minimum.
   (rationale: [postmortem/187](postmortem/187-single-service-lifecycle.md))
 
+### Changed
+
+- **Open `M-x imenu` on the newest question first**: the loaded-question
+  directory now lists the latest user input at the top and earlier questions
+  below it, so the menu opens where the conversation left off instead of
+  scrolling past the whole history.
+
 ### Fixed
 
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,

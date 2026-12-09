@@ -98,7 +98,7 @@ remain frameless; completion summaries leave a small gap above the answer withou
 Ordinary Emacs undo applies only to the input, leaving the transcript intact.
 Copying a user-message line yields its authored text; pasting does not carry
 the conversation rail or spacing into the destination.
-`M-x imenu` navigates the conversation's questions. Click a folded tool or
+`M-x imenu` navigates the conversation's questions, newest first. Click a folded tool or
 thinking header, or press `RET` on it, to expand it. Once a turn ends,
 continuous thinking and tool cards between replies fold into activity summaries
 such as **Read files and ran commands**. Replies stay outside these groups.

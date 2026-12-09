@@ -33,9 +33,10 @@
                              'dsh-emacs-user-message t))))
     (let ((index (dsh-emacs-imenu-create-user-index)))
       (ert-info ((format "%s" "imenu-user-index"))
+        ;; Newest question first, so the menu opens on the latest input.
         (should (and (= (length index) 2)
-                     (string-match-p "hello world" (car (car index)))
-                     (string-match-p "second" (car (cadr index)))))))))
+                     (string-match-p "second" (car (car index)))
+                     (string-match-p "hello world" (car (cadr index)))))))))
 
 ;; A question at point-min belongs in the directory, and menu targets must
 ;; continue pointing at that question after a page is prepended.
@@ -45,16 +46,18 @@
     (insert (propertize "FIRST QUESTION\n" 'dsh-emacs-user-message t)
             "answer\n"
             (propertize "SECOND QUESTION\n" 'dsh-emacs-user-message t))
-    (let ((index (dsh-emacs-imenu-create-user-index)))
+    (let* ((index (dsh-emacs-imenu-create-user-index))
+           (first (cdar (last index))))
       (ert-info ((format "%s" "history-index-includes-buffer-start"))
         (should (and (= (length index) 2)
-                     (string-match-p "FIRST QUESTION" (caar index)))))
+                     (string-match-p "SECOND QUESTION" (caar index))
+                     (string-match-p "FIRST QUESTION" (caar (last index))))))
       (goto-char (point-min))
       (insert "older page\n")
       (ert-info ((format "%s" "history-index-targets-follow-insertions"))
-        (should (and (markerp (cdar index))
+        (should (and (markerp first)
                      (save-excursion
-                       (goto-char (cdar index))
+                       (goto-char first)
                        (looking-at "FIRST QUESTION"))))))))
 
 ;; --- Test: load earlier history forward (session/page prepend) ---
@@ -653,7 +656,8 @@ messages (e.g. `command/done')."
       (goto-char (point-max))
       (insert "KEEP DRAFT")
       (let* ((index (dsh-emacs-imenu-create-user-index))
-             (first (cdar index))
+             ;; The index is newest first; this reader starts on the oldest.
+             (first (cdar (last index)))
              (reader (split-window-below)))
         (set-window-buffer reader (current-buffer))
         (set-window-point reader first)
