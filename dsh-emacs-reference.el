@@ -477,37 +477,44 @@ newer generation.  Empty and failed replies are distinct from pending.
           dsh-emacs--reference-files 'pending
           dsh-emacs--reference-sessions 'pending
           dsh-emacs--reference-plugins 'pending)
-    (let ((gen (cl-incf dsh-emacs--reference-fetch-gen)))
-      (dsh-emacs--rpc-async
-       "fileReferences/list"
-       (dsh-protocol-reference-query-request session-id query)
-       (lambda (ok value)
-         (when (= gen dsh-emacs--reference-fetch-gen)
-           (setq dsh-emacs--reference-files
-                 (if ok (dsh-emacs-reference--collect-files value)
-                   (message "Reference file discovery failed: %s" value)
-                   'failed))
-           (dsh-emacs-reference--fetch-settle session-id query))))
-      (dsh-emacs--rpc-async
-       "sessionReferenceResolver/candidates"
-       (dsh-protocol-reference-query-request session-id query)
-       (lambda (ok value)
-         (when (= gen dsh-emacs--reference-fetch-gen)
-           (setq dsh-emacs--reference-sessions
-                 (if ok (dsh-emacs-reference--collect-sessions value)
-                   (message "Reference session discovery failed: %s" value)
-                   'failed))
-           (dsh-emacs-reference--fetch-settle session-id query))))
-      (dsh-emacs--rpc-async
-       "pluginManager/listBundles"
-       nil
-       (lambda (ok value)
-         (when (= gen dsh-emacs--reference-fetch-gen)
-           (setq dsh-emacs--reference-plugins
-                 (if ok (dsh-emacs-reference--collect-plugins value query)
-                   (message "Reference plugin discovery failed: %s" value)
-                   'failed))
-           (dsh-emacs-reference--fetch-settle session-id query)))))
+    (let ((gen (cl-incf dsh-emacs--reference-fetch-gen))
+          (params (dsh-protocol-reference-query-request session-id query)))
+      (cl-labels
+          ((request (method args slot collect)
+             (let (received)
+               (condition-case err
+                   (dsh-emacs--rpc-async
+                    method args
+                    (lambda (ok value)
+                      (setq received t)
+                      (when (= gen dsh-emacs--reference-fetch-gen)
+                        (set slot 'failed)
+                        (unwind-protect
+                            (if ok
+                                (set slot (funcall collect value))
+                              (message "Reference discovery failed (%s): %s"
+                                       method value))
+                          (dsh-emacs-reference--fetch-settle session-id query)))))
+                 (quit
+                  (when (= gen dsh-emacs--reference-fetch-gen)
+                    (dsh-emacs-reference--reset-fetch))
+                  (signal (car err) (cdr err)))
+                 (error
+                  ;; Never reclassify a synchronous callback error as startup.
+                  (when received (signal (car err) (cdr err)))
+                  (when (= gen dsh-emacs--reference-fetch-gen)
+                    (message "Reference discovery failed (%s): %s"
+                             method (error-message-string err))
+                    (set slot 'failed)
+                    (dsh-emacs-reference--fetch-settle session-id query)))))))
+        (request "fileReferences/list" params 'dsh-emacs--reference-files
+                 #'dsh-emacs-reference--collect-files)
+        (request "sessionReferenceResolver/candidates" params
+                 'dsh-emacs--reference-sessions
+                 #'dsh-emacs-reference--collect-sessions)
+        (request "pluginManager/listBundles" nil 'dsh-emacs--reference-plugins
+                 (lambda (value)
+                   (dsh-emacs-reference--collect-plugins value query)))))
     t))
 
 (defun dsh-emacs-reference--fetch-settle (session-id query)

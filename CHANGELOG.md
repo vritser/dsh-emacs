@@ -72,6 +72,9 @@ minor) and stay undated until the release is cut.
 - **Remove the final session row.** An empty directory now repaints when the
   last session disappears, even during a pending or failed refresh.
 
+- **Keep `@` completion responsive.** If a lookup cannot start, other sources
+  can still return candidates and the failed lookup can be retried.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

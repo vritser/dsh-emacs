@@ -31,6 +31,28 @@
   "The recorded RPC callback for METHOD in CALLS, or nil."
   (nth 2 (dsh-test-reference--rpc-call calls method)))
 
+(ert-deftest dsh-emacs-test-reference-startup-failure-keeps-working-sources ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-test-reference-reset)
+    (let (files)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method _params callback)
+                   (if (equal method "fileReferences/list")
+                       (setq files callback)
+                     (error "unavailable source"))))
+                ((symbol-function 'dsh-emacs-reference--schedule-popup-refresh)
+                 #'ignore))
+        (dolist (query '("r" "re"))
+          (setq dsh-emacs--reference-requested query files nil)
+          (should (dsh-emacs-reference--fetch-query "sess" query))
+          (should dsh-emacs--reference-inflight)
+          (funcall files t [((path . "README.md") (kind . "file"))])
+          (should-not dsh-emacs--reference-inflight)
+          (should (equal dsh-emacs--reference-query query))
+          (should (equal (mapcar #'car dsh-emacs--reference-candidates)
+                         '("@README.md"))))))))
+
 ;; A short @ token must not copy the entire preceding draft on each keypress.
 (ert-deftest dsh-emacs-test-reference-active-token-copies-only-the-token ()
   :tags '(dsh-unit)
