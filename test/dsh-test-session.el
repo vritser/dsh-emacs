@@ -101,7 +101,13 @@ window's own point behind, which the session list now preserves per window."
                     ((symbol-function 'dsh-emacs-reference-prefetch) #'ignore)
                     ((symbol-function 'dsh-emacs-events-connect)
                      (lambda (_buf) (cl-incf connect-count))))
-            (dsh-emacs-open-session "sess-reuse")
+            (let ((dsh-emacs--sessions
+                   (dsh-emacs-test--session-items
+                    '(((sessionId . "other")) ((sessionId . "sess-reuse"))))))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt entries &rest _) (caadr entries))))
+                (call-interactively #'dsh-emacs-open-session))
+              (should (equal "sess-reuse" dsh-emacs--current-session)))
             (setq chat dsh-emacs--current-buffer)
             (with-current-buffer chat
               (let ((inhibit-read-only t))

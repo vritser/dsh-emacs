@@ -57,7 +57,8 @@ Set `dsh-emacs-session-recents-show-workspace` to nil to hide workspace labels.
 Press `RET` to open a session, `c` to create one, and `TAB` to fold a group
 or expand available subagents.
 From a local project, the command locates its existing workspace; from a chat,
-it locates that session. New sessions open an editable draft during ordinary startup.
+it locates that session. `M-x dsh-emacs-open-session` picks from the cached
+session list. New sessions open an editable draft during ordinary startup.
 During an explicit connect or service switch, wait for initialization to
 finish before opening or creating a chat.
 Opening an existing session in a fresh chat buffer completes only the latest
@@ -66,6 +67,9 @@ long round without moving your draft cursor. `C-c C-o` cancels an in-progress
 history load; once finished, it loads 3 earlier user+assistant rounds by
 default (`dsh-emacs-history-rounds`). Switching back to a live chat
 preserves it.
+
+In a chat, `M-x dsh-emacs-jobs-show-output` lets you choose a background
+job from the current roster and view its output.
 
 The PTC mode preset ID is now `ptc`. If your configuration sets
 `dsh-emacs-default-preset` to `"code"`, change it to `"ptc"`.

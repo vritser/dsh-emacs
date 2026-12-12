@@ -388,14 +388,20 @@ are unaffected).  Killing the buffer directly also cancels it."
 A second invocation for the same job reuses the buffer and re-opens the
 stream, which re-reads the retained ring from the oldest byte and is
 therefore also the recovery path after a drop."
-  (interactive)
+  (interactive
+   (progn
+     (unless dsh-emacs-jobs--roster
+       (user-error "No background jobs for this session"))
+     (list (cadr (dsh-emacs-ui-menu-read
+                  "Show job output: "
+                  (dsh-emacs-jobs--table dsh-emacs-jobs--roster) 'show nil)))))
+  (unless (process-live-p dsh-emacs--event-process)
+    (user-error "Not connected to dsh"))
   (let* ((chat (current-buffer))
          (session-id (dsh-emacs-jobs--session-id-maybe))
          (process dsh-emacs--event-process)
          (name (dsh-emacs-jobs--output-buffer-name job))
          (buffer (get-buffer-create name)))
-    (unless (process-live-p process)
-      (user-error "Not connected to dsh"))
     (setq dsh-emacs-jobs--popup buffer)
     (with-current-buffer buffer
       (unless (derived-mode-p 'dsh-emacs-jobs-output-mode)

@@ -991,7 +991,8 @@ initialize a new buffer and connect its per-session mux stream.  ADDRESS
 applies only to that initialization; a live buffer was addressed when it
 was created.  Reopening never reconnects a live buffer; use
 \\[dsh-emacs-refresh] to force a resync."
-  (interactive)
+  (interactive (list (or (dsh-emacs--completing-session-id "Open session: ")
+                         (user-error "No session selected"))))
   (dsh-emacs--require-chat-connection)
   (when (and address
              (equal (dsh-protocol-subagent-address-mode address) "external"))

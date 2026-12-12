@@ -484,8 +484,12 @@
           (progn
             (with-current-buffer chat-a
               (setq-local dsh-emacs--buffer-session "s-a"
-                          dsh-emacs--event-process proc-a)
-              (dsh-emacs-jobs-show-output job)
+                          dsh-emacs--event-process proc-a
+                          dsh-emacs-jobs--roster (list job))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt table &rest _)
+                           (car (all-completions "" table)))))
+                (call-interactively #'dsh-emacs-jobs-show-output))
               (setq popup dsh-emacs-jobs--popup))
             (setq stream-a
                   (buffer-local-value 'dsh-emacs-jobs--popup-stream popup))
