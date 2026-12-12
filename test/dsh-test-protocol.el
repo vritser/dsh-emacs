@@ -4,6 +4,15 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-protocol-only-json-true-enables-flags ()
+  :tags '(dsh-unit)
+  (dolist (value '(t :json-false nil 0 1 "false" "true" [] ((key . t))))
+    (let ((session (dsh-protocol-session--from-alist `((running . ,value))))
+          (result (dsh-protocol-rpc-result--from-alist
+                   `((result (ok . ,value) (value . "accepted"))))))
+      (should (eq (eq value t) (dsh-protocol-session-running session)))
+      (should (eq (eq value t) (car result))))))
+
 (ert-deftest dsh-emacs-test-protocol-session-title-event ()
   :tags '(dsh-unit)
   (dolist (wire '(((type . "session/title") (data (title . "Renamed")))

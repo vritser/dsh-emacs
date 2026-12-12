@@ -82,6 +82,9 @@ minor) and stay undated until the release is cut.
 - **Apply the chat size limit after live turns.** Trimming still respects
   history readers and the editable draft.
 
+- **Ignore malformed boolean flags.** Only JSON `true` marks a session as
+  running or an RPC as successful.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

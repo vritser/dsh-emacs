@@ -1138,10 +1138,10 @@ window's own point behind, which the session list now preserves per window."
          (dsh-emacs--current-session "s-blank-open")
          (sessions (dsh-emacs-test--session-items
                     (list (list (cons 'sessionId "s-a")
-                                (cons 'blank :json-true)
+                                (cons 'blank t)
                                 (cons 'updatedAt 300))
                           (list (cons 'sessionId "s-blank-open")
-                                (cons 'blank :json-true)
+                                (cons 'blank t)
                                 (cons 'updatedAt 200))
                           (list (cons 'sessionId "s-b")
                                 (cons 'blank :json-false)

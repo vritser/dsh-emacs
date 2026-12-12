@@ -152,14 +152,9 @@ event stream."
       (and (consp entry) (cdr entry)))))
 
 (defun dsh-protocol--boolean (value)
-  "Return wire VALUE as a strict boolean, mapping JSON `false' to nil.
-`json-read' decodes false as the truthy symbol `:json-false', so a flag must
-be normalized where it crosses into a struct: otherwise an idle session
-carries a truthy `running' value and every consumer that tests the field
-directly (e.g. `dsh-emacs--busy-p') misreads it as running.  Every JSON
-boolean field read by a `--from-alist' constructor passes through here, so a
-struct never hands a caller `:json-false'."
-  (and value (not (eq value :json-false))))
+  "Only JSON true enables a wire flag.
+False, null, missing fields and malformed values all decode to nil."
+  (eq value t))
 
 (defun dsh-protocol--tool-json (text)
   "Decode TEXT as one JSON object, or return nil.
