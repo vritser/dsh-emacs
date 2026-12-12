@@ -1431,6 +1431,14 @@ If a close handler fails, keep the retired process handle for a retry."
 ;;; --- workspace/session/archive changes
 ;;; ---------------------------------------------------------------------------
 
+(defun dsh-emacs-events--host-baselines-ready-p ()
+  "Return non-nil when the current core can keep the directory up to date."
+  (let ((core dsh-emacs-events--host-process))
+    (and (processp core) dsh-emacs-events--host-ready
+         dsh-emacs-events--client-id
+         (process-get core 'dsh-control-baseline)
+         (process-get core 'dsh-workspace-baseline))))
+
 (defun dsh-emacs-events--host-repaint ()
   "Repaint the session list buffer, if it is live.
 Wait for the first directory before painting workspace-only frames.
@@ -1518,6 +1526,10 @@ the first open block for seconds before any row appeared."
       (setq dsh-emacs--host-refresh-frames nil)
       (dolist (frame frames)
         (dsh-emacs-events--host-replay-frame frame))
+      ;; A directory alone can change a parent's availability.  Update
+      ;; child inputs from the final rows, after replay, in the same batch.
+      (when dsh-emacs--subagent-host-live
+        (dsh-emacs-subagent--sync-chats))
       (setq dsh-emacs-events--defer-host-repaint deferred)
       (dsh-emacs-events--host-repaint))))
 
@@ -1757,11 +1769,8 @@ retires a pending waterfall by `eventId'."
       (_ nil))
     (when (and (memq dsh-emacs--connection-status '(initial connected))
                (eq dsh-emacs--connection-session-status 'stale)
-               (processp process)
                (eq process dsh-emacs-events--host-process)
-               (process-get process 'dsh-control-baseline)
-               (process-get process 'dsh-workspace-baseline)
-               dsh-emacs-events--client-id)
+               (dsh-emacs-events--host-baselines-ready-p))
       (dsh-emacs-list-sessions--fetch))))
 
 (defun dsh-emacs-events--chat-buffer (session-id)

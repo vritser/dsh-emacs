@@ -2018,6 +2018,23 @@ records, and reports failures instead of counting an unavailable timed preset
 or model as a skip. Deterministic unit tests cover deliberately reordered
 snapshots and concurrent prompt exits; the E2E suite exercises live delivery.
 
+## Session directory refresh
+
+`dsh-emacs--apply-session-list` applies decoded `session/list` rows for
+connection setup, directory refresh and parent availability checks. A full
+directory replaces the cache and invalidates older parent reads. A parent
+read uses a temporary session ID index and merges running and availability
+into existing rows. It preserves their projection fields. Live changes
+during that read take precedence for the fields they update.
+
+The event layer tracks when control, workspace and client identity are
+ready. After reconnect it requests one fresh directory for both the list
+and child chats. Live frames replay over the full snapshot before child
+inputs are synchronized and the list repaints. Ordinary refreshes use
+`dsh-emacs--rpc-cache-read` so losing the callback buffer releases the
+refresh even if no HTTP response arrives.
+See [decision 200](../postmortem/200-session-summary-refresh.md).
+
 ## Subagent conversations
 
 `dsh-emacs-subagent.el` owns the host-wide four-cell projection store, per-cell
@@ -2025,8 +2042,8 @@ sequence cuts, cold-read retries and minibuffer child selection. Protocol
 constructors normalize identity/catalog/timing and cumulative token usage; token arithmetic
 stays in `dsh-emacs-tokens.el`. The event layer feeds control deltas/baselines
 and follow snapshots, and merges summary facts without replacing projection
-hints. Availability is true / explicitly unavailable / unknown; disconnect
-invalidates it and a generation-checked summary read restores it.
+hints. Availability can be true, explicitly unavailable or unknown.
+Disconnect invalidates it and a current session summary restores it.
 The baseline decoder rejects `migration-required` hints with a named user
 error. Async cold reads retain that error and release their request token;
 no hinted values enter the sequenced store. The picker skips metric reads for

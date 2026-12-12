@@ -1,6 +1,6 @@
 # Subagent Integration
 
-**Status: implemented, uncommitted.** Expand children in the session list or
+Expand children in the session list or
 select them through the minibuffer, then open their ordinary chat buffers
 with a direct-parent address. Xref owns
 return history. There is no dedicated tree buffer, browser keymap or timer.
@@ -161,8 +161,6 @@ plain plist:
 ;; :state    nil / ready / loading / error
 ;; :request  generation-scoped cold-read token, nil after completion
 ;; :error    remote error body or local decode/migration explanation
-;; :summary-revision  counter protecting newer live summaries
-;; :availability-revision  counter for full summaries and removals only
 ```
 
 Cells retain `seq`, presence and the decoded payload independently. Control
@@ -190,10 +188,11 @@ The session cache supplies live activity and availability separately:
 - `api-session/status` updates running; `api-session/removed` removes the row.
   A retained child with no summary has unknown activity, while durable
   completion remains independently known from its timing cell.
-- Reconnect fetches summaries with the required `session/list` argument shape.
-  Running and availability merge against independent revision cuts. A later
-  status frame protects running without discarding the refresh's availability;
-  a full summary or removal protects both fields from stale responses.
+- Reconnect shares the directory's `session/list` read. A separate parent
+  check tracks changes only while its request is outstanding. A status frame
+  protects running while allowing availability to refresh. A full summary or
+  removal protects both fields. A new directory supersedes the pending check.
+  See [decision 200](../postmortem/200-session-summary-refresh.md).
 
 | Owner | Responsibility |
 |---|---|
@@ -202,7 +201,7 @@ The session cache supplies live activity and availability separately:
 | `dsh-emacs-session.el` | Inline child rows, buffer-local expansion, direct-parent row actions and current-child reveal |
 | `dsh-emacs-tokens.el` | Arithmetic over decoded cumulative token usage |
 | `dsh-emacs-events.el` | Control/follow projection dispatch, summary upserts and reconnect generation lifecycle |
-| `dsh-emacs.el` | Addressed open/page/prompt/stop, input read-only presentation and command boundaries |
+| `dsh-emacs.el` | Session directory and summary merging, addressed open/page/prompt/stop, input read-only presentation and command boundaries |
 | `dsh-emacs-composer.el` | Input-unavailable notice |
 | `dsh-emacs-modeline.el` | Indicator placement in native and Doom mode lines |
 

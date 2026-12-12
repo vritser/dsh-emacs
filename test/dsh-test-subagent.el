@@ -7,6 +7,7 @@
 (ert-deftest dsh-emacs-test-subagent-retry-aborted-cold-reads ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (dsh-emacs--host-refresh-depth 0)
         (dsh-emacs--subagent-host-live t)
         (dsh-emacs--subagent-summary-request nil)
         calls)
@@ -753,7 +754,7 @@
 
 (ert-deftest dsh-emacs-test-subagent-subagent-reconnect-pending-case ()
   :tags '(dsh-unit)
-  (dolist (event '(status summary removed disconnected))
+  (dolist (event '(status summary summary-status removed disconnected))
     (let* ((parent (dsh-protocol-session--from-alist
                     '((sessionId . "parent") (agentAvailable . t))))
            (dsh-emacs--sessions (list parent))
@@ -761,6 +762,8 @@
            (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
            (dsh-emacs--subagent-generation 0)
            (dsh-emacs--subagent-host-live nil)
+           (dsh-emacs--connection-session-status 'ready)
+           (dsh-emacs--host-refresh-depth 0)
            (dsh-emacs--subagent-summary-request nil)
            callback)
       (with-temp-buffer
@@ -779,26 +782,30 @@
             (should (null (dsh-protocol-session-agent-available parent))))
           (pcase event
             ('status (dsh-emacs-events--host-session-status "parent" t))
-            ('summary
+            ((or 'summary 'summary-status)
              (dsh-emacs-events--host-session-added
               '((sessionId . "parent") (agentAvailable . :json-false)
-                (running . t))))
+                (running . t)))
+             (when (eq event 'summary-status)
+               (dsh-emacs-events--host-session-status "parent" nil)))
             ('removed (dsh-emacs-events--host-session-removed "parent"))
             ('disconnected (dsh-emacs-subagent-host-reset)))
           (funcall callback t
                    '((items . [((sessionId . "parent") (agentAvailable . t)
                                 (running . :json-false))]))))
+        (should-not (gethash "parent" dsh-emacs--subagent-catalogs))
         (pcase event
           ('status
            (ert-info ((format "%s" "subagent-status-race-restores-parent-availability"))
              (should (eq t (dsh-protocol-session-agent-available parent)))
              (should (dsh-protocol-session-running parent))
              (should (not buffer-read-only))))
-          ('summary
+          ((or 'summary 'summary-status)
            (ert-info ((format "%s" "subagent-refresh-preserves-newer-full-summary"))
              (should (eq :unavailable
                          (dsh-protocol-session-agent-available parent)))
-             (should (dsh-protocol-session-running parent))
+             (should (eq (eq event 'summary)
+                         (dsh-protocol-session-running parent)))
              (should buffer-read-only)))
           ('removed
            (ert-info ((format "%s" "subagent-refresh-does-not-resurrect-removed-parent"))
@@ -812,14 +819,18 @@
 (ert-deftest dsh-emacs-test-subagent-subagent-summary-refresh-sends-required-request-argument ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--subagent-host-live t)
+        (dsh-emacs--host-refresh-depth 0)
         (dsh-emacs--subagent-summary-request nil)
-        (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (dsh-emacs--sessions nil)
         request)
-    (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
-               (lambda (_method args _callback) (setq request args))))
+    (cl-letf (((symbol-function 'dsh-emacs-subagent--changed) #'ignore)
+              ((symbol-function 'dsh-emacs--rpc-async)
+               (lambda (_method args callback)
+                 (setq request args)
+                 (funcall callback t '((items . []))))))
       (dsh-emacs-subagent--refresh-summaries))
-    (ert-info ((format "%s" "subagent-summary-refresh-sends-required-request-argument"))
-      (should (assq '_request request)))))
+    (should (assq '_request request))
+    (should-not dsh-emacs--subagent-summary-request)))
 
 (ert-deftest dsh-emacs-test-subagent-subagent-cold-request-outlives-view ()
   :tags '(dsh-unit)

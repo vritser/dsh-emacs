@@ -21,6 +21,7 @@
 ;; without a backend the icon keeps its static tint.
 
 (defvar dsh-emacs--sessions)
+(defvar dsh-emacs--host-refresh-depth)
 (defvar dsh-emacs--chat-buffers)
 (defvar dsh-emacs--buffer-session)
 (defvar dsh-emacs--buffer-subagent)
@@ -35,6 +36,7 @@
 (declare-function dsh-emacs-modeline-animation-text "dsh-emacs-modeline" (slot))
 (declare-function dsh-emacs-modeline-set-subagent-activity "dsh-emacs-modeline" (active))
 (declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
+(declare-function dsh-emacs--apply-session-list "dsh-emacs" (value &optional changes))
 (declare-function dsh-emacs--chat-title "dsh-emacs" (session-id))
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--subagent-input-update "dsh-emacs" ())
@@ -44,10 +46,13 @@
 (defvar nerd-icons-font-family)
 
 (defvar dsh-emacs--subagent-catalogs (make-hash-table :test #'equal)
-  "Session id to projection cells, read state and summary revision.")
+  "Session id to projection cells and cold read state.")
 (defvar dsh-emacs--subagent-generation 0)
 (defvar dsh-emacs--subagent-host-live nil)
-(defvar dsh-emacs--subagent-summary-request nil)
+(defvar dsh-emacs--subagent-summary-request nil
+  "Live changes during one parent availability read, keyed by session ID.
+The table itself identifies the request.  A full summary or removal
+supersedes both fields, even if a later status changes only running.")
 
 (defconst dsh-emacs-subagent--icon-frame-count 12
   "Frames in one running-subagent icon pulse.")
@@ -138,54 +143,30 @@ Return non-nil when stored cells or read state change, notifying their views."
 (defun dsh-emacs-subagent-summary-changed (id &optional status-only)
   "Record a fresh live summary or removal of ID.
 STATUS-ONLY means only the running flag changed, not Agent availability."
-  (let ((state (gethash id dsh-emacs--subagent-catalogs)))
-    (setq state (plist-put state :summary-revision
-                           (1+ (or (plist-get state :summary-revision) 0))))
-    (unless status-only
-      (setq state (plist-put
-                   state :availability-revision
-                   (1+ (or (plist-get state :availability-revision) 0)))))
-    (puthash id state dsh-emacs--subagent-catalogs))
-  (dsh-emacs-subagent--changed))
+  (when-let* ((changes dsh-emacs--subagent-summary-request))
+    (unless (and status-only (gethash id changes))
+      (puthash id (if status-only 'status 'replaced) changes)))
+  ;; The session event already owns the list repaint.
+  (dsh-emacs-subagent--sync-chats))
 
 (defun dsh-emacs-subagent--refresh-summaries ()
-  "Refresh Agent availability once for this connected generation."
+  "Refresh parent availability while the core stream is connected."
   (when (and dsh-emacs--subagent-host-live
+             ;; An outstanding directory request already covers all parents.
+             (zerop dsh-emacs--host-refresh-depth)
              (null dsh-emacs--subagent-summary-request))
-    (let ((token (cons dsh-emacs--subagent-generation nil))
-          (revisions (make-hash-table :test #'equal)))
-      (maphash (lambda (id state)
-                 (puthash id (cons (plist-get state :summary-revision)
-                                   (plist-get state :availability-revision))
-                          revisions))
-               dsh-emacs--subagent-catalogs)
-      (setq dsh-emacs--subagent-summary-request token)
+    (let ((changes (make-hash-table :test #'equal)))
+      (setq dsh-emacs--subagent-summary-request changes)
       (with-current-buffer (get-buffer-create " *dsh-subagent-state*")
         (dsh-emacs--rpc-cache-read
          "session/list" (dsh-protocol-session-list-request)
          (lambda (ok value _abandoned)
-           (when (eq token dsh-emacs--subagent-summary-request)
+           (when (eq changes dsh-emacs--subagent-summary-request)
              (setq dsh-emacs--subagent-summary-request nil)
              (if (not ok)
                  (message "Subagent parent availability refresh failed: %s"
                           (dsh-emacs-rpc-error-text value))
-               (dolist (incoming (dsh-protocol-session-list--from-alist value))
-                 (let* ((id (dsh-protocol-session-session-id incoming))
-                        (existing (dsh-emacs--chat-session-item id))
-                        (state (gethash id dsh-emacs--subagent-catalogs))
-                        (before (gethash id revisions)))
-                   (when (equal (car before)
-                                (plist-get state :summary-revision))
-                     (if existing
-                         (setf (dsh-protocol-session-running existing)
-                               (dsh-protocol-session-running incoming))
-                       (push incoming dsh-emacs--sessions)))
-                   ;; A status-only frame cannot supersede availability.
-                   (when (and existing
-                              (equal (cdr before)
-                                     (plist-get state :availability-revision)))
-                     (setf (dsh-protocol-session-agent-available existing)
-                           (dsh-protocol-session-agent-available incoming)))))
+               (dsh-emacs--apply-session-list value changes)
                (dsh-emacs-subagent--changed)))))))))
 
 (defun dsh-emacs-subagent-host-reset (&optional connected)
@@ -202,7 +183,9 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
                 dsh-emacs--subagent-catalogs)))
    dsh-emacs--subagent-catalogs)
   (dsh-emacs-subagent--changed)
-  (when connected (dsh-emacs-subagent--refresh-summaries)))
+  ;; A reconnect fetches the stale directory once both baselines arrive.
+  (when (and connected (not (eq dsh-emacs--connection-session-status 'stale)))
+    (dsh-emacs-subagent--refresh-summaries)))
 
 (defun dsh-emacs-subagent-label (address)
   "Resolve ADDRESS's durable label, with title and id fallbacks."
@@ -253,7 +236,7 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
            (user-error "One-shot subagents cannot be interrupted")))
         (_ (user-error "This command is unavailable in a subagent conversation"))))))
 
-(defun dsh-emacs-subagent--changed ()
+(defun dsh-emacs-subagent--sync-chats ()
   "Update open child composers and mode lines after state changes."
   (when (boundp 'dsh-emacs--chat-buffers)
     (maphash
@@ -269,12 +252,16 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
                        (dsh-protocol-subagent-identity-mode identity))))
              (dsh-emacs--subagent-input-update)))))
      dsh-emacs--chat-buffers))
-  (when-let* ((buffer (and (boundp 'dsh-emacs--sessions-buffer)
-                          (get-buffer dsh-emacs--sessions-buffer))))
+  (force-mode-line-update t))
+
+(defun dsh-emacs-subagent--changed ()
+  "Refresh chats and the session list after a subagent update."
+  (dsh-emacs-subagent--sync-chats)
+  (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
+              (buffer (get-buffer name)))
     (with-current-buffer buffer
       (when (derived-mode-p 'dsh-emacs-session-mode)
-        (dsh-emacs-events--host-repaint))))
-  (force-mode-line-update t))
+        (dsh-emacs-events--host-repaint)))))
 
 (defun dsh-emacs-subagent--label (entry)
   "Display label for ENTRY."

@@ -54,6 +54,15 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep refreshed sessions current.** A late parent availability check
+  can no longer bring back a removed session or overwrite newer activity.
+  Open child chats update their input permissions after a directory refresh.
+  (rationale: [postmortem/200](postmortem/200-session-summary-refresh.md))
+
+- **Release interrupted session refreshes.** Closing the hidden cache
+  buffer during a read no longer leaves the session list stuck loading.
+  (rationale: [postmortem/200](postmortem/200-session-summary-refresh.md))
+
 - **Keep confirmed sends out of the draft.** If dsh has already shown the
   prompt in the inbox or conversation, a lost HTTP reply no longer reports
   a failed send, restores the draft or suppresses the run notification.

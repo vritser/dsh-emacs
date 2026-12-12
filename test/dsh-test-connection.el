@@ -601,15 +601,21 @@
                (setq dsh-emacs-events--host-process new
                      dsh-emacs-events--host-ready t
                      dsh-emacs-events--client-id "new-client")
-               (process-put new 'dsh-control-baseline t)
-               (dsh-emacs-events--host-item new '((type . "unused")))
+               ;; Reconnecting the parent catalog must share the upcoming
+               ;; directory read, even when control beats the workspace.
+               (dsh-emacs-events--host-item
+                new '((type . "baseline") (value . ((projections . nil)))))
+               (should dsh-emacs--subagent-host-live)
                (should (= fetches 1))
-               (process-put new 'dsh-workspace-baseline t)
-               (dsh-emacs-events--host-item new '((type . "unused")))
+               (dsh-emacs-events--host-item
+                new '((type . "baseline") (value . ((items . [])))))
                (should (= fetches 2))
                (should (eq (plist-get (dsh-emacs-session-snapshot) :status) 'loading))
                (with-current-buffer (get-buffer " *dsh-session-cache*")
-                 (funcall response t '((items . [((sessionId . "fresh"))]))))
+                 (funcall response t '((items . [((sessionId . "fresh")
+                                                  (agentAvailable . t))]))))
+               (should (eq t (dsh-protocol-session-agent-available
+                              (dsh-emacs--chat-session-item "fresh"))))
                (should (eq (plist-get (dsh-emacs-session-snapshot) :status) 'ready))
                (should (dsh-emacs-session-exists-p "fresh"))
                (should-not (dsh-emacs-session-exists-p "old")))

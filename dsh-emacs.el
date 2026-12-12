@@ -456,6 +456,32 @@ response whose token still matches this variable may install its snapshot.
 Concurrent refreshes can complete out of order, so an older response must
 not roll the cache back below a newer one.")
 
+(defun dsh-emacs--apply-session-list (value &optional changes)
+  "Install a full directory from VALUE or merge a parent availability read.
+CHANGES records live updates since the parent read started.  Preserve
+projection fields, newer status and removals.  A full directory supersedes
+any older parent read, including rows absent from the new directory."
+  (let ((rows (dsh-protocol-session-list--from-alist value)))
+    (if (not changes)
+        (setq dsh-emacs--sessions rows
+              dsh-emacs--subagent-summary-request nil)
+      (let ((index (dsh-emacs--sessions-index)))
+        (dolist (row rows)
+          (let* ((id (dsh-protocol-session-session-id row))
+                 (change (gethash id changes))
+                 (item (gethash id index)))
+            (cond
+             ((or (null id) (eq change 'replaced)))
+             (item
+              (unless (eq change 'status)
+                (setf (dsh-protocol-session-running item)
+                      (dsh-protocol-session-running row)))
+              (setf (dsh-protocol-session-agent-available item)
+                    (dsh-protocol-session-agent-available row)))
+             ((null change)
+              (puthash id row index)
+              (push row dsh-emacs--sessions)))))))))
+
 ;;;###autoload
 (defun dsh-emacs-list-sessions--fetch ()
   "Refresh the global session cache independently of the invoking chat."
@@ -464,41 +490,29 @@ not roll the cache back below a newer one.")
     (setq-local dsh-emacs--server-buffer-owner (dsh-emacs--server-capture-owner))
     (setq dsh-emacs--connection-session-status 'loading)
     (dsh-emacs-events--host-refresh-begin)
-    (let ((generation (cl-incf dsh-emacs--session-list-fetch-generation))
-          settled)
-      ;; Every start owns one drain, even if superseded or the RPC signals
-      ;; before returning.  A synchronous callback can itself signal.
-      (cl-labels
-          ((settle (ok value)
-             (unless settled
-               (setq settled t)
-               (unwind-protect
-                   (when (= generation dsh-emacs--session-list-fetch-generation)
-                     (if (not ok)
-                         (progn
-                           (setq dsh-emacs--connection-session-status 'failed)
-                           (message "Failed to fetch session list: %s"
-                                    (dsh-emacs-rpc-error-text value)))
-                       (setq dsh-emacs--sessions
-                             (dsh-protocol-session-list--from-alist value)
-                             dsh-emacs--connection-session-status
-                             (let ((core dsh-emacs-events--host-process))
-                               (if (and core dsh-emacs-events--host-ready
-                                        dsh-emacs-events--client-id
-                                        (process-get core 'dsh-control-baseline)
-                                        (process-get core 'dsh-workspace-baseline))
-                                   'ready 'stale)))
-                       (dsh-emacs--chat-buffers-sync-all)
-                       ;; A lazy preset fetch may outlive its last owner.
-                       (when (dsh-emacs-events--host-needed-p)
-                         (dsh-emacs-list-workspaces))))
-                 (dsh-emacs-events--host-refresh-drain)))))
-        (condition-case err
-            (dsh-emacs--rpc-async "session/list"
-                                  (dsh-protocol-session-list-request) #'settle)
-          ((error quit)
-           (settle nil (error-message-string err))
-           (signal (car err) (cdr err))))))))
+    (let ((generation (cl-incf dsh-emacs--session-list-fetch-generation)))
+      (dsh-emacs--rpc-cache-read
+       "session/list" (dsh-protocol-session-list-request)
+       (lambda (ok value abandoned)
+         ;; Disconnect clears the refresh state with the rest of the core.
+         (unless (eq dsh-emacs--connection-status 'disconnecting)
+           (unwind-protect
+               (when (= generation dsh-emacs--session-list-fetch-generation)
+                 (if (not ok)
+                     (progn
+                       (setq dsh-emacs--connection-session-status 'failed)
+                       (unless abandoned
+                         (message "Failed to fetch session list: %s"
+                                  (dsh-emacs-rpc-error-text value))))
+                   (dsh-emacs--apply-session-list value)
+                   (setq dsh-emacs--connection-session-status
+                         (if (dsh-emacs-events--host-baselines-ready-p)
+                             'ready 'stale))
+                   (dsh-emacs--chat-buffers-sync-all)
+                   ;; A lazy preset fetch may outlive its last owner.
+                   (when (dsh-emacs-events--host-needed-p)
+                     (dsh-emacs-list-workspaces))))
+             (dsh-emacs-events--host-refresh-drain))))))))
 
 (defun dsh-emacs-list-sessions--fetch-when-ready (deadline generation base)
   "Poll until the server is alive, then fetch the session list.
@@ -2709,7 +2723,7 @@ Interactive calls set RECONNECT.  The service must already be running."
        (lambda (ok value)
          (if (not ok)
              (progn (dsh-emacs-events--host-refresh-drain) (funcall callback nil))
-           (setq dsh-emacs--sessions (dsh-protocol-session-list--from-alist value))
+           (dsh-emacs--apply-session-list value)
            (dsh-emacs-events--host-refresh-drain)
            (let ((record (list :origin (current-buffer) :write nil)) timer)
              (cl-labels
@@ -2720,10 +2734,7 @@ Interactive calls set RECONNECT.  The service must already be running."
                   (ready ()
                     (if (not (dsh-emacs--server-current-p (car owner) (cdr owner)))
                         (cancel)
-                      (when-let* ((process dsh-emacs-events--host-process)
-                                  ((process-get process 'dsh-control-baseline))
-                                  ((process-get process 'dsh-workspace-baseline))
-                                  (dsh-emacs-events--client-id))
+                      (when (dsh-emacs-events--host-baselines-ready-p)
                         (cancel)
                         (funcall callback t)))))
                (setf (plist-get record :cancel) #'cancel)
