@@ -48,6 +48,13 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Stop job output when leaving its mode.** Late output cannot write into a
+  repurposed buffer, and reopening the job protects documents with the same name.
+
+- **Close all job views owned by a chat.** Closing the chat or leaving chat
+  mode releases all its views, including earlier jobs. Views opened by
+  another chat stay available there.
+
 - **Keep Send Now in the original chat.** Leaving the chat or switching its
   session during queue removal cancels the follow-up send.
 

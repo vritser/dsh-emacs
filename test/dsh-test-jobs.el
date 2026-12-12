@@ -224,6 +224,7 @@
           (let ((gap-buf (generate-new-buffer " *dsh-test-gap*")))
             (unwind-protect
                 (with-current-buffer gap-buf
+                  (dsh-emacs-jobs-output-mode)
                   (funcall (dsh-emacs-jobs--output-item gap-buf)
                            (json-read-from-string
                             (concat "{\"type\":\"output\",\"next\":19,"
@@ -463,6 +464,60 @@
       (delete-process proc)
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
+(ert-deftest dsh-emacs-test-jobs-release-output-on-mode-change ()
+  :tags '(dsh-unit)
+  (let* ((proc (dsh-test--event-process :name "job-release" :noquery t))
+         (job (dsh-protocol-job--from-alist '((id . "release") (label . "job"))))
+         popup)
+    (unwind-protect
+        (with-temp-buffer
+          (setq-local dsh-emacs--buffer-session "chat"
+                      dsh-emacs--event-process proc)
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'process-send-string) #'ignore))
+            (dsh-emacs-jobs-show-output job)
+            (setq popup (get-buffer (dsh-emacs-jobs--output-buffer-name job)))
+            (with-current-buffer popup
+              (let* ((stream dsh-emacs-jobs--popup-stream)
+                     (handler (cddr (assoc stream
+                                           (process-get proc 'dsh-emacs-stream-handlers)))))
+                (should (functionp handler))
+                (text-mode)
+                (read-only-mode -1)
+                (insert "my document")
+                (funcall handler '((type . "output") (next . 4)
+                                   (chunks . [((at . 0) (text . "late"))])))
+                (should (equal (buffer-string) "my document"))
+                (should-not (assoc stream (process-get proc 'dsh-emacs-stream-handlers)))))
+            (should-error (dsh-emacs-jobs-show-output job) :type 'user-error)
+            (should (equal (with-current-buffer popup (buffer-string)) "my document"))))
+      (when (buffer-live-p popup) (kill-buffer popup))
+      (delete-process proc))))
+
+(ert-deftest dsh-emacs-test-jobs-release-all-chat-outputs ()
+  :tags '(dsh-unit)
+  (dolist (exit '(kill change-mode))
+    (let ((chat (generate-new-buffer " *job-owner*"))
+          (proc (dsh-test--event-process :name "job-owner" :noquery t))
+          outputs)
+      (unwind-protect
+          (cl-letf (((symbol-function 'pop-to-buffer) #'ignore)
+                    ((symbol-function 'process-send-string) #'ignore))
+            (with-current-buffer chat
+              (dsh-emacs-mode)
+              (setq-local dsh-emacs--buffer-session "owner"
+                          dsh-emacs--event-process proc)
+              (dolist (id '("job-one" "job-two"))
+                (let ((job (dsh-protocol-job--from-alist (list (cons 'id id)))))
+                  (dsh-emacs-jobs-show-output job)
+                  (push (get-buffer (dsh-emacs-jobs--output-buffer-name job)) outputs)))
+              (should (cl-every #'buffer-live-p outputs))
+              (if (eq exit 'kill) (kill-buffer chat) (text-mode)))
+            (should-not (cl-some #'buffer-live-p outputs)))
+        (dolist (buffer (cons chat outputs))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))
+        (when (process-live-p proc) (delete-process proc))))))
+
 ;; Opening the same job from a second chat retires the first chat's
 ;; `job/follow' subscription on the socket that opened it: the stream id is
 ;; registered on chat A's process, so cancelling it on chat B's socket would
@@ -490,7 +545,7 @@
                          (lambda (_prompt table &rest _)
                            (car (all-completions "" table)))))
                 (call-interactively #'dsh-emacs-jobs-show-output))
-              (setq popup dsh-emacs-jobs--popup))
+              (setq popup (get-buffer (dsh-emacs-jobs--output-buffer-name job))))
             (setq stream-a
                   (buffer-local-value 'dsh-emacs-jobs--popup-stream popup))
             (should (assoc stream-a
@@ -499,7 +554,8 @@
               (setq-local dsh-emacs--buffer-session "s-b"
                           dsh-emacs--event-process proc-b)
               (dsh-emacs-jobs-show-output job)
-              (should (eq popup dsh-emacs-jobs--popup)))
+              (should (eq chat-b (buffer-local-value 'dsh-emacs-jobs--popup-chat
+                                                     popup))))
             (ert-info ((format "%s" "switching-viewer-cancels-old-stream"))
               (should-not (assoc stream-a
                                  (process-get proc-a
@@ -532,7 +588,7 @@
                           dsh-emacs--event-process proc-a)
               (add-hook 'kill-buffer-hook #'dsh-emacs-jobs--chat-closed nil t)
               (dsh-emacs-jobs-show-output job)
-              (setq popup dsh-emacs-jobs--popup))
+              (setq popup (get-buffer (dsh-emacs-jobs--output-buffer-name job))))
             (with-current-buffer chat-b
               (setq-local dsh-emacs--buffer-session "s-b"
                           dsh-emacs--event-process proc-b)

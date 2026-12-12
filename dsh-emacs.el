@@ -1807,9 +1807,9 @@ after every text or property edit; session statistics refresh separately."
   (add-hook 'change-major-mode-hook #'dsh-emacs-render--cancel-markdown nil t)
   (add-hook 'kill-buffer-hook #'dsh-emacs-events-disconnect nil t)
   (add-hook 'change-major-mode-hook #'dsh-emacs-events-disconnect nil t)
-  ;; A job output buffer follows this chat's socket; closing the chat closes
-  ;; it too, so no window is left showing a stream nobody serves.
+  ;; Job views follow the chat socket and share its lifetime.
   (add-hook 'kill-buffer-hook #'dsh-emacs-jobs--chat-closed nil t)
+  (add-hook 'change-major-mode-hook #'dsh-emacs-jobs--chat-closed nil t)
   (add-hook 'kill-buffer-hook #'dsh-emacs--chat-buffer-untrack nil t)
   ;; The core connection outlives one chat; close it only when the last
   ;; owner (list or chat) is gone.  Append so the untrack hook above has

@@ -76,9 +76,6 @@ kills; dsh web uses the same two-press confirmation for its stop control.")
 (defvar-local dsh-emacs-jobs--kill-timer nil
   "Timer that disarms the two-press kill confirmation.")
 
-(defvar-local dsh-emacs-jobs--popup nil
-  "The output buffer this chat last opened, if it is still live.")
-
 ;; Output-buffer-local state: which chat and job the buffer is following,
 ;; and the resume offset the last `output' batch reported.
 (defvar-local dsh-emacs-jobs--popup-chat nil
@@ -192,24 +189,15 @@ Called by the event layer once a (re)connect completed its handshake."
     (dsh-emacs-jobs-open chat)))
 
 (defun dsh-emacs-jobs--chat-closed ()
-  "Retire this chat's job state when its buffer is killed.
-Runs on `kill-buffer-hook': the socket teardown already retired the
-streams, so this only closes the output buffer this chat still owns.  A
-buffer another chat has since taken over keeps its subscription and
-stays open."
+  "Close all job views still owned by this chat when it goes away."
   (dsh-emacs-jobs--disarm)
-  (let ((popup dsh-emacs-jobs--popup)
-        (chat (current-buffer)))
-    (setq dsh-emacs-jobs--popup nil)
-    (when (and (bufferp popup) (buffer-live-p popup)
-               (eq chat (buffer-local-value 'dsh-emacs-jobs--popup-chat popup)))
-      (with-current-buffer popup
-        (setq dsh-emacs-jobs--popup-stream nil
-              dsh-emacs-jobs--popup-chat nil))
-      (let ((windows (get-buffer-window-list popup nil t)))
-        (dolist (window windows)
-          (quit-window nil window)))
-      (kill-buffer popup))))
+  (let ((chat (current-buffer)))
+    (dolist (popup (buffer-list))
+      (when (and (buffer-live-p popup)
+                 (eq chat (buffer-local-value 'dsh-emacs-jobs--popup-chat popup)))
+        (dolist (window (get-buffer-window-list popup nil t))
+          (quit-window nil window))
+        (kill-buffer popup)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Job output (`job/follow' stream into a read-only buffer)
@@ -275,7 +263,8 @@ something else."
 
 (defun dsh-emacs-jobs--popup-live-p (buffer)
   "Non-nil when BUFFER is a live output buffer."
-  (and (bufferp buffer) (buffer-live-p buffer)))
+  (and (buffer-live-p buffer)
+       (with-current-buffer buffer (derived-mode-p 'dsh-emacs-jobs-output-mode))))
 
 (defun dsh-emacs-jobs--append (buffer text)
   "Append TEXT to the end of read-only output BUFFER, following the tail.
@@ -361,13 +350,6 @@ stream itself is retired, since nothing is displaying it."
   (dsh-emacs-jobs--cancel-stream)
   (quit-window))
 
-(defun dsh-emacs-jobs--kill-buffer-cleanup ()
-  "Cancel this output buffer's subscription when the buffer is killed.
-Runs on `kill-buffer-hook': a direct `kill-buffer' bypasses `q', and the
-`job/follow' handler would otherwise stay registered on the chat buffer's
-socket until the job settles or the connection drops."
-  (dsh-emacs-jobs--cancel-stream))
-
 (defvar dsh-emacs-jobs-output-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "q") #'dsh-emacs-jobs--quit)
@@ -381,7 +363,8 @@ buries the window and cancels this buffer's subscription (other viewers
 are unaffected).  Killing the buffer directly also cancels it."
   (setq-local truncate-lines nil)
   (setq-local header-line-format nil)
-  (add-hook 'kill-buffer-hook #'dsh-emacs-jobs--kill-buffer-cleanup nil t))
+  (add-hook 'kill-buffer-hook #'dsh-emacs-jobs--cancel-stream nil t)
+  (add-hook 'change-major-mode-hook #'dsh-emacs-jobs--cancel-stream nil t))
 
 (defun dsh-emacs-jobs-show-output (job)
   "Show JOB's retained output in its own buffer, subscribing to it.
@@ -401,8 +384,10 @@ therefore also the recovery path after a drop."
          (session-id (dsh-emacs-jobs--session-id-maybe))
          (process dsh-emacs--event-process)
          (name (dsh-emacs-jobs--output-buffer-name job))
-         (buffer (get-buffer-create name)))
-    (setq dsh-emacs-jobs--popup buffer)
+         (existing (get-buffer name))
+         (buffer (or existing (generate-new-buffer name))))
+    (when (and existing (not (dsh-emacs-jobs--popup-live-p existing)))
+      (user-error "Another buffer is using %s" name))
     (with-current-buffer buffer
       (unless (derived-mode-p 'dsh-emacs-jobs-output-mode)
         (dsh-emacs-jobs-output-mode))

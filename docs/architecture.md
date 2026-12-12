@@ -1313,8 +1313,10 @@ socket:
   anchor carries the job's projection and the offset the first batch
   continues from, `output` batches carry absolute offsets and a `next`
   resume offset, and a terminal `status` frame ends the stream normally.
-  The output buffer is read-only and appended as batches arrive, so the
-  host's screen is not re-emulated client-side.
+  The read-only view appends each batch. Leaving output mode cancels its
+  subscription. A chat closes every output buffer that still names it as
+  owner on exit, including buried views. Opening a job in another chat
+  transfers ownership to that chat.
 
 Because the chat socket now multiplexes more than the follow stream,
 `dsh-emacs-events--dispatch-stream` routes by `streamId`:

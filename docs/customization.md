@@ -548,7 +548,9 @@ content with a single text block, so `C-c e` reports that and leaves it queued.
 `C-c C-j` opens the background-job list, with live jobs first. `RET` shows
 the selected job's output. `C-c k` stops it after a confirming `k` within
 `dsh-emacs-jobs-kill-arm-seconds`; `C-c r` refreshes the roster without
-selecting a job. `C-g` cancels a picker or confirmation. Plain letters never
+selecting a job. Leaving the output mode stops that subscription. Closing
+the chat or changing its major mode closes all job views it still owns.
+`C-g` cancels a picker or confirmation. Plain letters never
 trigger menu actions. To go directly to an output picker in a chat, run
 `M-x dsh-emacs-jobs-show-output` with a populated roster.
 
