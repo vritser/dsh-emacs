@@ -338,7 +338,9 @@ messages (e.g. `command/done')."
       (setq dsh-emacs--history-earliest-seq 20
             dsh-emacs--modeline-model "current-model"
             dsh-emacs--modeline-step '(7 8)
-            dsh-emacs--turn-awaiting t
+            dsh-emacs--turn-awaiting '("active" "waiting")
+            dsh-emacs-render--turn-requests '("active")
+            dsh-emacs-render--turn-candidate "active"
             dsh-emacs--todo-list '(("Current plan" . "pending")))
       (dsh-emacs--ml-busy-set busy)
       (let* ((step dsh-emacs--modeline-step)
@@ -380,7 +382,9 @@ messages (e.g. `command/done')."
           (should (equal dsh-emacs--modeline-model "current-model"))
           (should (equal dsh-emacs--modeline-step step))
           (should (equal dsh-emacs--todo-list todo))
-          (should dsh-emacs--turn-awaiting)
+          (should (equal dsh-emacs--turn-awaiting '("active" "waiting")))
+          (should (equal dsh-emacs-render--turn-requests '("active")))
+          (should (equal dsh-emacs-render--turn-candidate "active"))
           (should (= notifications 0))
           (should (= dsh-emacs--anchor-seq 20)))
         (ert-info ((format "%s" (format "history-page-preserves-live-stream-%s" busy)))

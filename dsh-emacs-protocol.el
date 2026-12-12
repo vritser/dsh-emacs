@@ -2501,14 +2501,14 @@ echoes use the same content boundary and leave both nil."
                                       for source = (dsh-protocol--field
                                                     'source item)
                                       when (stringp id)
-                                      collect (cons id (dsh-protocol--field
-                                                        'kind source)))))))
+                                      collect
+                                      (list id
+                                            (dsh-protocol--field 'kind source)
+                                            (dsh-protocol--field 'rpcId source)))))))
   "One `agent/inbox/spliced' queue change.
-TARGET is `next-turn' or `next-step'; INSERTED holds (ID . SOURCE-KIND) for
-the messages the splice adds and REMOVED-COUNT the number it drops from the
-same queue.  OUTCOME is `canceled' when a dropped batch was never admitted.
-The renderer replays these records only to classify a turn-opening notice;
-it paints no row and keeps no Agent state."
+TARGET is `next-turn' or `next-step'.  INSERTED holds (ID KIND REQUEST-ID)
+for each added message.  REMOVED-COUNT counts messages dropped from this
+queue.  A `canceled' OUTCOME means the batch was never admitted."
   target start removed-count outcome inserted)
 
 (defun dsh-protocol-record-event--from-alist (record)

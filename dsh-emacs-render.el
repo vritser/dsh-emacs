@@ -1135,6 +1135,14 @@ turn\" means the marker stays a positioning concern."
 (defvar-local dsh-emacs--turn-awaiting nil
   "Plain prompt request IDs awaiting `turn/end' in this buffer.")
 
+(defvar-local dsh-emacs-render--turn-candidate nil
+  "Sole request pending at turn start, for a turn ending before admission.")
+
+(defvar-local dsh-emacs-render--turn-requests nil
+  "Request IDs admitted by this turn's claims or user messages.
+A nil element records input without a request ID.  An empty list means
+the host ended the turn before reporting any input.")
+
 (defvar-local dsh-emacs-render--turn-deliverables nil
   "Alist of (TURN . FILES) collected from `deliverables/presented' events.
 FILES is a list of (PATH . DESCRIPTION) cells.  The row is rendered by
@@ -1151,13 +1159,11 @@ Retain per-message usage and answer eligibility by seq for history merges,
 plus work boundary markers and the reader's disclosure overlay.")
 
 (defvar-local dsh-emacs-render--inbox-pending nil
-  "Pending inbox messages per target, as (ID . SOURCE-KIND) cells.
-Replayed from `agent/inbox/spliced' only to classify a notice that claims a
-turn: the renderer paints nothing and keeps no Agent or queue state.")
+  "Pending (ID KIND REQUEST-ID) entries for trigger and turn attribution.")
 
 (defvar-local dsh-emacs-render--inbox-claim nil
   "Latest inbox claim per target, or nil.
-Each value is a plist of :seq, :entries (the claimed (ID . SOURCE-KIND)
+Each value is a plist of :seq, :entries (the claimed (ID KIND REQUEST-ID)
 cells), :human (whether the batch claimed human input) and :truncated (the
 queue lost the inserted batch to a page cut).  dsh web's `InboxState'
 replaces a target's claim on every claim, and an insertion removes a
@@ -1219,6 +1225,8 @@ Each submission owns its row until failure, fallback or a matching run.")
         dsh-emacs--pending-command nil
         dsh-emacs-render--turn-deliverables nil
         dsh-emacs-render--inbox-pending nil
+        dsh-emacs-render--turn-requests nil
+        dsh-emacs-render--turn-candidate nil
         dsh-emacs-render--inbox-claim nil
         dsh-emacs-render--turn-start-seq nil
         dsh-emacs-render--turn-step nil
@@ -2277,13 +2285,16 @@ and paints no row; returns EVENT's seq."
         (when (and (> removed-count 0)
                    (not (equal (dsh-protocol-inbox-splice-outcome splice)
                                "canceled")))
+          ;; A turn may fail after the claim but before `user/message'.
+          (dolist (entry removed)
+            (cl-pushnew (nth 2 entry) dsh-emacs-render--turn-requests :test #'equal))
           ;; A page cut can drop the insertion but keep the claim; remember
           ;; that the removed batch could not be materialized.
           (setf (alist-get target dsh-emacs-render--inbox-claim
                            nil nil #'equal)
                 (list :seq seq :entries removed
                       :human (cl-some (lambda (entry)
-                                        (equal (cdr entry) "user"))
+                                        (equal (cadr entry) "user"))
                                       removed)
                       :truncated (< (length pending)
                                     (+ start removed-count))))
@@ -4391,7 +4402,10 @@ running spinner (idempotent — the send path already lit it, and a
   ;; A turn started (or a still-open turn was replayed after a reconnect /
   ;; session reopen): light the mode-line running spinner.  The turn start
   ;; also bounds dsh web's idle-steer inbox classification.
-  (setq dsh-emacs-render--turn-start-seq
+  (setq dsh-emacs-render--turn-requests nil
+        dsh-emacs-render--turn-candidate
+        (and (length= dsh-emacs--turn-awaiting 1) (car dsh-emacs--turn-awaiting))
+        dsh-emacs-render--turn-start-seq
         (dsh-protocol-event-sequence--from-alist event)
         dsh-emacs-render--turn-step nil
         dsh-emacs-render--turn-opener-painted nil
@@ -4519,15 +4533,21 @@ spinner."
     (when failure
       (dsh-emacs-render-info
        "Model error" (car failure) nil (cdr failure)))
-    ;; The flag covers only runs submitted by this client: a replayed
-    ;; `turn/end' (reload, reconnect) or an interrupted run stays silent.
-    (when dsh-emacs--turn-awaiting
-      (setq dsh-emacs--turn-awaiting nil)
-      (dsh-emacs-notify--post
-       (and (boundp 'dsh-emacs--buffer-session)
-            dsh-emacs--buffer-session)
-       (if failure (format "✗ Run failed — %s" (car failure))
-         "✓ Run finished"))))
+    ;; An early failure can end a turn without a claim or user message.
+    ;; A prompt submitted after turn/start cannot be its opener.
+    (let* ((ids (or dsh-emacs-render--turn-requests
+                    (list dsh-emacs-render--turn-candidate)))
+           (finished (cl-intersection ids dsh-emacs--turn-awaiting :test #'equal)))
+      (setq dsh-emacs-render--turn-requests nil
+            dsh-emacs-render--turn-candidate nil)
+      (when finished
+        (dolist (id finished)
+          (setq dsh-emacs--turn-awaiting (delete id dsh-emacs--turn-awaiting)))
+        (dsh-emacs-notify--post
+         (and (boundp 'dsh-emacs--buffer-session)
+              dsh-emacs--buffer-session)
+         (if failure (format "✗ Run failed — %s" (car failure))
+           "✓ Run finished")))))
   (dsh-protocol-event-sequence--from-alist event))
 
 (defun dsh-emacs-render-info (label text &optional block-id detail)
@@ -5310,13 +5330,15 @@ row is settled."
         (set-marker start-marker nil)))))
 
 (defun dsh-emacs-render--consume-pending-user-message (event)
-  "Confirm EVENT's local echo by prompt ID.
+  "Record EVENT's turn input and confirm its local echo by prompt ID.
 Text can change during normalization or coincide with another client's
 message.  An uncorrelated event must render normally."
-  (when (and (bound-and-true-p dsh-emacs--pending-user-echoes)
+  (when (and (or dsh-emacs--turn-awaiting
+                 (bound-and-true-p dsh-emacs--pending-user-echoes))
              (equal (dsh-protocol-event-kind--from-alist event) "user/message"))
     (let* ((message (dsh-protocol-message--from-alist event))
            (id (dsh-protocol-message-request-id message)))
+      (cl-pushnew id dsh-emacs-render--turn-requests :test #'equal)
       (when-let* (((stringp id))
                   (entry (cl-find id dsh-emacs--pending-user-echoes
                                   :key (lambda (echo) (plist-get echo :id))
@@ -5553,6 +5575,8 @@ re-delivered and the running animation had no later event to stop it."
                 (dsh-emacs--streaming-thinking nil)
                 (dsh-emacs--streamed-step nil)
                 (dsh-emacs--turn-awaiting nil)
+                (dsh-emacs-render--turn-requests nil)
+                (dsh-emacs-render--turn-candidate nil)
                 (dsh-emacs--pending-command nil)
                 (dsh-emacs--todo-list nil)
                 (dsh-emacs-render--turn-deliverables nil)

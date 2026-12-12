@@ -1474,7 +1474,8 @@
                             (inserted . [((id . "a")
                                           (source . ((kind . "agent-message"))))
                                          ((id . "b")
-                                          (source . ((kind . "user"))))
+                                          (source . ((kind . "user")
+                                                     (rpcId . "prompt"))))
                                          ((source . ((kind . "user"))))])))))))
     (should (equal (dsh-protocol-inbox-splice-target splice) "next-turn"))
     (should (equal (dsh-protocol-inbox-splice-start splice) 0))
@@ -1482,7 +1483,7 @@
     (should (equal (dsh-protocol-inbox-splice-outcome splice) "canceled"))
     ;; An entry without an id is not a claimable occurrence.
     (should (equal (dsh-protocol-inbox-splice-inserted splice)
-                   '(("a" . "agent-message") ("b" . "user")))))
+                   '(("a" "agent-message" nil) ("b" "user" "prompt")))))
   (should-not (dsh-protocol-inbox-splice-target
                (dsh-protocol-inbox-splice--from-alist
                 '((type . "user/message") (data . ((content . []))))))))

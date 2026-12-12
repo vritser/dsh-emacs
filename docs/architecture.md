@@ -1281,8 +1281,12 @@ when the host normalizes a mention. Rejection rolls back the specific
 echo and restores the draft if the input and attachment staging are
 empty. Text-only prompts enter recall in submission order.
 
-The pending request IDs in `dsh-emacs--turn-awaiting` keep one failure
-from suppressing another accepted send's spinner.
+The renderer records request IDs from inbox claims and canonical messages.
+At `turn/end` it retires only the matching IDs in `dsh-emacs--turn-awaiting`
+and sends at most one completion notification. When the turn ends before
+either event arrives, only a single request already pending at `turn/start`
+can qualify. Loading older history keeps this state separate from the
+live turn. See [decision 196](../postmortem/196-prompt-turn-identity.md).
 
 ## Background jobs (`job` namespace streams, `dsh-emacs-jobs.el`)
 
