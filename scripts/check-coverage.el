@@ -24,17 +24,13 @@
       dir)))
 
 (defvar dsh-cov:product-files
-  '("dsh-emacs.el" "dsh-emacs-session.el"
-    "dsh-emacs-markdown.el" "dsh-emacs-render.el"
-    "dsh-emacs-events.el" "dsh-emacs-ui.el"
-    "dsh-emacs-faces.el" "dsh-emacs-tokens.el" "dsh-emacs-modeline.el"
-    "dsh-emacs-composer.el" "dsh-emacs-model.el" "dsh-emacs-interaction.el"
-    "dsh-emacs-attachments.el" "dsh-emacs-input.el")
-  "Product source files (relative to the repo root), each instrumented with
-testcover-start.  Note: dsh-emacs-protocol.el is not listed — testcover's
-edebug-after runs testcover--copy-object on cl-defstruct return values,
-which breaks the struct type tag and makes the cl-struct type assertions in
-the tests fail, so it is excluded.")
+  (append '("dsh-emacs.el")
+          (delete "dsh-emacs-protocol.el"
+                  (directory-files dsh-cov:root nil "\\`dsh-emacs-[^.]+\\.el\\'"))
+          '("extensions/dsh-emacs-switch.el"))
+  "Instrument the entry point first, then its modules and optional switcher.
+Exclude protocol structs because testcover's object copying breaks their
+type tags.")
 
 (defun dsh-cov:instrument ()
   "Use testcover to instrument every product file and return the sym list."
@@ -44,7 +40,10 @@ the tests fail, so it is excluded.")
     (dolist (f dsh-cov:product-files)
       (let ((file (expand-file-name f dsh-cov:root)))
         (when (file-exists-p file)
-          (testcover-start file)
+          ;; Source-relative constants (notably reload's directory) must
+          ;; see the file being evaluated, even under testcover.
+          (let ((load-file-name file))
+            (testcover-start file))
           (dolist (e edebug-form-data)
             (cl-pushnew (car e) syms :test 'eq)))))
     syms))

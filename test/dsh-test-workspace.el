@@ -841,11 +841,17 @@
           ;; 2) session/control baseline (`projections` only since dsh 0.1.7)
           ;; no longer swallows the workspace baseline by mistake: the workspace
           ;; cache stays unchanged (not cleared/rewritten)
-          (dsh-emacs-events--host-dispatch
-           'host-proc
-           (concat "{\"type\":\"item\",\"streamId\":\"c2\","
-                   "\"value\":{\"type\":\"baseline\",\"value\":"
-                   "{\"projections\":{}}}}}"))
+          (let ((proc (dsh-test--event-process :name "control-baseline")))
+            (unwind-protect
+                (cl-letf (((symbol-function 'dsh-emacs-subagent-host-reset)
+                           #'ignore))
+                  (dsh-emacs-events--host-dispatch
+                   proc
+                   (concat "{\"type\":\"item\",\"streamId\":\"c2\","
+                           "\"value\":{\"type\":\"baseline\",\"value\":"
+                           "{\"projections\":{}}}}"))
+                  (should (process-get proc 'dsh-control-baseline)))
+              (delete-process proc)))
           (let ((ids (mapcar #'dsh-protocol-workspace-workspace-id
                              dsh-emacs--workspaces)))
             (ert-info ((format "%s" "host-control-baseline-leaves-workspaces"))
