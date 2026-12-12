@@ -48,6 +48,9 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep Send Now in the original chat.** Leaving the chat or switching its
+  session during queue removal cancels the follow-up send.
+
 - **Keep the latest queue preview visible.** A failed or consumed earlier
   submission no longer clears a newer message waiting for confirmation.
 

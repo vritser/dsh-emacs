@@ -32,6 +32,7 @@
 
 ;;; Code:
 (defvar dsh-emacs--buffer-subagent)
+(defvar dsh-emacs--buffer-session)
 (declare-function dsh-emacs-subagent-require "dsh-emacs-subagent"
                   (action &optional session-id))
 
@@ -46,6 +47,7 @@
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--busy-p "dsh-emacs" ())
 (declare-function dsh-emacs--submit-plain "dsh-emacs" (message &rest args))
+(declare-function dsh-emacs--submit-track "dsh-emacs" (start callback))
 (declare-function dsh-emacs-composer-render "dsh-emacs-composer" ())
 
 ;;; ---------------------------------------------------------------------------
@@ -435,22 +437,25 @@ so steer / delete / edit update the next-preview hint
 the instant the RPC succeeds, without waiting for the frame round-trip."
 
   (dsh-emacs-subagent-require 'mutate)
-  (let ((session-id (dsh-emacs-queue--session-id))
-        (buf (current-buffer)))
-    (dsh-emacs--rpc-async
-     "session/updateQueue"
-     (dsh-protocol-session-update-queue-request session-id item-id action)
-     (lambda (ok value)
-       (when (buffer-live-p buf)
-         (with-current-buffer buf
-           (if ok
-               (when on-success (funcall on-success value))
-             (when on-error (funcall on-error value))
-             (message "Queue update failed: %s"
-                      (dsh-emacs-rpc-error-text value)))))))))
+  (let ((session-id (dsh-emacs-queue--session-id)))
+    (dsh-emacs--submit-track
+     (lambda (complete)
+       (dsh-emacs--rpc-async
+        "session/updateQueue"
+        (dsh-protocol-session-update-queue-request session-id item-id action)
+        complete))
+     (lambda (&optional ok value)
+       ;; A live buffer may have been reassigned.  Never resolve a follow-up
+       ;; prompt through the global last-selected session.
+       (when (equal session-id dsh-emacs--buffer-session)
+         (if ok
+             (when on-success (funcall on-success value))
+           (when on-error (funcall on-error value))
+           (message "Queue update failed: %s"
+                    (dsh-emacs-rpc-error-text value))))))))
 
-(defun dsh-emacs-queue--delete (item)
-  "Delete ITEM via `session/updateQueue' (kind remove)."
+(defun dsh-emacs-queue--delete (item &optional after-delete)
+  "Remove ITEM and run AFTER-DELETE on success in the originating chat."
   (let ((id (dsh-protocol-queue-item-id item)))
     (push id dsh-emacs--queue-deleted)
     (dsh-emacs-queue--update
@@ -467,7 +472,8 @@ the instant the RPC succeeds, without waiting for the frame round-trip."
              (cl-remove-if (lambda (it)
                              (equal id (dsh-protocol-queue-item-id it)))
                            dsh-emacs--queue-items))
-       (dsh-emacs-queue--refresh-ui)))))
+       (dsh-emacs-queue--refresh-ui)
+       (when after-delete (funcall after-delete))))))
 
 (defun dsh-emacs-queue--steer (item)
   "Promote queued ITEM into the running turn (kind steer).
@@ -534,34 +540,14 @@ read-only, so a child conversation rejects here before any removal too."
    ((not (dsh-protocol-queue-item-text-only item))
     (user-error "Cannot send queued attachments while idle"))
    (t
-    (let* ((text (dsh-protocol-queue-item-text item))
-           (id (dsh-protocol-queue-item-id item))
-           (session-id (dsh-emacs-queue--session-id))
-           (buf (current-buffer)))
-      (push id dsh-emacs--queue-deleted) ; delete on send, not a consumption
-      (dsh-emacs--rpc-async
-       "session/updateQueue"
-       (dsh-protocol-session-update-queue-request
-        session-id id (dsh-protocol-queue-remove-action))
-       (lambda (ok value)
-         (when (buffer-live-p buf)
-           (with-current-buffer buf
-             (if ok
-                 (progn
-                   ;; Optimistic removal + input-line flash, then submit
-                   ;; the item's text as a literal message (never resent).
-                   (setq dsh-emacs--queue-items
-                         (cl-remove-if
-                          (lambda (it)
-                            (equal id (dsh-protocol-queue-item-id it)))
-                          dsh-emacs--queue-items))
-                   (dsh-emacs-queue--refresh-ui)
-                   (dsh-emacs--submit-plain text :input-consumed t))
-               (progn
-                 (setq dsh-emacs--queue-deleted
-                       (delete id dsh-emacs--queue-deleted))
-                 (message "Queue update failed: %s"
-                          (dsh-emacs-rpc-error-text value))))))))))))
+    (let ((text (dsh-protocol-queue-item-text item))
+          (session (or dsh-emacs--buffer-session (user-error "No queue in this buffer"))))
+      (dsh-emacs-queue--delete
+       item
+       (lambda ()
+         (when (equal session dsh-emacs--buffer-session)
+           (dsh-emacs--submit-plain
+            text :input-consumed t))))))))
 
 (defun dsh-emacs-queue--label (item)
   "Return the queue-menu label for ITEM, e.g. \"[Q] fix the bug\"."
