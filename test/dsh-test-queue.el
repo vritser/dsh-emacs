@@ -1129,7 +1129,7 @@
               dsh-emacs--queue-items (list item))
         (dsh-emacs-queue--send-now item)
         (ert-info ((format "%s" "inline-idle-send-submits-literal-text"))
-          (should (equal submitted '(("Plain" :input-consumed t))))
+          (should (equal submitted '(("Plain" :input-consumed t :history-recorded t))))
           (should (equal calls
                          '(("session/updateQueue"
                             ((request (sessionId . "inline-send") (itemId . "text-q")
@@ -1174,10 +1174,44 @@
           (ert-info ((concat "idle-send-now-literal-" queued))
             (should (null shell))
             (should (null commands))
-            (should (equal submitted (list (cons queued '(:input-consumed t)))))
+            (should (equal submitted
+                           (list (list queued :input-consumed t :history-recorded t))))
             (should (equal "draft in progress" (dsh-emacs--get-input)))
             (should (equal '("session/updateQueue")
                            (mapcar #'car calls)))))))))
+
+(ert-deftest dsh-emacs-test-queue-send-now-recovers-removed-text ()
+  :tags '(dsh-unit)
+  (dolist (failure '(rejection startup))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "source")
+      (let ((dsh-emacs--input-history nil)
+            (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
+            (dsh-emacs-input-history-cross-session nil)
+            (item (dsh-emacs-test--queue-item "q" "queued" "recover me"))
+            methods)
+        (dsh-emacs--replace-input "unrelated draft")
+        (setq dsh-emacs--queue-items (list item))
+        (cl-letf (((symbol-function 'dsh-emacs--busy-p) #'ignore)
+                  ((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (method _args callback)
+                     (push method methods)
+                     (cond
+                      ((equal method "session/updateQueue") (funcall callback t nil))
+                      ((eq failure 'startup) (error "Offline"))
+                      (t (funcall callback nil "Rejected"))))))
+          (if (eq failure 'startup)
+              (should-error (dsh-emacs-queue--send-now item))
+            (dsh-emacs-queue--send-now item))
+          (should (equal methods '("session/prompt" "session/updateQueue")))
+          (should-not (dsh-emacs-queue-items))
+          (should-not dsh-emacs--pending-submissions)
+          (should (equal (dsh-emacs--get-input) "unrelated draft"))
+          (dsh-emacs-input-history-back)
+          (should (equal (dsh-emacs--get-input) "recover me"))
+          (dsh-emacs-input-history-forward)
+          (should (equal (dsh-emacs--get-input) "unrelated draft")))))))
 
 (ert-deftest dsh-emacs-test-queue-send-now-stays-in-origin ()
   :tags '(dsh-unit)
@@ -1205,6 +1239,8 @@
             (funcall removed t nil)
             (should (equal methods '("session/updateQueue")))
             (should (equal (dsh-emacs-queue-items) (list replacement)))
+            (should (equal (gethash "original" dsh-emacs--input-history-by-session)
+                           '("private")))
             (should-not (gethash "other" dsh-emacs--input-history-by-session))))))))
 
 ;; The real submit path must leave the composer draft alone: send-now passes

@@ -510,7 +510,10 @@ message: the up arrow (`IconSendOutlineRegular`) → `dsh-emacs-queue--send-now`
 `dsh-emacs-queue--edit` after a `read-string` (present only while
 `dsh-protocol-queue-item-text-only`, since the edit RPC answers with text
 blocks), and `IconTrashOutline16` → `dsh-emacs-queue--delete`. The queue owner
-rejects idle send-now for non-text items before any removal RPC. Composer
+rejects idle send-now for non-text items before any removal RPC. For text,
+it records input history before removal and tracks the queue update through
+`dsh-emacs--submit-track`. Only the originating session can continue with
+the literal prompt after the server confirms removal. Composer
 withholds every action for the optimistic submit object, whose local ID is
 not a host queue ID, and includes placement in its signature so replacement
 queue structs cannot leave buttons referring to the previous placement.

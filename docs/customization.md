@@ -536,6 +536,12 @@ completion frontend's normal navigation. `RET` or `C-c s` sends the selected
 entry now, `C-c e` edits it, `C-c d` deletes it, and `C-c x` deletes the whole
 queue after confirmation. The last action needs no matching entry.
 
+When idle, sending now saves the text in input history before removing the
+queued item. If the send fails, use `M-p` in the original chat to recall the
+text and `M-n` to return to your draft. Leaving that chat mode or reassigning
+its buffer during removal cancels the follow-up send. Check the queue before
+retrying if the server did not confirm removal.
+
 An entry that carries an image or file cannot be edited: the edit replaces its
 content with a single text block, so `C-c e` reports that and leaves it queued.
 

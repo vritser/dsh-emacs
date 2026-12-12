@@ -51,6 +51,10 @@ minor) and stay undated until the release is cut.
 - **Keep Send Now in the original chat.** Leaving the chat or switching its
   session during queue removal cancels the follow-up send.
 
+- **Recover queued text after a failed send.** Idle Send Now saves the text
+  to input history before removal. Use `M-p` to recall it and `M-n` to return
+  to your draft.
+
 - **Keep the latest queue preview visible.** A failed or consumed earlier
   submission no longer clears a newer message waiting for confirmation.
 

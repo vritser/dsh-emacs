@@ -48,6 +48,7 @@
 (declare-function dsh-emacs--busy-p "dsh-emacs" ())
 (declare-function dsh-emacs--submit-plain "dsh-emacs" (message &rest args))
 (declare-function dsh-emacs--submit-track "dsh-emacs" (start callback))
+(declare-function dsh-emacs--push-input-history "dsh-emacs-input" (text))
 (declare-function dsh-emacs-composer-render "dsh-emacs-composer" ())
 
 ;;; ---------------------------------------------------------------------------
@@ -542,12 +543,15 @@ read-only, so a child conversation rejects here before any removal too."
    (t
     (let ((text (dsh-protocol-queue-item-text item))
           (session (or dsh-emacs--buffer-session (user-error "No queue in this buffer"))))
+      ;; The remove and prompt RPCs are not atomic.  Keep the literal text
+      ;; recoverable even if the chat closes or a newer draft blocks rollback.
+      (dsh-emacs--push-input-history text)
       (dsh-emacs-queue--delete
        item
        (lambda ()
          (when (equal session dsh-emacs--buffer-session)
            (dsh-emacs--submit-plain
-            text :input-consumed t))))))))
+            text :input-consumed t :history-recorded t))))))))
 
 (defun dsh-emacs-queue--label (item)
   "Return the queue-menu label for ITEM, e.g. \"[Q] fix the bug\"."
