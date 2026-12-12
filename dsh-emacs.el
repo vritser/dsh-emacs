@@ -328,13 +328,16 @@ following character); it is replaced with the visually close full-width
       (format "dsh: %s" session-id))))
 
 (defun dsh-emacs--chat-buffer-untrack ()
-  "Remove the current chat buffer from `dsh-emacs--chat-buffers' when killed.
+  "Release this chat's identity on buffer death or major mode change.
 Leaves the entry alone when it already points at another buffer, so a stale
 kill or mode change cannot deregister a replacement chat for the session."
   (when (and dsh-emacs--buffer-session
              (eq (gethash dsh-emacs--buffer-session dsh-emacs--chat-buffers)
                  (current-buffer)))
-    (remhash dsh-emacs--buffer-session dsh-emacs--chat-buffers)))
+    (remhash dsh-emacs--buffer-session dsh-emacs--chat-buffers))
+  ;; Both survive entry into chat mode, but must not outlive that mode.
+  (setq dsh-emacs--buffer-session nil
+        dsh-emacs--buffer-subagent nil))
 
 (defun dsh-emacs--chat-buffer-sync (session-id)
   "Bring the live chat buffer of SESSION-ID in line with the session cache:

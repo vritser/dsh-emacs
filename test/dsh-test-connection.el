@@ -2,6 +2,25 @@
 ;; Package-Requires: ((emacs "28.1"))
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-connection-leaving-chat-releases-buffer ()
+  :tags '(dsh-unit)
+  (dsh-test--connection-environment
+   (lambda ()
+     (setq dsh-emacs--connection-status 'initial)
+     (let ((chat (generate-new-buffer " *former chat*")))
+       (with-current-buffer chat
+         (dsh-emacs-mode)
+         (setq dsh-emacs--buffer-session "old")
+         (puthash "old" chat dsh-emacs--chat-buffers)
+         (dsh-emacs--replace-input "keep my edits")
+         (text-mode)
+         (let ((text (buffer-string)))
+           (dsh-emacs-disconnect)
+           (should (buffer-live-p chat))
+           (should (equal text (buffer-string)))
+           (should-not dsh-emacs--server-buffer-owner)
+           (should-not dsh-emacs--buffer-session)))))))
+
 (ert-deftest dsh-emacs-test-connection-blocks-chat-until-ready ()
   :tags '(dsh-unit)
   (dsh-test--connection-environment

@@ -145,8 +145,8 @@ cannot start requests or readiness work on behalf of a newer attempt.")
 (defvar dsh-emacs--server-sync-active nil
   "Non-nil while synchronous HTTP work owns the current call stack.")
 (defvar-local dsh-emacs--server-buffer-owner nil
-  "Connection owner of this service buffer, retained until it is closed.")
-(put 'dsh-emacs--server-buffer-owner 'permanent-local t)
+  "Connection owner while this buffer serves its current dsh role.")
+
 (defconst dsh-emacs--connection-instance
   (md5 (format "%s:%s:%s:%s" (emacs-pid) (current-time) (random) (system-name)))
   "Identity distinguishing notification actions across Emacs instances.")

@@ -31,7 +31,9 @@ connection can start.
 
 While an explicit connection is initializing, opening or creating a chat
 reports a user error. Retry once the connection succeeds. This keeps drafts
-out of the cleanup path for a failed connection.
+out of the cleanup path for a failed connection. Changing a chat to an
+unrelated major mode releases its session identity and service ownership.
+Disconnect leaves the converted buffer open.
 
 Disconnect refuses while there is unsent text, a recalled draft, staged
 attachments, session creation, a pending submission/upload or other server

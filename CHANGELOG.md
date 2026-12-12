@@ -52,6 +52,10 @@ minor) and stay undated until the release is cut.
   cannot discard a newly opened draft.
   (rationale: [postmortem/193](postmortem/193-chat-ownership.md))
 
+- **Keep former chat buffers open.** Changing to an unrelated major mode
+  releases the session identity so disconnect leaves that buffer alone.
+  (rationale: [postmortem/193](postmortem/193-chat-ownership.md))
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path
