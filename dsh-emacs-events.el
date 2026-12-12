@@ -171,8 +171,8 @@ generation and a new clientId.")
 ;; Runtime dependencies defined in dsh-emacs-render.el.
 (declare-function dsh-emacs-render-history-events "dsh-emacs-render" (events &optional stream bound &key insert-before follow-p))
 (declare-function dsh-emacs-render--note-history-window "dsh-emacs-render" (entries has-more))
-(declare-function dsh-emacs-render--consume-pending-user-message "dsh-emacs-render" (event))
-(declare-function dsh-emacs-render-event "dsh-emacs-render" (event))
+(declare-function dsh-emacs-render-event "dsh-emacs-render"
+                  (event &optional references))
 (declare-function dsh-emacs-render--follow-stream "dsh-emacs-render" (&optional windows))
 
 (defun dsh-emacs-events--chat (process)
@@ -427,11 +427,7 @@ like the follow snapshot's reseed is anchor-gated."
       (let ((seq (dsh-protocol-event-sequence--from-alist event)))
         (when (or (not (integerp seq))
                   (> seq (or dsh-emacs--anchor-seq 0)))
-          (if (dsh-emacs-render--consume-pending-user-message event)
-              (when (integerp seq)
-                (setq dsh-emacs--anchor-seq
-                      (max dsh-emacs--anchor-seq seq)))
-            (dsh-emacs-render-event event))
+          (dsh-emacs-render-event event)
           ;; Keep windows that already show the bottom pinned to the newest
           ;; content; never touch windows the user scrolled away.
           (dsh-emacs-render--follow-stream))))

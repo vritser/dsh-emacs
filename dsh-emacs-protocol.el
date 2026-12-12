@@ -1613,15 +1613,14 @@ private.  Missing or invalid counts remain nil; an empty wire array is zero."
 ;;; History round classification
 ;;; ---------------------------------------------------------------------------
 
-(defun dsh-protocol--event-user-authored-p (event)
-  "Whether the `user/message' EVENT is author text.
-A source-less message is author text for legacy fixtures and optimistic
-echoes; every recorded non-`user' source (child, goal, context, plugin) is
-not."
-  (let* ((data (dsh-protocol--field 'data event))
-         (source (dsh-protocol--field 'source data))
-         (kind (dsh-protocol--field 'kind source)))
-    (or (null kind) (equal kind "user"))))
+(defun dsh-protocol-message-source-kind--from-alist (event)
+  "Read the source kind of EVENT without decoding its content blocks."
+  (dsh-protocol--field 'kind (dsh-protocol--field
+                              'source (dsh-protocol--field 'data event))))
+
+(defun dsh-protocol-user-source-p (kind)
+  "Whether KIND denotes human input, including source-less fixtures."
+  (or (null kind) (equal kind "user")))
 
 (defun dsh-protocol-history-human-rounds (records)
   "Return (TURN SEQ RECORD) for human rounds in RECORDS, oldest first.
@@ -1646,7 +1645,8 @@ start from its user message."
                              record nil)))))
         (when (and current
                    (equal type "user/message")
-                   (dsh-protocol--event-user-authored-p event))
+                   (dsh-protocol-user-source-p
+                    (dsh-protocol-message-source-kind--from-alist event)))
           (setf (nth 3 current) t))))
     (when (and current (nth 3 current))
       (push current rounds))
@@ -2408,6 +2408,7 @@ source filter, so without this check the same tool card is painted twice."
                                             (dsh-protocol--field 'data event))))
 
 (cl-defstruct (dsh-protocol-content-block
+               (:constructor dsh-protocol-file-block (file &aux (kind "file")))
                (:constructor dsh-protocol-content-block--from-alist
                              (block &aux
                                     (kind (dsh-protocol--field 'type block))
@@ -2514,18 +2515,18 @@ queue.  A `canceled' OUTCOME means the batch was never admitted."
 (defun dsh-protocol-input-prompt--from-alist (entry)
   "Return a recallable user prompt in history ENTRY, or nil.
 Only author text without attachments belongs in input history."
-  (let* ((event (dsh-protocol-record-event--from-alist entry))
-         (message (dsh-protocol-message--from-alist event))
-         (blocks (dsh-protocol-message-content message))
-         (source (dsh-protocol-message-source-kind message)))
-    (when (and (equal (dsh-protocol-event-kind--from-alist event) "user/message")
-               (or (null source) (equal source "user"))
-               (cl-every (lambda (block)
-                           (equal (dsh-protocol-content-block-kind block) "text"))
-                         blocks))
-      (mapconcat #'identity
-                 (delq nil (mapcar #'dsh-protocol-content-block-text blocks))
-                 "\n"))))
+  (when-let* ((event (dsh-protocol-record-event--from-alist entry))
+              ((equal (dsh-protocol-event-kind--from-alist event) "user/message"))
+              ((dsh-protocol-user-source-p
+                (dsh-protocol-message-source-kind--from-alist event))))
+    (let ((blocks (dsh-protocol-message-content
+                   (dsh-protocol-message--from-alist event))))
+      (when (cl-every (lambda (block)
+                        (equal (dsh-protocol-content-block-kind block) "text"))
+                      blocks)
+        (mapconcat #'identity
+                   (delq nil (mapcar #'dsh-protocol-content-block-text blocks))
+                   "\n")))))
 
 (cl-defun dsh-protocol-request-model--from-alist (event &key header-p)
   "Decode EVENT's model selection, or nil when its config is absent.

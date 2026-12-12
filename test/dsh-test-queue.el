@@ -1583,7 +1583,7 @@
                    (when (equal method "session/prompt")
                      (push args prompts))
                    (funcall callback t nil)))
-                ((symbol-function 'dsh-emacs--render-user-message-optimistic)
+                ((symbol-function 'dsh-emacs-render-prompt-echo)
                  (lambda (&rest _) nil))
                 ((symbol-function 'dsh-emacs--push-input-history) #'ignore)
                 ((symbol-function 'dsh-emacs--ml-busy-set) #'ignore)

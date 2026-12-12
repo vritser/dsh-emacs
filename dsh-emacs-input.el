@@ -661,7 +661,7 @@ Only messages the user wrote are recorded: the host injects its own
 model-facing `user/message' copies (workspace instructions, runtime-context
 snapshots, goal and subagent notices) into the same surface, and recalling
 one through `M-p' would paste a system-reminder wall of text back into the
-input; see `dsh-emacs-render--user-authored-p'.  Only prompts whose content
+input; see `dsh-protocol-user-source-p'.  Only prompts whose content
 is entirely text are recorded: a message carrying an image (or file) part
 cannot be replayed as text — the images would be lost — and the paste
 path's synthesized caption (`shot.png') must not come back as a prompt

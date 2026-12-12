@@ -53,7 +53,7 @@
 ;; Defined in dsh-emacs-command.el, loaded by dsh-emacs.el.  Chips the
 ;; catalog-confirmed `/name' gestures of a user message, and re-chips one from
 ;; the host's `skill-invocation' evidence (see
-;; `dsh-emacs-render--insert-user-block').
+;; `dsh-emacs-render-user-message').
 (declare-function dsh-emacs-command-fontify-gestures "dsh-emacs-command"
                   (string))
 (declare-function dsh-emacs-command-decorate-skill-gesture "dsh-emacs-command"
@@ -77,11 +77,9 @@
 ;; Defined in dsh-emacs.el, which loads after this module.  Called at runtime
 ;; from the inline-image attachment path (placeholder fill / RET open).
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
-(defvar dsh-emacs--pending-user-echoes)
+(declare-function dsh-emacs-attachment-preview "dsh-emacs-attachments" (item))
 (defvar dsh-emacs--turn-awaiting)
 (declare-function dsh-emacs--finish-turn "dsh-emacs" (execution requests))
-(declare-function dsh-emacs--retire-user-message-echo "dsh-emacs"
-                  (entry &optional discard))
 (declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
 (defvar dsh-emacs--buffer-session)
 (defvar dsh-emacs--buffer-subagent)
@@ -700,14 +698,14 @@ row states its outcome instead of showing a bare title."
 ;;; content block extraction
 ;;; ---------------------------------------------------------------------------
 
-(defun dsh-emacs-render--text-from-content (content)
-  "Concatenate text blocks from decoded CONTENT in display order."
+(defun dsh-emacs-render--text-from-content (content &optional separator)
+  "Join text blocks in decoded CONTENT with SEPARATOR, defaulting to newline."
   (mapconcat #'dsh-protocol-content-block-text
              (cl-remove-if-not
               (lambda (block)
                 (equal (dsh-protocol-content-block-kind block) "text"))
               content)
-             "\n"))
+             (or separator "\n")))
 
 (defun dsh-emacs-render--reasoning-from-content (content)
   "Concatenate reasoning blocks from decoded CONTENT in display order."
@@ -1134,13 +1132,13 @@ turn\" means the marker stays a positioning concern."
 (defvar-local dsh-emacs--tool-states (make-hash-table :test 'equal)
   "Map from toolCallId -> plist (:state :variant :title :summary :args :result).")
 
-(defvar-local dsh-emacs-render--turn-candidate nil
-  "Sole request pending at turn start, for a turn ending before admission.")
-
-(defvar-local dsh-emacs-render--turn-requests nil
-  "Request IDs admitted by this turn's claims or user messages.
-A nil element records input without a request ID.  An empty list means
-the host ended the turn before reporting any input.")
+(defvar-local dsh-emacs-render--turn nil
+  "Evidence for the open turn, discarded together at its end.
+:start and :step locate the opener.  :slots counts opening claim entries
+still to come, including hidden injections.  :painted closes the opener.
+:requests lists prompt IDs admitted by a claim or message.  A nil entry
+means an input lacked an ID.  Only an empty list permits :candidate, the
+sole request already pending at turn start, to own an early failure.")
 
 (defvar-local dsh-emacs-render--turn-deliverables nil
   "Alist of (TURN . FILES) collected from `deliverables/presented' events.
@@ -1167,28 +1165,6 @@ cells), :human (whether the batch claimed human input) and :truncated (the
 queue lost the inserted batch to a page cut).  dsh web's `InboxState'
 replaces a target's claim on every claim, and an insertion removes a
 requeued id again.")
-
-(defvar-local dsh-emacs-render--turn-start-seq nil
-  "Event seq of the current turn's `turn/start', or nil.
-dsh web's idle-steer test compares it with the latest inbox claims.")
-
-(defvar-local dsh-emacs-render--turn-step nil
-  "Current `step/start' step number, or nil.
-A non-human next-step claim only wakes a turn at step 1.")
-
-(defvar-local dsh-emacs-render--turn-opener-painted nil
-  "Non-nil once the current turn's opening input painted a row.
-A hidden injection does not set it: the opening claim batch decides whether a
-later notice may still use the opener fallback.  A visible opener ends
-attribution, and so does an exhausted batch below.")
-
-(defvar-local dsh-emacs-render--turn-claim-slots nil
-  "Opening claim messages still expected to render in the current turn.
-The host logs its claims after `turn/start' and before the first `step/start',
-so their non-canceled removals record the admitted batch even when a page cut
-lost the queue entries.  Every rendered `user/message' spends one slot; once
-they run out, a later notice belongs to a later step and cannot use the
-opener fallback.")
 
 (defvar dsh-emacs-render--footer-batch nil
   "Buffer collecting deferred footers for the current history batch.")
@@ -1224,13 +1200,8 @@ Each submission owns its row until failure, fallback or a matching run.")
         dsh-emacs--pending-command nil
         dsh-emacs-render--turn-deliverables nil
         dsh-emacs-render--inbox-pending nil
-        dsh-emacs-render--turn-requests nil
-        dsh-emacs-render--turn-candidate nil
         dsh-emacs-render--inbox-claim nil
-        dsh-emacs-render--turn-start-seq nil
-        dsh-emacs-render--turn-step nil
-        dsh-emacs-render--turn-opener-painted nil
-        dsh-emacs-render--turn-claim-slots nil
+        dsh-emacs-render--turn nil
         dsh-emacs-render--reply-turns nil
         dsh-emacs-render--attempt-turns nil)
   ;; Todo strip folds its snapshot from replayed `tool/call' events, so clear
@@ -2120,96 +2091,68 @@ line is display-only (unlike an image, which has `session/attachment')."
 ;;; Renderer: user messages
 ;;; ---------------------------------------------------------------------------
 
-(defun dsh-emacs-render--user-authored-p (event)
-  "Whether EVENT is a `user/message' the human actually wrote.
-The host appends its own model-facing copies to the same surface and names
-their origin in `data.source.kind': workspace instructions
-\(`agent-instructions'), runtime-context snapshots, compaction checkpoints
-and other plugin notices (`plugin'), agent and subagent traffic
-\(`agent-message', `subagent-settled', `subagent-report'), and recall
-context (`session-reference').  Only `user' — or a source-less fixture or
-the optimistic echo — is conversation the user typed: the transcript hides
-the rest, and `M-p' recall must not offer it back.  A goal round
-continuation is the one exception: it is not author text either, but it
-opens a turn the user should see, so it renders as a trigger notice
-\(`dsh-emacs-render--goal-trigger-block')."
-  (let ((kind (dsh-protocol-message-source-kind
-               (dsh-protocol-message--from-alist event))))
-    (or (null kind) (equal kind "user"))))
+(defvar-local dsh-emacs--pending-user-echoes nil
+  "Optimistic transcript blocks as (REQUEST-ID START END) marker entries.")
 
-(defun dsh-emacs-render--insert-user-block (event references)
-  "Insert EVENT's user block and return its (START . END) text region, or nil.
-EVENT is a `user/message' wire event (or an optimistic look-alike carrying
-just `data.content'); a host-injected copy (see
-`dsh-emacs-render--user-authored-p') renders nothing — but a
-`skill-invocation' copy is evidence that the user message it follows carried
-a real skill gesture, so it re-chips that gesture instead (a replayed
-transcript can render before the skill catalog is fetched).  REFERENCES
-behaves as in `dsh-emacs-render-user-message'.  Split out of that renderer so
-the optimistic echo path can capture the inserted region and roll it back
-when its submit is rejected, while the canonical render keeps returning the
-event seq."
-  (let* ((message (dsh-protocol-message--from-alist event))
-         (content (dsh-protocol-message-content message))
-         (text (dsh-emacs-command-fontify-gestures
-                (dsh-emacs-reference-fontify
-                 (dsh-emacs-render--text-from-content content)
-                 references)))
-         (insert-point (dsh-emacs-render--input-insert-point))
-         (block-id (dsh-emacs-render--make-block-id event))
-         (specs nil)
-         (images nil)
-         (files nil))
+(defun dsh-emacs-render--insert-user-block (id text content &optional references)
+  "Insert human TEXT and decoded CONTENT under block ID, returning its bounds.
+REFERENCES resolves session mentions from the following recall record."
+  (let ((body (dsh-emacs-command-fontify-gestures
+               (dsh-emacs-reference-fontify text references)))
+        (index 0)
+        images files specs)
+    (dolist (block content)
+      (pcase (dsh-protocol-content-block-kind block)
+        ("image"
+         (let ((key (format "%s-img-%d" id (cl-incf index))))
+           (push (cons key block) specs)
+           (push (dsh-emacs-render--image-placeholder key block) images)))
+        ("file"
+         (push (dsh-emacs-render--file-placeholder block) files))))
+    (when (or images files)
+      (setq body
+            (mapconcat #'identity
+                       (delq nil (list (unless (string-empty-p body) body)
+                                       (when images
+                                         (dsh-emacs-render--image-gallery
+                                          (nreverse images)))
+                                       (when files
+                                         (string-join (nreverse files) "\n"))))
+                       "\n")))
     (prog1
-        (when (dsh-emacs-render--user-authored-p event)
-          ;; Attachments follow the body: every image is one compact thumbnail
-          ;; in a wrapping gallery row, the same style whether the message
-          ;; carries one image or several.  Files stay one static chip per
-          ;; line.  An image gets a unique id so the asynchronous fill-in can
-          ;; locate its slot.
-          (let ((index 0))
-            (dolist (block content)
-              (pcase (dsh-protocol-content-block-kind block)
-                ("image"
-                 (setq index (1+ index))
-                 (let ((id (format "%s-img-%d" block-id index)))
-                   (setq specs (append specs (list (cons id block))))
-                   (push (dsh-emacs-render--image-placeholder id block)
-                         images)))
-                ("file"
-                 (push (dsh-emacs-render--file-placeholder block) files)))))
-          (let ((gallery (and images (dsh-emacs-render--image-gallery
-                                      (nreverse images))))
-                (chips (and files (mapconcat #'identity (nreverse files)
-                                             "\n"))))
-            (when (or gallery chips)
-              (setq text (concat text
-                                 (and (not (string-empty-p text)) "\n")
-                                 (mapconcat #'identity
-                                            (delq nil (list gallery chips))
-                                            "\n")))))
-          (prog1
-              (dsh-emacs-render--insert-chat-message
-               text
-               'dsh-emacs-user-block-face insert-point
-               (format "%s-%s" (dsh-emacs-render--make-namespace) block-id)
-               'user)
-            (dolist (spec specs)
-              (dsh-emacs-render--show-attachment (car spec) (cdr spec)))))
-      ;; The injected copy itself is never rendered, but its source is the
-      ;; host's evidence that NAME's `/name' gesture in the message above was
-      ;; a skill: chip it even when the skill catalog is not fetched yet.
-      (when-let* ((name (dsh-emacs-render--skill-invocation-name event)))
-        (dsh-emacs-render--decorate-last-user-gesture name)))))
+        (dsh-emacs-render--insert-chat-message
+         body 'dsh-emacs-user-block-face (dsh-emacs-render--input-insert-point)
+         (format "%s-%s" (dsh-emacs-render--make-namespace) id) 'user)
+      (dolist (spec (nreverse specs))
+        (dsh-emacs-render--show-attachment (car spec) (cdr spec))))))
 
-(defun dsh-emacs-render--skill-invocation-name (event)
-  "Return the skill name EVENT injects, or nil when it is not an injection.
-The host appends one hidden `user/message' per `/name' gesture it expanded
-for a step, carrying `data.source = {kind: \"skill-invocation\", name: …}'
-\(see dsh-tool-skill); the transcript reads it as evidence, never as text."
-  (let ((message (dsh-protocol-message--from-alist event)))
-    (when (equal (dsh-protocol-message-source-kind message) "skill-invocation")
-      (dsh-protocol-message-source-name message))))
+(defun dsh-emacs-render-prompt-echo (request-id text attachments)
+  "Show TEXT and staged ATTACHMENTS until the host settles REQUEST-ID."
+  (when-let* ((region (dsh-emacs-render--insert-user-block
+                       (concat "prompt-" request-id) text
+                       (delq nil (mapcar #'dsh-emacs-attachment-preview
+                                         attachments)))))
+    (push (list request-id (copy-marker (car region))
+                (save-excursion
+                  (goto-char (cdr region))
+                  (skip-chars-forward "\n")
+                  (point-marker)))
+          dsh-emacs--pending-user-echoes)))
+
+(defun dsh-emacs-render-retire-echo (request-id &optional discard)
+  "Confirm REQUEST-ID and return its existing row position, if pending.
+With DISCARD, remove a rejected row.  A late rejection after confirmation
+leaves the transcript untouched."
+  (when-let* ((entry (assoc request-id dsh-emacs--pending-user-echoes)))
+    (setq dsh-emacs--pending-user-echoes
+          (delq entry dsh-emacs--pending-user-echoes))
+    (pcase-let ((`(,_ ,start ,end) entry))
+      (unwind-protect
+          (if discard
+              (dsh-emacs-render-delete-user-message start end)
+            (marker-position start))
+        (set-marker start nil)
+        (set-marker end nil)))))
 
 (defun dsh-emacs-render--last-user-message-region ()
   "Return (BEG . END) of the user message before the insertion point, or nil.
@@ -2235,25 +2178,14 @@ was already rewritten."
 (defconst dsh-emacs-render--goal-trigger-label "Continuing goal"
   "Transcript label of a goal round trigger (dsh web `message.trigger.goal').")
 
-(defun dsh-emacs-render--goal-continuation-p (event)
-  "Whether EVENT is the host's goal round continuation.
-The goal round driver appends one `user/message' per automatic round to the
-conversation surface, naming `data.source = {kind: \"goal\", goalId,
-revision, round}' (see dsh-goal-round-driver).  dsh web paints such a message
-as a turn-trigger notice (`TurnTriggerNodeView') instead of author text; the
-transcript shows the same notice."
-  (equal "goal"
-         (dsh-protocol-message-source-kind
-          (dsh-protocol-message--from-alist event))))
-
 (defun dsh-emacs-render--note-inbox-splice (event)
   "Replay one `agent/inbox/spliced' EVENT for turn-trigger attribution.
 Only the inbox queues matter: dsh web paints a non-human message as a
 `turn-trigger' node when the latest claim admits it.  The next-turn claim
 wakes any target; a next-step claim wakes only step 1 (the idle-steer rule
 below).  A canceled removal admits nothing, and a requeued insertion leaves
-the claim again (see the web `InboxState').  This keeps display-only state
-and paints no row; returns EVENT's seq."
+the claim again (see the web `InboxState').  Record admitted requests for
+turn completion.  Return the sequence without painting a row."
   (let ((seq (dsh-protocol-event-sequence--from-alist event)))
     (when-let* ((splice (dsh-protocol-inbox-splice--from-alist event))
                 (target (dsh-protocol-inbox-splice-target splice))
@@ -2267,12 +2199,9 @@ and paints no row; returns EVENT's seq."
                                         splice) 0)))
              (end (min (length pending) (+ start removed-count)))
              (removed (cl-subseq pending start end))
-             (kept (append (cl-subseq pending 0 start)
-                           (cl-subseq pending end)))
-             (at (min start (length kept)))
              (inserted (dsh-protocol-inbox-splice-inserted splice)))
         (setf (alist-get target dsh-emacs-render--inbox-pending nil nil #'equal)
-              (append (cl-subseq kept 0 at) inserted (cl-subseq kept at)))
+              (append (cl-subseq pending 0 start) inserted (nthcdr end pending)))
         ;; dsh web's `withoutInserted': a requeued id is not claimed.
         (let ((claim (alist-get target dsh-emacs-render--inbox-claim
                                 nil nil #'equal)))
@@ -2286,7 +2215,8 @@ and paints no row; returns EVENT's seq."
                                "canceled")))
           ;; A turn may fail after the claim but before `user/message'.
           (dolist (entry removed)
-            (cl-pushnew (nth 2 entry) dsh-emacs-render--turn-requests :test #'equal))
+            (cl-pushnew (nth 2 entry) (plist-get dsh-emacs-render--turn :requests)
+                        :test #'equal))
           ;; A page cut can drop the insertion but keep the claim; remember
           ;; that the removed batch could not be materialized.
           (setf (alist-get target dsh-emacs-render--inbox-claim
@@ -2299,40 +2229,10 @@ and paints no row; returns EVENT's seq."
                                     (+ start removed-count))))
           ;; The host claims before step 1 opens, so these removals are the
           ;; turn's opening batch even when the page cut lost their entries.
-          (when (and dsh-emacs-render--turn-start-seq
-                     (null dsh-emacs-render--turn-step))
-            (setq dsh-emacs-render--turn-claim-slots
-                  (+ (or dsh-emacs-render--turn-claim-slots 0)
-                     removed-count))))))
+          (when (and (plist-get dsh-emacs-render--turn :start)
+                     (null (plist-get dsh-emacs-render--turn :step)))
+            (cl-incf (plist-get dsh-emacs-render--turn :slots) removed-count)))))
     seq))
-
-(defun dsh-emacs-render--claimed-p (target id)
-  "Whether ID is in TARGET's latest inbox claim."
-  (when-let* ((claim (alist-get target dsh-emacs-render--inbox-claim
-                                nil nil #'equal)))
-    (and (assoc id (plist-get claim :entries)) t)))
-
-(defun dsh-emacs-render--idle-steer-p (id)
-  "Whether ID is a non-human notice claimed into step 1 of this turn.
-dsh web's idle-steer rule: a step-1 claim after the turn started, no
-next-turn claim in that turn, and no human input in the same batch.  Without
-it a child message admitted while the parent is idle would wake a turn whose
-only attribution is hidden."
-  (when-let* ((turn-start dsh-emacs-render--turn-start-seq)
-              ((equal dsh-emacs-render--turn-step 1))
-              (claim (alist-get "next-step" dsh-emacs-render--inbox-claim
-                                nil nil #'equal))
-              (claim-seq (plist-get claim :seq))
-              ((integerp claim-seq))
-              ((> claim-seq turn-start))
-              ((not (plist-get claim :human))))
-    (let ((next-turn (alist-get "next-turn" dsh-emacs-render--inbox-claim
-                                nil nil #'equal)))
-      (and (or (null next-turn)
-               (let ((seq (plist-get next-turn :seq)))
-                 (or (not (integerp seq)) (< seq turn-start))))
-           (assoc id (plist-get claim :entries))
-           t))))
 
 (defconst dsh-emacs-render--waking-source-kinds
   '("agent-message" "team-message" "subagent-settled" "webhook" "schedule"
@@ -2341,48 +2241,31 @@ only attribution is hidden."
 The opener fallback uses this list so a truncated claim cannot turn a
 runtime-context or other injection into invented attribution.")
 
-(defun dsh-emacs-render--turn-opener-p ()
-  "Whether the current turn's opening input has not painted a row yet."
-  (and dsh-emacs-render--turn-start-seq
-       (not dsh-emacs-render--turn-opener-painted)))
-
-(defun dsh-emacs-render--truncated-claim-p ()
-  "Whether a claim made in this turn lost its queued messages.
-A history page can begin after the insertion that queued a notice; its claim
-then removes nothing and cannot name the admitted id.  Only a message in the
-turn's opening claim batch may use the fallback, and only for a known waking
-source."
-  (when-let* ((turn-start dsh-emacs-render--turn-start-seq))
-    (cl-some
-     (lambda (target)
-       (let ((claim (alist-get target dsh-emacs-render--inbox-claim
-                               nil nil #'equal)))
-         (and claim
-              (plist-get claim :truncated)
-              (let ((seq (plist-get claim :seq)))
-                (and (integerp seq) (> seq turn-start))))))
-     '("next-turn" "next-step"))))
-
-(defun dsh-emacs-render--turn-trigger-p (event)
-  "Whether EVENT is a non-human message claimed to open a turn.
-Mirrors dsh web's `turn-trigger' node: a `user/message' whose source is not
-`user' and whose id the latest next-turn claim admits, or the idle step-1
-next-step claim.  When a page cut kept the claim but lost the insertion, the
-turn's first known waking input within the opening claim batch still gets the
-row instead of reappearing as an orphan Completed summary.  The goal round
-keeps its own notice; every other injection that did not wake a turn stays
-hidden."
-  (when-let* ((message (dsh-protocol-message--from-alist event))
-              (id (dsh-protocol-message-id message))
+(defun dsh-emacs-render--turn-trigger-p (message)
+  "Whether non-human MESSAGE woke the turn according to its latest claims."
+  (when-let* ((id (dsh-protocol-message-id message))
               (kind (dsh-protocol-message-source-kind message)))
-    (and (not (equal kind "user"))
-         (not (equal kind "goal"))
-         (or (dsh-emacs-render--claimed-p "next-turn" id)
-             (dsh-emacs-render--idle-steer-p id)
-             (and (member kind dsh-emacs-render--waking-source-kinds)
-                  (dsh-emacs-render--turn-opener-p)
-                  (> (or dsh-emacs-render--turn-claim-slots 0) 0)
-                  (dsh-emacs-render--truncated-claim-p))))))
+    (let* ((start (plist-get dsh-emacs-render--turn :start))
+           (turn (cdr (assoc "next-turn" dsh-emacs-render--inbox-claim)))
+           (step (cdr (assoc "next-step" dsh-emacs-render--inbox-claim)))
+           (turn-seq (plist-get turn :seq))
+           (step-seq (plist-get step :seq)))
+      (or (assoc id (plist-get turn :entries))
+          ;; A step-1 steer can wake an idle agent on its own.
+          (and start (equal (plist-get dsh-emacs-render--turn :step) 1)
+               (integerp step-seq) (> step-seq start)
+               (or (not (integerp turn-seq)) (< turn-seq start))
+               (not (plist-get step :human))
+               (assoc id (plist-get step :entries)))
+          ;; A page cut lost the insertion.  Only the opening batch can
+          ;; attribute a known wake without its original message ID.
+          (and start (member kind dsh-emacs-render--waking-source-kinds)
+               (not (plist-get dsh-emacs-render--turn :painted))
+               (> (plist-get dsh-emacs-render--turn :slots) 0)
+               (or (and (plist-get turn :truncated)
+                        (integerp turn-seq) (> turn-seq start))
+                   (and (plist-get step :truncated)
+                        (integerp step-seq) (> step-seq start))))))))
 
 (defun dsh-emacs-render--turn-trigger-title (message)
   "Return dsh web's trigger title for MESSAGE's recorded source.
@@ -2401,31 +2284,19 @@ falls back to `Execution requested' without claiming an identity."
     ("cordis-host-runner" "Plugin status updated")
     (_ "Execution requested")))
 
-(defun dsh-emacs-render--trigger-body (event)
-  "Return EVENT's model-facing notice text, or nil.
-Adjacent text blocks join with no separator, as the provider flattens them
-\(matching dsh web's context body), so an injected `Agent … sent a message: '
-prefix stays on the sentence the child sent."
-  (let ((text (mapconcat
-               #'identity
-               (delq nil
-                     (mapcar #'dsh-protocol-content-block-text
-                             (cl-remove-if-not
-                              (lambda (block)
-                                (equal (dsh-protocol-content-block-kind block)
-                                       "text"))
-                              (dsh-protocol-message-content
-                               (dsh-protocol-message--from-alist event)))))
-               "")))
-    (unless (string-empty-p text) text)))
-
-(defun dsh-emacs-render--trigger-block (event label icon prefix status)
-  "Insert EVENT as a collapsed trigger notice named LABEL.
-ICON leads LABEL, PREFIX keys the fragment and STATUS separates the goal
-round from another turn trigger.  The model-facing body stays folded until
-inspected; an empty body leaves the row unfoldable."
-  (let ((body (dsh-emacs-render--trigger-body event))
-        (time (dsh-emacs-render--event-time event)))
+(defun dsh-emacs-render--trigger-block (event message goal)
+  "Insert a folded notice for the MESSAGE that woke this turn.
+Use EVENT for the clock and block ID.  GOAL selects the goal continuation
+style.  Adjacent text blocks form a single model-facing notice."
+  (let* ((time (dsh-emacs-render--event-time event))
+         (label (if goal dsh-emacs-render--goal-trigger-label
+                  (dsh-emacs-render--turn-trigger-title message)))
+         (icon (if goal (dsh-emacs-render--goal-trigger-icon)
+                 (dsh-emacs-render--turn-trigger-icon)))
+         (prefix (if goal "goal" "trigger"))
+         (text (dsh-emacs-render--text-from-content
+                (dsh-protocol-message-content message) ""))
+         (body (unless (string-empty-p text) text)))
     (dsh-emacs-ui-update-fragment
      (dsh-emacs-ui-make-fragment
       :namespace-id (dsh-emacs-render--make-namespace)
@@ -2438,83 +2309,55 @@ inspected; an empty body leaves the row unfoldable."
                         (propertize time 'face 'dsh-emacs-timestamp-face))
       :body body
       :style 'minimal
-      :status status
+      :status (if goal 'goal-trigger 'turn-trigger)
       :non-foldable (null body)
       :padding t)
      :create-new t :expanded nil
      :insert-before (dsh-emacs-render--input-insert-point))))
 
-(defun dsh-emacs-render--goal-trigger-block (event)
-  "Insert EVENT's goal round continuation as a collapsed trigger notice.
-Mirrors dsh web's `TurnTriggerNodeView': the goal dartboard, `Continuing
-goal' and the event clock over the injected round prompt, folded by default
-so the model-facing `<goal_round>' instruction stays out of the way until
-inspected.  An empty body leaves the row unfoldable."
-  (dsh-emacs-render--trigger-block
-   event dsh-emacs-render--goal-trigger-label
-   (dsh-emacs-render--goal-trigger-icon) "goal" 'goal-trigger))
-
-(defun dsh-emacs-render--turn-trigger-block (event)
-  "Insert EVENT as dsh web's turn-trigger notice.
-A non-human message claimed to open a turn is attribution, not conversation:
-the row names the source family, carries the event clock and folds the
-recorded notice body until inspected.  Showing it keeps the turn's
-`Completed in …' summary from reading as an unprompted reply."
-  (dsh-emacs-render--trigger-block
-   event
-   (dsh-emacs-render--turn-trigger-title
-    (dsh-protocol-message--from-alist event))
-   (dsh-emacs-render--turn-trigger-icon) "trigger" 'turn-trigger))
-
-(defun dsh-emacs-render--mark-round (start)
-  "Mark the first human row at START with its turn's exclusive page cursor.
-Later steering messages and non-human wakes are not safe trim points."
-  (when (and start (dsh-emacs-render--turn-opener-p))
-    (let ((inhibit-read-only t)
-          (buffer-undo-list t))
-      (put-text-property start (1+ start) 'dsh-emacs-round-seq
-                         dsh-emacs-render--turn-start-seq))
-    (setq dsh-emacs-render--turn-opener-painted t)))
-
 (defun dsh-emacs-render-user-message (event &optional references)
-  "Render a `user/message' event with a left rail and the user block face.
-The block gets two blank lines before and one after (see
-`dsh-emacs-render--insert-chat-message' and
-`dsh-emacs-ui--blank-above-preserve').
-Image content blocks render below the text like dsh web's message gallery:
-every image is a compact thumbnail in wrapping rows (four text lines tall by
-default), whether the message carries one image or several.
-Inline base64 shows immediately, attachment refs fill in when
-`session/attachment' settles (see `dsh-emacs-render--show-attachment') and
-RET or mouse-1 opens the original.  File content blocks render as
-display-only `[file: name · size]' lines (see
-`dsh-emacs-render--file-placeholder').
-A host-injected goal round continuation renders its trigger notice; a
-non-human message an inbox claim woke renders dsh web's turn-trigger notice
-\(see `dsh-emacs-render--goal-trigger-block' and
-`dsh-emacs-render--turn-trigger-block').  Optional REFERENCES (list of
-\(LABEL . SESSION-ID)) from the immediately following `session-reference'
-recall event lets the readable `@label' session tokens the server persisted
-\(canonical id stripped) render as real session chips; see
-`dsh-emacs-reference-fontify'.  Returns the event seq."
-  (let ((painted
-         (cond
-          ((dsh-emacs-render--goal-continuation-p event)
-           (dsh-emacs-render--goal-trigger-block event)
-           t)
-          ((dsh-emacs-render--turn-trigger-p event)
-           (dsh-emacs-render--turn-trigger-block event)
-           t)
-          (t (dsh-emacs-render--insert-user-block event references)))))
-    (when (consp painted)
-      (dsh-emacs-render--mark-round (car painted)))
-    (when (and dsh-emacs-render--turn-start-seq painted)
-      (setq dsh-emacs-render--turn-opener-painted t))
-    (when (and dsh-emacs-render--turn-start-seq
-               (integerp dsh-emacs-render--turn-claim-slots)
-               (> dsh-emacs-render--turn-claim-slots 0))
-      (setq dsh-emacs-render--turn-claim-slots
-            (1- dsh-emacs-render--turn-claim-slots))))
+  "Apply one canonical user message from EVENT, returning its sequence.
+Confirm the existing echo by request ID or insert the author's block with
+any session REFERENCES.  A goal or waking notice opens a visible turn.
+Other injections stay hidden but a skill invocation decorates the preceding
+message even when the skill catalog has not loaded."
+  (let* ((message (dsh-protocol-message--from-alist event))
+         (kind (dsh-protocol-message-source-kind message))
+         (id (dsh-protocol-message-request-id message))
+         (goal (equal kind "goal"))
+         (turn-start (plist-get dsh-emacs-render--turn :start))
+         start)
+    (unless (dsh-emacs-render--history-page-p)
+      ;; An input without an ID still rules out the early-failure fallback.
+      (when dsh-emacs--turn-awaiting
+        (cl-pushnew id (plist-get dsh-emacs-render--turn :requests)
+                    :test #'equal))
+      (when (stringp id)
+        (setq start (dsh-emacs-render-retire-echo id))))
+    (cond
+     ((dsh-protocol-user-source-p kind)
+      (unless start
+        (let ((content (dsh-protocol-message-content message)))
+          (setq start (car (dsh-emacs-render--insert-user-block
+                             (dsh-emacs-render--make-block-id event)
+                             (dsh-emacs-render--text-from-content content)
+                             content references)))))
+      ;; Only the opening human row is a safe cursor for trimming history.
+      (when (and start turn-start
+                 (not (plist-get dsh-emacs-render--turn :painted)))
+        (let ((inhibit-read-only t)
+              (buffer-undo-list t))
+          (put-text-property start (1+ start) 'dsh-emacs-round-seq turn-start))
+        (setf (plist-get dsh-emacs-render--turn :painted) t)))
+     ((or goal (dsh-emacs-render--turn-trigger-p message))
+      (dsh-emacs-render--trigger-block event message goal)
+      (setf (plist-get dsh-emacs-render--turn :painted) t))
+     ((equal kind "skill-invocation")
+      (when-let* ((name (dsh-protocol-message-source-name message)))
+        (dsh-emacs-render--decorate-last-user-gesture name))))
+    ;; Even a hidden injection or a confirmed echo spends its claim slot.
+    (when (and turn-start (> (plist-get dsh-emacs-render--turn :slots) 0))
+      (cl-decf (plist-get dsh-emacs-render--turn :slots))))
   (dsh-protocol-event-sequence--from-alist event))
 
 (defun dsh-emacs-render-delete-user-message (start end)
@@ -4392,31 +4235,20 @@ The earliest loaded event bounds visible work even without `turn/start'."
 ;;; ---------------------------------------------------------------------------
 
 (defun dsh-emacs-render-turn-start (event)
-  "Record a `turn/start' EVENT without adding visual chrome.
-The event stream is the authoritative source for turn liveness: a replayed
-or re-fetched history whose tail is a `turn/start' without a matching
-`turn/end' means the turn is still in flight, so re-light the mode-line
-running spinner (idempotent — the send path already lit it, and a
-`turn/end' later clears it)."
-  ;; A turn started (or a still-open turn was replayed after a reconnect /
-  ;; session reopen): light the mode-line running spinner.  The turn start
-  ;; also bounds dsh web's idle-steer inbox classification.
-  (setq dsh-emacs-render--turn-requests nil
-        dsh-emacs-render--turn-candidate
-        (and (length= dsh-emacs--turn-awaiting 1) (car dsh-emacs--turn-awaiting))
-        dsh-emacs-render--turn-start-seq
-        (dsh-protocol-event-sequence--from-alist event)
-        dsh-emacs-render--turn-step nil
-        dsh-emacs-render--turn-opener-painted nil
-        dsh-emacs-render--turn-claim-slots nil)
-  (unless (dsh-emacs-render--history-page-p)
-    ;; An empty opening snapshot has no first record.  Its first live
-    ;; round is the frontier, not evidence of an evicted earlier page.
-    (when (and (integerp dsh-emacs--history-cursor)
-               (null dsh-emacs--history-earliest-seq))
-      (setq dsh-emacs--history-earliest-seq dsh-emacs-render--turn-start-seq))
-    (dsh-emacs--ml-busy-set t))
-  (dsh-protocol-event-sequence--from-alist event))
+  "Open a fresh turn for EVENT, including an in-flight snapshot tail."
+  (let ((seq (dsh-protocol-event-sequence--from-alist event)))
+    (setq dsh-emacs-render--turn
+          (list :start seq :slots 0
+                :candidate (and (length= dsh-emacs--turn-awaiting 1)
+                                (car dsh-emacs--turn-awaiting))))
+    (unless (dsh-emacs-render--history-page-p)
+      ;; An empty opening snapshot has no first record.  Its first live
+      ;; round establishes the frontier.
+      (when (and (integerp dsh-emacs--history-cursor)
+                 (null dsh-emacs--history-earliest-seq))
+        (setq dsh-emacs--history-earliest-seq seq))
+      (dsh-emacs--ml-busy-set t))
+    seq))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Native desktop notification when a run ends
@@ -4511,18 +4343,11 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
                      #'dsh-protocol-execution-event-p
                      #'dsh-protocol-execution-event--from-alist event))
          (turn (and execution (dsh-protocol-execution-event-turn execution)))
-         ;; Before any claim or message, only the sole request already
-         ;; pending at turn start can be the opener.
-         (requests (or dsh-emacs-render--turn-requests
-                       (list dsh-emacs-render--turn-candidate))))
+         (requests (or (plist-get dsh-emacs-render--turn :requests)
+                       (list (plist-get dsh-emacs-render--turn :candidate)))))
     (when (integerp turn)
       (dsh-emacs-render--flush-deliverables turn))
-    (setq dsh-emacs-render--turn-start-seq nil
-          dsh-emacs-render--turn-step nil
-          dsh-emacs-render--turn-opener-painted nil
-          dsh-emacs-render--turn-claim-slots nil
-          dsh-emacs-render--turn-requests nil
-          dsh-emacs-render--turn-candidate nil)
+    (setq dsh-emacs-render--turn nil)
     (when execution
       (unless (dsh-emacs-render--history-page-p)
         (dsh-emacs--finish-turn execution requests))
@@ -5206,8 +5031,9 @@ row is settled."
 ;;; Top-level dispatcher
 ;;; ---------------------------------------------------------------------------
 
-(defun dsh-emacs-render-event (event)
-  "Dispatch EVENT to the appropriate renderer. Returns the event seq, or nil."
+(defun dsh-emacs-render-event (event &optional references)
+  "Apply EVENT and return its sequence if consumed.
+REFERENCES supplies session links for a replayed user message."
   (let* ((type (dsh-protocol-event-kind--from-alist event))
          (execution (dsh-protocol-execution-event--from-alist event))
          (replacement (dsh-protocol-replacement--from-alist event))
@@ -5250,7 +5076,8 @@ row is settled."
                 (dsh-protocol-execution-event-message execution)
                 (format "compaction-%s"
                         (dsh-protocol-execution-event-id execution)))))
-            ("user/message" (setq seq (dsh-emacs-render-user-message event)))
+            ("user/message"
+             (setq seq (dsh-emacs-render-user-message event references)))
             ("assistant/chunk"
              (setq seq (dsh-emacs-render-assistant-chunk event chunk)))
             ("assistant/message" (setq seq (dsh-emacs-render-assistant-message event))
@@ -5278,7 +5105,7 @@ row is settled."
             ("turn/end" (setq seq (dsh-emacs-render-turn-end execution)))
             ((or "step/start" "step/end")
              (when (equal type "step/start")
-               (setq dsh-emacs-render--turn-step
+               (setf (plist-get dsh-emacs-render--turn :step)
                      (dsh-protocol-turn-step-event-step
                       (dsh-protocol-turn-step-event--from-alist event))))
              (setq seq (if (dsh-emacs-render--history-page-p)
@@ -5310,24 +5137,6 @@ row is settled."
           seq)
       (when start-marker
         (set-marker start-marker nil)))))
-
-(defun dsh-emacs-render--consume-pending-user-message (event)
-  "Record EVENT's turn input and confirm its local echo by prompt ID.
-Text can change during normalization or coincide with another client's
-message.  An uncorrelated event must render normally."
-  (when (and (or dsh-emacs--turn-awaiting
-                 (bound-and-true-p dsh-emacs--pending-user-echoes))
-             (equal (dsh-protocol-event-kind--from-alist event) "user/message"))
-    (let* ((message (dsh-protocol-message--from-alist event))
-           (id (dsh-protocol-message-request-id message)))
-      (cl-pushnew id dsh-emacs-render--turn-requests :test #'equal)
-      (when-let* (((stringp id))
-                  (entry (cl-find id dsh-emacs--pending-user-echoes
-                                  :key (lambda (echo) (plist-get echo :id))
-                                  :test #'equal)))
-        (dsh-emacs-render--mark-round
-         (dsh-emacs--retire-user-message-echo entry))
-        t))))
 
 (defvar dsh-emacs--history-loading)
 
@@ -5438,24 +5247,22 @@ An empty tail leaves the earliest sequence unchanged."
               seq))))
   (setq dsh-emacs--history-has-more has-more))
 
-(defun dsh-emacs-render--recall-refs-by-message-seq (events)
-  "Map referencing message seq -> its session references in EVENTS.
-EVENTS is the [{event: …}] history batch.  dsh web associates each
-`session-reference' recall context with the user message that cited it and
-immediately precedes it (recall at seq N decorates the message at seq N-1),
-so a recall's references are keyed by `recall.seq - 1'.  Returns an alist
-(SEQ . REFERENCES)."
-  (let ((map '()))
-    (dolist (entry events)
-      (let* ((ev (and entry (dsh-protocol-record-event--from-alist entry)))
-             (seq (and ev (dsh-protocol-event-sequence--from-alist ev))))
-        (when (and ev (integerp seq)
-                   (equal (dsh-protocol-event-kind--from-alist ev) "user/message"))
-          (let ((refs (dsh-protocol-message-references
-                       (dsh-protocol-message--from-alist ev))))
-            (when refs
-              (push (cons (- seq 1) refs) map))))))
-    map))
+(defun dsh-emacs-render--recall-refs-by-message-seq (entries)
+  "Index session links in ENTRIES by the preceding message sequence.
+A recall at sequence N supplies the links for N-1.  Only recall records
+need their payload decoded during this pass."
+  (let ((refs (make-hash-table :test #'eql)))
+    (dolist (entry entries refs)
+      (when-let* ((event (dsh-protocol-record-event--from-alist entry))
+                  ((equal (dsh-protocol-event-kind--from-alist event)
+                          "user/message"))
+                  ((equal (dsh-protocol-message-source-kind--from-alist event)
+                          "session-reference"))
+                  (seq (dsh-protocol-event-sequence--from-alist event))
+                  ((integerp seq))
+                  (links (dsh-protocol-message-references
+                          (dsh-protocol-message--from-alist event))))
+        (puthash (1- seq) links refs)))))
 
 (cl-defun dsh-emacs-render-history-events (events &optional stream bound
                                                   &key insert-before (follow-p t))
@@ -5510,7 +5317,7 @@ re-delivered and the running animation had no later event to stop it."
                 (let* ((ev (dsh-protocol-record-event--from-alist entry))
                        (seq (and ev (dsh-protocol-event-sequence--from-alist ev)))
                        (refs (and (integerp seq)
-                                  (cdr (assq seq refs-map))))
+                                  (and refs-map (gethash seq refs-map))))
                        (within (and ev
                                     (if cap
                                         (< (or seq 0) cap)
@@ -5519,30 +5326,8 @@ re-delivered and the running animation had no later event to stop it."
                              (or stream
                                  (not (equal (dsh-protocol-event-kind--from-alist ev)
                                              "assistant/chunk"))))
-                    (if (and (not prepend-p)
-                             (dsh-emacs-render--consume-pending-user-message ev))
-                        ;; The optimistic copy is already visible.  Still
-                        ;; advance the anchor so this canonical event is not
-                        ;; processed repeatedly.
-                        (when (integerp seq)
-                          (setq dsh-emacs--anchor-seq
-                                (max (or dsh-emacs--anchor-seq 0) seq)))
-                      (if (and refs
-                               (equal (dsh-protocol-event-kind--from-alist ev)
-                                      "user/message"))
-                          ;; Render the citing message with the recall's real
-                          ;; session refs so its readable @label is a jumpable
-                          ;; session chip.
-                          (when (dsh-emacs-render-user-message ev refs)
-                            (unless prepend-p
-                              (when (integerp seq)
-                                (setq dsh-emacs--anchor-seq
-                                      (max (or dsh-emacs--anchor-seq 0) seq))))
-                            (setq rendered (1+ rendered))
-                            t)
-                        (when (dsh-emacs-render-event ev)
-                          (setq rendered (1+ rendered))
-                          t)))))))
+                    (when (dsh-emacs-render-event ev refs)
+                      (cl-incf rendered))))))
       ;; Both batches this renderer receives are settled and bounded: an older
       ;; history page (PREPEND-P) and the opening follow snapshot.  Run either
       ;; to completion.  The snapshot used to take `while-no-input's early
@@ -5557,8 +5342,7 @@ re-delivered and the running animation had no later event to stop it."
                 (dsh-emacs--streaming-thinking nil)
                 (dsh-emacs--streamed-step nil)
                 (dsh-emacs--turn-awaiting nil)
-                (dsh-emacs-render--turn-requests nil)
-                (dsh-emacs-render--turn-candidate nil)
+                (dsh-emacs-render--turn nil)
                 (dsh-emacs--pending-command nil)
                 (dsh-emacs--todo-list nil)
                 (dsh-emacs-render--turn-deliverables nil)
@@ -5566,10 +5350,6 @@ re-delivered and the running animation had no later event to stop it."
                 ;; them so the tail's inbox attribution survives the prepend.
                 (dsh-emacs-render--inbox-pending nil)
                 (dsh-emacs-render--inbox-claim nil)
-                (dsh-emacs-render--turn-start-seq nil)
-                (dsh-emacs-render--turn-step nil)
-                (dsh-emacs-render--turn-opener-painted nil)
-                (dsh-emacs-render--turn-claim-slots nil)
                 (work-starts nil))
             ;; Existing turns at the page boundary belong AFTER the page.
             ;; New starts created by this batch still precede their own work.

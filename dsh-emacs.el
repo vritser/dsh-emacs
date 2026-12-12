@@ -65,8 +65,6 @@
 (require 'dsh-emacs-render)
 (require 'dsh-emacs-history)
 (declare-function dsh-emacs-render--cancel-markdown "dsh-emacs-render" ())
-(declare-function dsh-emacs-render--insert-user-block "dsh-emacs-render"
-                  (event references))
 (require 'dsh-emacs-input)
 (require 'dsh-emacs-attachments)
 (require 'dsh-emacs-composer)
@@ -214,10 +212,6 @@ NOT resolve their target from this variable alone — they read
 
 (defvar-local dsh-emacs--turn-awaiting nil
   "Plain prompt request IDs awaiting `turn/end' in this buffer.")
-
-(defvar-local dsh-emacs--pending-user-echoes nil
-  "Oldest-first optimistic transcript entries awaiting confirmation.
-Each entry holds its request ID and rollback markers.")
 
 (defvar-local dsh-emacs--buffer-subagent nil
   "Durable direct-parent address, or nil for an ordinary conversation.")
@@ -2188,8 +2182,7 @@ command, upload or queue action, including a newer draft."
                        child request-id delivery text zone)
                     (dsh-protocol-session-prompt-request
                      session-id request-id delivery
-                     (dsh-protocol-prompt-content text parts) zone)))
-         echo)
+                     (dsh-protocol-prompt-content text parts) zone))))
     (dsh-emacs--submit-track
      (lambda (complete)
        (unless (or history-recorded parts)
@@ -2198,8 +2191,7 @@ command, upload or queue action, including a newer draft."
        (when immediate
          (push request-id dsh-emacs--turn-awaiting)
          (unless (string-empty-p text)
-           (setq echo (dsh-emacs--render-user-message-optimistic
-                       request-id text staged)))
+           (dsh-emacs-render-prompt-echo request-id text staged))
          (dsh-emacs-queue--track-submit request-id))
        (unless input-consumed (dsh-emacs--clear-input))
        (when mode (dsh-emacs-queue--track-submit request-id text))
@@ -2211,7 +2203,7 @@ command, upload or queue action, including a newer draft."
          (when immediate
            (setq dsh-emacs--turn-awaiting
                  (delete request-id dsh-emacs--turn-awaiting))
-           (when echo (dsh-emacs--retire-user-message-echo echo t)))
+           (dsh-emacs-render-retire-echo request-id t))
          (dsh-emacs-queue--retire-submit request-id)
          (dsh-emacs--restore-draft message staged)
          (message (if mode "Failed to submit: %s" "Failed to send: %s")
@@ -2294,60 +2286,6 @@ inside the async RPC callback (a process filter), so a C-g during
                                     "Permission updated"
                                   "Permission not changed")))))))))))
     (quit (message "Permission selection cancelled"))))
-
-(defun dsh-emacs--render-user-message-optimistic (request-id message attachments)
-  "Render MESSAGE immediately and track its echo by REQUEST-ID.
-ATTACHMENTS is a list of staged attachment entries.  An image becomes a
-`{type: \"image\"}' block carrying its already-local base64, so the
-renderer shows it inline with no `session/attachment' round trip.  A
-staged file becomes the `{type: \"file\", attachment}'-shaped block the
-host will persist, using its uploaded name and size when available.
-The chip is display-only (the durable reference carries no local path).
-The inserted region is recorded in `dsh-emacs--pending-user-echoes' so
-`dsh-emacs--retire-user-message-echo' can roll it back when the submit is
-rejected."
-  (let* ((blocks (delq nil (mapcar
-                            (lambda (attachment)
-                              (if (dsh-emacs--attachment-file-p attachment)
-                                  (let ((file (cdr (assq 'uploaded-file attachment))))
-                                    `((type . "file")
-                                      (attachment
-                                       (name . ,(if file
-                                                    (dsh-protocol-file-ref-name file)
-                                                  (cdr (assq 'name attachment))))
-                                       (bytes . ,(if file
-                                                     (dsh-protocol-file-ref-bytes file)
-                                                   (cdr (assq 'bytes attachment)))))))
-                                (dsh-protocol-image-content-part attachment)))
-                            attachments)))
-         (event `((type . "user/message")
-                  (data . ((content . ,(dsh-protocol-prompt-content
-                                        message blocks))))))
-         (region (dsh-emacs-render--insert-user-block event nil)))
-    (when region
-      (let ((entry (list :id request-id
-                         :start (copy-marker (car region))
-                         :end (save-excursion
-                                (goto-char (cdr region))
-                                (skip-chars-forward "\n")
-                                (point-marker)))))
-        (setq dsh-emacs--pending-user-echoes
-              (append dsh-emacs--pending-user-echoes (list entry)))
-        entry))))
-
-(defun dsh-emacs--retire-user-message-echo (entry &optional discard)
-  "Release ENTRY and return the start of its confirmed transcript block.
-If DISCARD is set, roll back only an echo that is still pending."
-  (when (memq entry dsh-emacs--pending-user-echoes)
-    (setq dsh-emacs--pending-user-echoes
-          (delq entry dsh-emacs--pending-user-echoes))
-    (let ((start (plist-get entry :start))
-          (end (plist-get entry :end)))
-      (prog1 (if discard
-                 (dsh-emacs-render-delete-user-message start end)
-               (marker-position start))
-        (set-marker start nil)
-        (set-marker end nil)))))
 
 (defun dsh-emacs-refresh ()
   "Refresh the current chat buffer's event stream.

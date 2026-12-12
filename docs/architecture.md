@@ -576,17 +576,16 @@ never recorded for `M-p` recall — neither at submit time nor by the history
 backfill — since a text-only replay would drop them, which is also why the
 synthesized caption cannot resurface as a prompt.  The row's signature carries
 only attachment names, never image bytes or a file's path and size.  The
-optimistic echo builds
-the same display blocks the host will persist (`{type:'file', attachment:{name,
-bytes}}` renders through `dsh-emacs-render--file-placeholder`), because the
-canonical `user/message` that matches it is never rendered a second time.
-Upload completion stores the receipt's typed file reference as `uploaded-file`
-on a per-submit copy of staging, so the echo uses the host's sanitized name and
-actual byte count while retries retain the original local upload name.  The
-wire prompt still carries only the receipt ID.
-Image descriptor/base64 encoding, image tagging and receipt-only file parts
-belong to protocol encoders. Acquisition, MIME/size checks, conversion and the
-sequential raw upload/rollback lifecycle remain in `dsh-emacs.el`.
+optimistic echo uses the same typed content blocks as a recorded message.
+`dsh-emacs-attachment-preview` supplies inline image bytes or the uploaded
+file's name and size. Upload completion stores the host's file reference as
+`uploaded-file` on a per-submit staging copy so retries retain the local
+name. Only the receipt ID goes into the file part on the wire.
+
+Protocol encoders own image descriptors and receipt-only file parts.
+Acquisition, MIME/size checks, sequential uploads and display metadata live
+in `dsh-emacs-attachments.el`. The session coordinator in `dsh-emacs.el`
+decides whether a failed send can restore the draft.
 
 Geometry: `dsh-emacs--composer-top-marker` and
 `dsh-emacs--composer-end-marker` delimit the complete read-only chrome region,
@@ -1289,14 +1288,18 @@ history, HTTP submission and rollback for both immediate and deferred
 delivery. Deferred prompts preview in the queue. Only immediate prompts
 in a chat await a turn and can start the running indicator on acceptance.
 
-Plain prompts appear immediately in the transcript. Each entry in
-`dsh-emacs--pending-user-echoes` holds a request ID and rollback markers.
-Only a `user/message` with that `source.rpcId` confirms the echo, even
-when the host normalizes a mention. Rejection rolls back the specific
+Plain prompts appear immediately in the transcript. The renderer owns
+`dsh-emacs--pending-user-echoes` and its rollback markers. The coordinator
+identifies a rejected row by request ID. A live or snapshot `user/message`
+with that `source.rpcId` confirms the echo even when the host normalizes
+a mention. Rejection rolls back the specific
 echo and restores the draft if the input and attachment staging are
 empty. Text-only prompts enter recall in submission order.
 
-The renderer records request IDs from inbox claims and canonical messages.
+The renderer keeps one `dsh-emacs-render--turn` plist from start to end.
+It records the opening sequence, step, remaining opening inputs, whether
+a row has appeared, and request IDs from inbox claims and canonical messages.
+The pending inbox and latest claim per target can span several turns.
 When a turn ends before either event arrives, only a single request already
 pending at `turn/start` can qualify. Loading older history keeps this evidence
 separate from the live turn. See [decision 196](../postmortem/196-prompt-turn-identity.md).
@@ -1368,7 +1371,18 @@ for a chat — when it drops, the health-check / watchdog / reconnect
 machinery below restores it, and until then replies appear only via manual
 refresh (`C-c C-r`):
 
-1. **user/message** → `dsh-emacs-render-user-message`: rendered as a card background. Image attachments follow the text like dsh web's message gallery: every image becomes a compact thumbnail in wrapping rows (`dsh-emacs-render-image-thumbnail-lines`), one image or several; inline base64 fills immediately and an attachment ref fills when `session/attachment` settles, with `RET` / `mouse-1` opening the original. File attachments stay display-only chips. A host-injected goal round continuation (`source.kind = "goal"`, appended by dsh-goal-round-driver) draws dsh web's collapsed **Continuing goal** trigger notice, expandable to the injected `<goal_round>` prompt. A non-human message admitted by an inbox claim (a child `send_message`, a settled subagent, or a team, webhook, schedule, job or plugin event) also draws a collapsed turn-trigger notice — source-family title, event clock and the recorded body — above the turn's own **Completed in …** summary; it stays outside that fold. Every other host injection stays hidden (`dsh-emacs-render--user-authored-p`).
+1. **user/message** → `dsh-emacs-render-user-message` handles live events,
+   reconnect snapshots and older pages through `dsh-emacs-render-event`.
+   A batch indexes session links by the sequence preceding each
+   `session-reference` record. Those links travel with the normal dispatch.
+   The renderer classifies the decoded message before formatting human
+   text, image galleries and file chips. Inline images fill immediately,
+   referenced images load via `session/attachment`, and `RET` or mouse-1
+   opens the original. A goal continuation shows **Continuing goal**.
+   Other claimed wakes show a folded notice with the source, time and
+   recorded body above the work summary. Hidden skill evidence can
+   decorate the preceding prompt. Recall, display and history pagination
+   share `dsh-protocol-user-source-p`.
 2. **assistant/chunk** → `dsh-emacs-render-assistant-chunk`: the first text chunk appears immediately; subsequent insertion, Markdown and viewport following coalesce on a 50ms one-shot timer. Event boundaries, finalization, stream changes and disconnect flush pending text.
 3. **assistant/message** → `dsh-emacs-render-assistant-message`: the final snapshot is used to correct the streamed body, avoiding duplicate display
 4. **tool/call** → `dsh-emacs-render-tool-call`: a nonempty `exit_plan_mode`

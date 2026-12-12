@@ -87,6 +87,16 @@ one continuous base64 run."
   "Non-nil when staged ATTACHMENT is a local file awaiting upload."
   (and (consp attachment) (assq 'file attachment)))
 
+(defun dsh-emacs-attachment-preview (item)
+  "Return a display block for staged ITEM without exposing its local path.
+Prefer the name and size accepted by the host after a file upload."
+  (if (dsh-emacs--attachment-file-p item)
+      (dsh-protocol-file-block
+       (or (alist-get 'uploaded-file item)
+           (dsh-protocol-file-ref--from-alist item)))
+    (when-let* ((image (dsh-protocol-image-content-part item)))
+      (dsh-protocol-content-block--from-alist image))))
+
 (defun dsh-emacs--staged-file-attachment (file)
   "Return FILE as a staged local file attachment, or nil.
 The entry \((file . PATH) (name . N) (bytes . B)) carries metadata only,

@@ -339,8 +339,8 @@ messages (e.g. `command/done')."
             dsh-emacs--modeline-model "current-model"
             dsh-emacs--modeline-step '(7 8)
             dsh-emacs--turn-awaiting '("active" "waiting")
-            dsh-emacs-render--turn-requests '("active")
-            dsh-emacs-render--turn-candidate "active"
+            dsh-emacs-render--turn (list :start 20 :slots 0
+                                         :requests '("active") :candidate "active")
             dsh-emacs--todo-list '(("Current plan" . "pending")))
       (dsh-emacs--ml-busy-set busy)
       (let* ((step dsh-emacs--modeline-step)
@@ -383,8 +383,8 @@ messages (e.g. `command/done')."
           (should (equal dsh-emacs--modeline-step step))
           (should (equal dsh-emacs--todo-list todo))
           (should (equal dsh-emacs--turn-awaiting '("active" "waiting")))
-          (should (equal dsh-emacs-render--turn-requests '("active")))
-          (should (equal dsh-emacs-render--turn-candidate "active"))
+          (should (equal dsh-emacs-render--turn
+                         '(:start 20 :slots 0 :requests ("active") :candidate "active")))
           (should (= notifications 0))
           (should (= dsh-emacs--anchor-seq 20)))
         (ert-info ((format "%s" (format "history-page-preserves-live-stream-%s" busy)))
@@ -654,7 +654,7 @@ messages (e.g. `command/done')."
            (current-buffer) `((cursor . 4) (records . ,(vconcat old))))
           (should (dsh-test--history-text-pos "OLD-QUESTION"))
           (when (eq route 'optimistic)
-            (dsh-emacs--render-user-message-optimistic "new" "NEW-QUESTION" nil))
+            (dsh-emacs-render-prompt-echo "new" "NEW-QUESTION" nil))
           (dolist (record new)
             (dsh-emacs-events--dispatch-event
              (current-buffer) (dsh-protocol-record-event--from-alist record))))

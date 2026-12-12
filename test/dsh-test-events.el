@@ -953,9 +953,7 @@
                      (lambda (&rest _)
                        (if (eq (current-buffer) chat-a)
                            (setq rendered-a t)
-                         (setq rendered-b t))))
-                    ((symbol-function 'dsh-emacs-render--consume-pending-user-message)
-                     (lambda (&rest _) nil)))
+                         (setq rendered-b t)))))
             ;; A's follow event -> must render into A
             ;; (not swallowed by the global "sess-b")
             (dsh-emacs-events--dispatch-json
@@ -2065,14 +2063,20 @@
   :tags '(dsh-unit)
   (let ((canon "@[实现dsh web的@指令](dsh-session:InNlc3Npb24tYWU0NGZlYTUtYmY2Ny00YmE5LWIzZGEtNTk5OTAzODMyOTMzIg)")
         (echo "@实现dsh web的@指令 summary"))
-    (with-temp-buffer
-      (dsh-emacs-mode)
-      (dsh-emacs--render-user-message-optimistic "ref" (concat canon " summary") nil)
-      (should (dsh-emacs-render--consume-pending-user-message
-               `((type . "user/message")
-                 (data . ((source . ((kind . "user") (rpcId . "ref")))
-                          (content . [((type . "text") (text . ,echo))]))))))
-      (should-not dsh-emacs--pending-user-echoes))))
+    (dolist (delivery '(live snapshot))
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (dsh-emacs-render-prompt-echo "ref" (concat canon " summary") nil)
+        (let ((event `((type . "user/message") (seq . 3)
+                       (data . ((source . ((kind . "user") (rpcId . "ref")))
+                                (content . [((type . "text") (text . ,echo))]))))))
+          (if (eq delivery 'live)
+              (dsh-emacs-events--dispatch-event (current-buffer) event)
+            (dsh-emacs-render-history-events (list (list (cons 'event event)))))
+          (should-not dsh-emacs--pending-user-echoes)
+          (should (= dsh-emacs--anchor-seq 3))
+          (dsh-emacs-events--dispatch-event (current-buffer) event)
+          (should (= 1 (dsh-emacs-test--buffer-copies "summary"))))))))
 
 ;; --- Test 98n: a socket-creation error on reconnect must not leave the
 ;; session permanently deaf ---

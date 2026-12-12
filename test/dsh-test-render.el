@@ -657,7 +657,7 @@
     (let ((inhibit-redisplay nil)
           entered)
       (cl-letf (((symbol-function 'dsh-emacs-render-event)
-                 (lambda (_event)
+                 (lambda (_event &optional _references)
                    (setq entered inhibit-redisplay)
                    (error "History rendering failed"))))
         (should-error
@@ -1501,8 +1501,8 @@ so the turn owns a foldable activity."
                                          :follow-p nil)
         (set-marker dsh-emacs--history-insert-marker nil))
       ;; The tail's turn bound and its claim slot survive the older page.
-      (should (= dsh-emacs-render--turn-start-seq 10))
-      (should (= dsh-emacs-render--turn-claim-slots 1))
+      (should (= (plist-get dsh-emacs-render--turn :start) 10))
+      (should (= (plist-get dsh-emacs-render--turn :slots) 1))
       (dsh-emacs-render-event
        (dsh-emacs-test--render-trigger-message
         13 "tail-wake" "agent-message" "tail body"))
@@ -2133,8 +2133,8 @@ so the turn owns a foldable activity."
                     (message . ((content . [((type . "text") (text . "Answer"))])))))))
         (dsh-emacs-render-event
          '((type . "turn/end") (seq . 3) (data . ((turn . 1)))))
-        (let ((echo (dsh-emacs--render-user-message-optimistic
-                     "rejected" "Rejected question" nil)))
+        (let ((id "rejected"))
+          (dsh-emacs-render-prompt-echo id "Rejected question" nil)
           (dsh-emacs-render-event
            '((type . "assistant/message") (seq . 4)
              (data . ((turn . 2) (step . 1)
@@ -2145,7 +2145,7 @@ so the turn owns a foldable activity."
           (ert-info ((format "%s" (format "footer-before-rollback-%s" completed)))
             (should (dsh-emacs-ui-find-block ns "reply-footer-1"))
             (should (= (how-many "Tokens" (point-min) (point-max)) (if completed 2 1))))
-          (dsh-emacs--retire-user-message-echo echo t)
+          (dsh-emacs-render-retire-echo (copy-sequence id) t)
           (ert-info ((format "%s" (format "footer-rollback-reconciles-merged-group-%s" completed)))
             (should (not (string-match-p "Rejected question" (buffer-string))))
             (should (string-match-p "Answer" (buffer-string)))

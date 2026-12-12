@@ -430,7 +430,7 @@
           (dsh-emacs-mode)
           (dsh-emacs-modeline-setup)
           (setq dsh-emacs--buffer-session "sess-opt")
-          (dsh-emacs--render-user-message-optimistic
+          (dsh-emacs-render-prompt-echo
            "image-request" "the pixel"
            (list (list (cons 'mediaType "image/png")
                        (cons 'data png-b64)
@@ -868,7 +868,7 @@
                     ((symbol-function 'dsh-emacs-events--watchdog-start) #'ignore)
                     ((symbol-function 'dsh-emacs-render--follow-stream) #'ignore)
                     ((symbol-function 'dsh-emacs--ml-busy-set) #'ignore)
-                    ((symbol-function 'dsh-emacs--render-user-message-optimistic)
+                    ((symbol-function 'dsh-emacs-render-prompt-echo)
                      (lambda (&rest _) nil)))
             ;; Empty input with a staged image: the wire caption is the image
             ;; name, but M-p must not offer it back.
@@ -909,7 +909,7 @@
         (dsh-emacs--replace-input caption)
         (cl-letf (((symbol-function 'dsh-emacs-server-ensure) #'ignore)
                   ((symbol-function 'dsh-emacs--busy-p) (lambda () nil))
-                  ((symbol-function 'dsh-emacs--render-user-message-optimistic)
+                  ((symbol-function 'dsh-emacs-render-prompt-echo)
                    (lambda (&rest _) nil))
                   ;; The failure lands inside the submit call, before
                   ;; `dsh-emacs-send-or-stop' regains control.
@@ -963,7 +963,7 @@
           (dsh-emacs--replace-input caption)
           (cl-letf (((symbol-function 'dsh-emacs-server-ensure) #'ignore)
                     ((symbol-function 'dsh-emacs--busy-p) (lambda () nil))
-                    ((symbol-function 'dsh-emacs--render-user-message-optimistic)
+                    ((symbol-function 'dsh-emacs-render-prompt-echo)
                      (lambda (&rest _) nil))
                     ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_method _params cb) (setq callback cb))))
