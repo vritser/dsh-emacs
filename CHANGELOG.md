@@ -78,6 +78,9 @@ minor) and stay undated until the release is cut.
 - **Choose sessions and jobs from M-x.** `dsh-emacs-open-session` and
   `dsh-emacs-jobs-show-output` now prompt for their targets.
 
+- **Apply the chat size limit after live turns.** Trimming still respects
+  history readers and the editable draft.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

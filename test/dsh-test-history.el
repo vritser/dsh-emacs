@@ -605,6 +605,23 @@ messages (e.g. `command/done')."
         (set-marker boundary nil)
         (set-marker inside nil)))))
 
+(ert-deftest dsh-emacs-test-history-live-turn-end-trims-and-keeps-input ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs-max-buffer-size 400))
+      (dsh-emacs--replace-input "unsent")
+      (dsh-emacs-events--dispatch-event
+       (current-buffer)
+       (dsh-protocol-record-event--from-alist
+        (dsh-test--history-fixture "assistant/message" 11 (make-string 900 ?x))))
+      (should (> (buffer-size) dsh-emacs-max-buffer-size))
+      (dsh-emacs-events--dispatch-event
+       (current-buffer) '((type . "turn/end") (seq . 12) (data . ((turn . 1)))))
+      (should (<= (buffer-size) dsh-emacs-max-buffer-size))
+      (should (= 12 dsh-emacs--anchor-seq))
+      (should (equal "unsent" (dsh-emacs--get-input))))))
+
 ;; Explicitly requested history must survive the normal transcript size cap.
 (ert-deftest dsh-emacs-test-history-history-prepend-does-not-trim-requested-page ()
   :tags '(dsh-unit)

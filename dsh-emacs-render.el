@@ -5275,6 +5275,11 @@ row is settled."
             (dsh-emacs-render--note-attempt-outcome execution))
           (when reply
             (dsh-emacs-render--note-reply-event reply start-marker))
+          ;; A live turn has finished all footer and work-card writes.
+          ;; Snapshot batches trim once after their own reconciliation.
+          (when (and (equal type "turn/end")
+                     (not (eq dsh-emacs-render--footer-batch (current-buffer))))
+            (dsh-emacs-render--trim-buffer))
           (when (and (integerp seq)
                      (boundp 'dsh-emacs--anchor-seq)
                      (> seq (or dsh-emacs--anchor-seq 0)))
@@ -5316,6 +5321,8 @@ render twice."
         (dsh-emacs--forget-user-message-echo matched))
       matched)))
 
+(defvar dsh-emacs--history-loading)
+
 (defun dsh-emacs-render--trim-buffer ()
   "Trim old transcript content when the buffer exceeds `dsh-emacs-max-buffer-size'.
 Defer while loading older history, while any displayed window is reading
@@ -5324,6 +5331,7 @@ without a known boundary there is no cut point that provably spares the
 draft.  The size limit is soft in all three cases."
   (when (and dsh-emacs-max-buffer-size
              (> (buffer-size) dsh-emacs-max-buffer-size)
+             (not (bound-and-true-p dsh-emacs--history-loading))
              (not (dsh-emacs-render--history-page-p))
              (let ((followers (dsh-emacs-render--following-windows)))
                (cl-every (lambda (window) (memq window followers))

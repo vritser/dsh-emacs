@@ -250,11 +250,12 @@ draft cursor, even in an unselected window or a long multiline draft with the
 prompt above the viewport. Move point into earlier text, or scroll past that
 slack, to read independently of other windows.
 
-The default `dsh-emacs-max-buffer-size` is 200000 characters; trimming is deferred
-during history insertion, while a displayed window is not following (its point
+The default `dsh-emacs-max-buffer-size` is 200000 characters. The renderer
+checks this soft limit after snapshots and completed live turns. It defers
+trimming while loading older history, while a window is not following (its point
 is above the input, or its view is scrolled beyond the slack), and when the
 input area's position cannot be located — so a cut never lands inside the
-draft. It may resume on later events once no window is reading history. Set
+draft. Trimming can resume at the next check. Set
 this option to nil to retain all loaded text; long sessions can then use more
 memory.
 

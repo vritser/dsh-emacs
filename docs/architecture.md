@@ -1781,8 +1781,9 @@ their current views. The live event frontier is never advanced by this load.
 In live chat, `dsh-emacs-ui--following-windows-function` delegates to the
 stream renderer: every following window must have point at the input and
 be geometrically near the bottom. Non-chat fragments retain their generic
-bottom-of-buffer policy. The size cap is deferred during older-history
-insertion, while a displayed window is not following, and when the input
+bottom-of-buffer policy. The renderer checks the size cap after snapshots
+and live `turn/end` reconciliation. It defers trimming while loading older
+history, while a displayed window is not following, and when the input
 boundary cannot be located; a cut never lands in the input area. See
 [109](../postmortem/109-history-browsing.md).
 
