@@ -255,7 +255,10 @@ checks this soft limit after snapshots and completed live turns. It defers
 trimming while loading older history, while a window is not following (its point
 is above the input, or its view is scrolled beyond the slack), and when the
 input area's position cannot be located — so a cut never lands inside the
-draft. Trimming can resume at the next check. Set
+draft. In chats with server pagination, a cut keeps the opening user
+message of the retained round. The latest round can exceed the limit.
+Use `C-c C-o` to fetch trimmed rounds again. Trimming can resume at the
+next check. Set
 this option to nil to retain all loaded text; long sessions can then use more
 memory.
 

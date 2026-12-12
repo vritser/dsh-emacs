@@ -1,5 +1,7 @@
 # 109 — Read history independently in each chat window
 
+_Pagination after trimming superseded by [194](194-reload-trimmed-rounds.md)._
+
 _Loading interaction, question navigation and the Imenu keybinding are
 superseded by [110](110-load-complete-rounds.md); independent per-window
 reading, trim deferral and the user-message Imenu index remain in use._

@@ -1766,8 +1766,9 @@ round used by both.
 
 One buffer-local request plist stages records across bounded RPCs. Before
 publishing, the loader checks request identity, session/address, the original
-frontier, and strict backwards cursor progress. The opening snapshot cursor
-is the stable `throughSeq` for the whole operation. Cancellation (invoking
+frontier, and strict backwards cursor progress. The snapshot cursor seeds
+`throughSeq`. A cut into live history can raise it before the next load.
+It stays fixed for the whole operation. Cancellation (invoking
 `C-c C-o` again) invalidates the token; late callbacks cannot publish it.
 Errors leave the old pagination cursor unchanged. Once enough `turn/start`
 boundaries arrive, any extra prefix is discarded at the requested oldest
@@ -1791,8 +1792,11 @@ be geometrically near the bottom. Non-chat fragments retain their generic
 bottom-of-buffer policy. The renderer checks the size cap after snapshots
 and live `turn/end` reconciliation. It defers trimming while loading older
 history, while a displayed window is not following, and when the input
-boundary cannot be located; a cut never lands in the input area. See
-[109](../postmortem/109-history-browsing.md).
+boundary cannot be located. With pagination, the opening user row carries
+the turn's `dsh-emacs-round-seq`. A cut keeps that row, moves the exclusive
+page cursor to its sequence and enables loading older rounds. Reconnect
+preserves the existing frontier. See [109](../postmortem/109-history-browsing.md) and
+[194](../postmortem/194-reload-trimmed-rounds.md).
 
 `dsh-emacs--history-insert-marker` — a marker at the oldest transcript block,
 insertion type `t` — takes priority in

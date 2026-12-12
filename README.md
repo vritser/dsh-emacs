@@ -65,7 +65,8 @@ Opening an existing session in a fresh chat buffer completes only the latest
 human round (a turn with a user-authored message), fetching extra pages for a
 long round without moving your draft cursor. `C-c C-o` cancels an in-progress
 history load; once finished, it loads 3 earlier user+assistant rounds by
-default (`dsh-emacs-history-rounds`). Switching back to a live chat
+default (`dsh-emacs-history-rounds`). This also retrieves earlier rounds
+trimmed by `dsh-emacs-max-buffer-size`. Switching back to a live chat
 preserves it.
 
 In a chat, `M-x dsh-emacs-jobs-show-output` lets you choose a background

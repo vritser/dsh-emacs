@@ -61,6 +61,11 @@ minor) and stay undated until the release is cut.
 - **Restore blank attachment captions.** Failed uploads and sends preserve
   the original input, including whitespace, without inserting file names.
 
+- **Reload trimmed conversation rounds.** In paginated chats, `C-c C-o`
+  can retrieve earlier rounds removed by the size limit. The latest round
+  stays intact even if it exceeds the limit.
+  (rationale: [postmortem/194](postmortem/194-reload-trimmed-rounds.md))
+
 - **Protect drafts during service switches.** Opening or creating a chat
   is blocked until an explicit connection succeeds, so a failed connection
   cannot discard a newly opened draft.

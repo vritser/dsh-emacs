@@ -807,16 +807,17 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
         ;; Plan is projection-owned and must be seeded before history can
         ;; yield to a newer control increment.  History never folds Plan.
         (dsh-emacs-modeline-set-plan plan)
+        ;; Seed pagination before the renderer can trim the snapshot.  A
+        ;; reconnect skips records through the live anchor, so its raw tail
+        ;; cannot describe the top of the transcript already on screen.
+        (when initial
+          (dsh-emacs-render--note-history-window entries has-more))
+        (when (integerp cursor)
+          (setq dsh-emacs--history-cursor cursor))
         (when entries
           (dsh-emacs-render-history-events entries nil)
           (dsh-emacs--seed-input-history entries session-id))
-        ;; Record what the tail covers so `dsh-emacs-load-older-history' can
-        ;; page backwards from it (and knows whether anything is left).  The
-        ;; snapshot cursor is kept too: it is the `throughSeq' a backward page
-        ;; needs (the wire's `-1' would read an empty page).
-        (dsh-emacs-render--note-history-window entries has-more)
         (when (integerp cursor)
-          (setq dsh-emacs--history-cursor cursor)
           (setq dsh-emacs--anchor-seq
                 (max (or dsh-emacs--anchor-seq 0) cursor)))
         ;; A reconnect opening can land mid-attempt: replay the accumulated

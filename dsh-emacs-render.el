@@ -212,8 +212,9 @@ Existing rows are not automatically redrawn when this option changes."
 When the buffer exceeds this size old content is trimmed from the top, never
 past the editable input area.  Trimming is deferred while loading an older
 page, while a displayed window is not following new output, and when the
-input area's position cannot be located, so the limit is soft during history
-browsing.  Set to nil to disable trimming."
+input area's position cannot be located.  Paginated chats keep at least the
+latest human round and can reload evicted rounds.  The limit is soft.
+Set to nil to disable trimming."
   :type '(choice integer (const nil))
   :group 'dsh-emacs-render)
 
@@ -1098,13 +1099,11 @@ it as the page's exclusive `beforeSeq' cursor, so each page continues where
 the loaded history begins.")
 
 (defvar-local dsh-emacs--history-has-more nil
-  "Non-nil when the server reported older messages before the loaded tail.
-A fresh follow snapshot replaces this from its own `hasMore' flag; a loaded
-page replaces it with the page's flag.  nil keeps `dsh-emacs-load-older-history'
-from issuing a doomed page request.")
+  "Non-nil when an older page is available, including after a prefix cut.
+The opening snapshot seeds this flag and each loaded page updates it.")
 
 (defvar-local dsh-emacs--history-cursor nil
-  "The follow snapshot's inclusive session cursor, or nil.
+  "Inclusive upper bound for paging, seeded by the snapshot and raised on trim.
 `dsh-emacs-load-older-history' sends it as `session/page' `throughSeq'.  It
 must be a real seq: the server slices `events[0 .. min(throughSeq + 1,
 beforeSeq))', so the wire's `-1' convention (\"the newest page\") collapses the
@@ -2455,6 +2454,16 @@ recorded notice body until inspected.  Showing it keeps the turn's
     (dsh-protocol-message--from-alist event))
    (dsh-emacs-render--turn-trigger-icon) "trigger" 'turn-trigger))
 
+(defun dsh-emacs-render--mark-round (start)
+  "Mark the first human row at START with its turn's exclusive page cursor.
+Later steering messages and non-human wakes are not safe trim points."
+  (when (and start (dsh-emacs-render--turn-opener-p))
+    (let ((inhibit-read-only t)
+          (buffer-undo-list t))
+      (put-text-property start (1+ start) 'dsh-emacs-round-seq
+                         dsh-emacs-render--turn-start-seq))
+    (setq dsh-emacs-render--turn-opener-painted t)))
+
 (defun dsh-emacs-render-user-message (event &optional references)
   "Render a `user/message' event with a left rail and the user block face.
 The block gets two blank lines before and one after (see
@@ -2485,6 +2494,8 @@ recall event lets the readable `@label' session tokens the server persisted
            (dsh-emacs-render--turn-trigger-block event)
            t)
           (t (dsh-emacs-render--insert-user-block event references)))))
+    (when (consp painted)
+      (dsh-emacs-render--mark-round (car painted)))
     (when (and dsh-emacs-render--turn-start-seq painted)
       (setq dsh-emacs-render--turn-opener-painted t))
     (when (and dsh-emacs-render--turn-start-seq
@@ -4383,6 +4394,11 @@ running spinner (idempotent — the send path already lit it, and a
         dsh-emacs-render--turn-opener-painted nil
         dsh-emacs-render--turn-claim-slots nil)
   (unless (dsh-emacs-render--history-page-p)
+    ;; An empty opening snapshot has no first record.  Its first live
+    ;; round is the frontier, not evidence of an evicted earlier page.
+    (when (and (integerp dsh-emacs--history-cursor)
+               (null dsh-emacs--history-earliest-seq))
+      (setq dsh-emacs--history-earliest-seq dsh-emacs-render--turn-start-seq))
     (dsh-emacs--ml-busy-set t))
   (dsh-protocol-event-sequence--from-alist event))
 
@@ -5318,7 +5334,8 @@ render twice."
         ;; The canonical message now owns this echo: its optimistic rollback
         ;; record must go, or a later re-send of the same text that fails
         ;; could delete this accepted block instead.
-        (dsh-emacs--forget-user-message-echo matched))
+        (dsh-emacs-render--mark-round
+         (dsh-emacs--forget-user-message-echo matched)))
       matched)))
 
 (defvar dsh-emacs--history-loading)
@@ -5331,6 +5348,7 @@ without a known boundary there is no cut point that provably spares the
 draft.  The size limit is soft in all three cases."
   (when (and dsh-emacs-max-buffer-size
              (> (buffer-size) dsh-emacs-max-buffer-size)
+             (not (buffer-narrowed-p))
              (not (bound-and-true-p dsh-emacs--history-loading))
              (not (dsh-emacs-render--history-page-p))
              (let ((followers (dsh-emacs-render--following-windows)))
@@ -5338,11 +5356,31 @@ draft.  The size limit is soft in all three cases."
                          (get-buffer-window-list (current-buffer) nil t))))
     (let* ((limit dsh-emacs-max-buffer-size)
            (input (dsh-emacs-render--input-insert-point))
-           (trim-to (and input (min (- (point-max) (/ limit 2)) input))))
-      (when (and trim-to (> trim-to (point-min)))
+           (target (and input (min (- (point-max) (/ limit 2)) input)))
+           ;; Keep the most recent human round intact even when it alone
+           ;; exceeds the soft limit.  Only unpaged buffers can cut by size.
+           (paged (integerp dsh-emacs--history-cursor))
+           (trim-to
+            (and target
+                 (if (not paged) target
+                   (or (text-property-not-all target input 'dsh-emacs-round-seq nil)
+                       (save-excursion
+                         (goto-char target)
+                         (when (text-property-search-backward 'dsh-emacs-round-seq)
+                           (point)))))))
+           (frontier (and paged trim-to
+                          (get-text-property trim-to 'dsh-emacs-round-seq))))
+      (when (and trim-to (> trim-to (point-min))
+                 (or (not paged)
+                     (> frontier (or dsh-emacs--history-earliest-seq -1))))
         (let ((inhibit-read-only t)
               (buffer-undo-list t))
           (delete-region (point-min) trim-to))
+        (when frontier
+          (setq dsh-emacs--history-earliest-seq frontier
+                dsh-emacs--history-has-more t
+                dsh-emacs--history-cursor
+                (max frontier dsh-emacs--history-cursor dsh-emacs--anchor-seq)))
         (when dsh-emacs-render--attempt-turns
           (maphash
            (lambda (turn state)
@@ -5355,6 +5393,8 @@ draft.  The size limit is soft in all three cases."
           (maphash
            (lambda (turn state)
              (when-let* ((start (plist-get state :work-start))
+                         ((or (not frontier)
+                              (< (or (plist-get state :work-start-seq) -1) frontier)))
                          ((<= start (point-min))))
                (dsh-emacs-render--release-work-details state))
              (when (and (plist-get state :end-seq)
@@ -5372,10 +5412,8 @@ ENTRIES is the snapshot's message-aligned records (ascending seq) and
 HAS-MORE the decoded older-messages flag (a boolean, normalized by the
 snapshot decoder).  The earliest rendered seq becomes
 `dsh-emacs--history-earliest-seq' — `dsh-emacs-load-older-history' passes it
-as the next page's exclusive cursor.  The frontier only moves EARLIER: a
-reconnect snapshot's tail can start newer than pages this buffer already
-loaded, and moving the cursor past them would make the next page re-fetch
-history that is already on screen.  An empty tail leaves it unchanged."
+as the next page's exclusive cursor.  Only trimming may advance it.
+An empty tail leaves the earliest sequence unchanged."
   (when-let* ((event (dsh-protocol-record-event--from-alist (car entries)))
               (seq (dsh-protocol-event-sequence--from-alist event)))
     (when (integerp seq)

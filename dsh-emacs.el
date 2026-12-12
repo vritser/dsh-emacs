@@ -2457,13 +2457,14 @@ rejected."
 (defun dsh-emacs--forget-user-message-echo (message)
   "Drop MESSAGE's rollback entry, leaving its optimistic echo on screen.
 Called when the canonical `user/message' consumes the pending text: the echo
-is now the accepted message and must never be rolled back."
+is now the accepted message and must never be rolled back.  Return its start."
   (let ((entry (assoc message dsh-emacs--pending-user-echoes)))
     (when entry
       (setq dsh-emacs--pending-user-echoes
             (delete entry dsh-emacs--pending-user-echoes))
-      (when (markerp (car (cdr entry))) (set-marker (car (cdr entry)) nil))
-      (when (markerp (cdr (cdr entry))) (set-marker (cdr (cdr entry)) nil)))))
+      (prog1 (and (markerp (cadr entry)) (marker-position (cadr entry)))
+        (when (markerp (cadr entry)) (set-marker (cadr entry) nil))
+        (when (markerp (cddr entry)) (set-marker (cddr entry) nil))))))
 
 (defun dsh-emacs--discard-user-message-echo (entry)
   "Delete optimistic echo ENTRY and drop its rollback record.
