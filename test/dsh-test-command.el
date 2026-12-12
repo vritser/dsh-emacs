@@ -4,6 +4,34 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-command-concurrent-submissions-settle-by-id ()
+  :tags '(dsh-unit)
+  (dolist (event-first '(nil t))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "concurrent"
+                  dsh-emacs-show-commands t)
+      (let ((run '((type . "command/run") (seq . 9)
+                   (data . ((commandId . "remote") (name . "/goal")))))
+            callbacks)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method _payload cb) (push cb callbacks))))
+          (dsh-emacs--submit-prompt "/goal first")
+          (dsh-emacs--submit-prompt "/goal second")
+          (dsh-emacs--submit-prompt "/compact")
+          (should (= 3 (hash-table-count dsh-emacs--command-blocks)))
+          (funcall (nth 2 callbacks) nil "failure")
+          (should (= 2 (hash-table-count dsh-emacs--command-blocks)))
+          (should (gethash "pending-compact" dsh-emacs--command-blocks))
+          (when event-first (dsh-emacs-render-event run))
+          (funcall (nth 1 callbacks) t '((commandId . "remote")))
+          (unless event-first (dsh-emacs-render-event run))
+          (should (gethash "pending-compact" dsh-emacs--command-blocks))
+          (funcall (car callbacks) nil "failure")
+          (should (equal '("remote") (hash-table-keys dsh-emacs--command-blocks)))
+          (should-not dsh-emacs--pending-command)
+          (should-not dsh-emacs--pending-submissions))))))
+
 (ert-deftest dsh-emacs-test-command-catalog-abandoned-reads-can-retry ()
   :tags '(dsh-unit)
   (dolist (fetch '(dsh-emacs-command-catalog-fetch dsh-emacs-skill-catalog-fetch))
@@ -678,7 +706,7 @@
               (ert-info ((format "%s" "command-optimistic-creates-temp-entry"))
                 (should (and entry
                              dsh-emacs--pending-command
-                             (equal (car dsh-emacs--pending-command) "pending-compact")))))))
+                             (equal (caar dsh-emacs--pending-command) "pending-compact")))))))
       (kill-buffer buf))))
 
 ;; --- Test 98b: command/run replaces the optimistic row ---
@@ -691,6 +719,7 @@
       (dsh-emacs-render-command-optimistic "/compact")
       (should (gethash "pending-compact" dsh-emacs--command-blocks))
       (should (dsh-emacs-ui-find-block ns "cmd-pending-compact"))
+      (dsh-emacs-render-command-settle "pending-compact" "real-123")
       (should (= 10 (dsh-emacs-render-event
                      '((type . "command/run") (seq . 10)
                        (data . ((commandId . "real-123")

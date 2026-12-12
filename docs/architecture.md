@@ -101,7 +101,9 @@ another chat or retire a newer step. A synchronous startup error or quit
 invokes the same completion with no arguments to roll back the step before
 propagating the error. Callback failures also release the step. The list
 tracks local submissions independently of server turn activity. Disconnect
-also checks outstanding server writes. See
+also checks outstanding server writes. Slash submissions each own a temporary
+row ID. An admission links it to a server command ID, or retires it if the
+matching run already arrived. See
 [decision record 184](../postmortem/184-pending-submissions.md).
 
 ## New session drafts (`dsh-emacs.el`)

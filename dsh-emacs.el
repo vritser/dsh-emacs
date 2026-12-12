@@ -2159,54 +2159,31 @@ once every staged file has become a receipt."
        message :parts parts :mode mode :staged staged
        :input-consumed input-consumed))
      ((dsh-emacs-command-parse message)
-      (let ((session-id (dsh-emacs--active-session-id))
-            (input-buffer (current-buffer)))
+      (let ((session-id (dsh-emacs--active-session-id)) temp-id)
         (dsh-emacs--submit-track
          (lambda (complete)
-           ;; Clear the input and record it in history on submit —
-           ;; without waiting for the RPC round trip (the same feel as
-           ;; the web UI): whether the host admits the command is decided
-           ;; by the `commands.execute' response, and the result is
-           ;; rendered from the command/run + command/done session events.
            (unless parts
              (dsh-emacs--push-input-history (string-trim message)))
-           (unless input-consumed
-             (when (buffer-live-p input-buffer)
-               (with-current-buffer input-buffer
-                 (dsh-emacs--clear-input))))
-           ;; Render the command line immediately (optimistic path) —
-           ;; without waiting for the RPC round trip.
-           (when (buffer-live-p input-buffer)
-             (with-current-buffer input-buffer
-               (dsh-emacs-render-command-optimistic message)))
+           (unless input-consumed (dsh-emacs--clear-input))
+           (setq temp-id (dsh-emacs-render-command-optimistic message))
            (dsh-emacs-command-execute
             session-id (string-trim message) parts complete))
          (lambda (&optional ok execution err)
-           ;; The callback may run inside a process filter: swallow C-g's quit.
-           (condition-case nil
-               (cond
-                ((null ok)
-                 ;; Transport failure (HTTP/parse error): clear the optimistic
-                 ;; row and restore the original text and staged attachments.
-                 (when (buffer-live-p input-buffer)
-                   (with-current-buffer input-buffer
-                     (dsh-emacs-render-command-cleanup-optimistic)
-                     (dsh-emacs--restore-draft message staged)))
-                 (message "Command failed to run: %s"
-                          (if err (dsh-emacs-rpc-error-text err)
-                            "transport error")))
-                ((null execution)
-                 ;; Not in the registry → clear the optimistic row and send
-                 ;; it as an ordinary message (browser semantics); history was
-                 ;; already recorded at submit time, so do not record it again.
-                 (when (buffer-live-p input-buffer)
-                   (with-current-buffer input-buffer
-                     (dsh-emacs-render-command-cleanup-optimistic)))
-                 (dsh-emacs--submit-plain
-                  message :parts parts :staged staged
-                  :history-recorded t :input-consumed t))
-                (t nil))        ; accepted: the command/run event replaces it
-             (quit nil))))))
+           (dsh-emacs-render-command-settle
+            temp-id (and ok execution
+                         (dsh-protocol-command-execution-command-id execution)))
+           (cond
+            ((not ok)
+             (dsh-emacs--restore-draft message staged)
+             (message "Command failed to run: %s"
+                      (if err (dsh-emacs-rpc-error-text err)
+                        "transport error")))
+            ;; An admission miss falls back to literal text.  The original
+            ;; draft is consumed and the input history already recorded.
+            ((not execution)
+             (dsh-emacs--submit-plain
+              message :parts parts :staged staged
+              :history-recorded t :input-consumed t)))))))
      (t (dsh-emacs--submit-plain
          message :parts parts :staged staged
          :input-consumed input-consumed)))))

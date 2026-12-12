@@ -1199,11 +1199,8 @@ the same row machinery — icon, pending tint and success/error restyle —
 and both are cleared by `dsh-emacs-render--reset-tool-tracking'.")
 
 (defvar-local dsh-emacs--pending-command nil
-  "When non-nil, an optimistic slash-command row rendered before the RPC round-trip.
-Value is (TEMP-COMMAND-ID LABEL) where TEMP-COMMAND-ID is the temporary key
-used in `dsh-emacs--command-blocks' and LABEL is the display name.
-The real `command/run' event replaces this entry; on RPC error or admission
-miss the entry is cleaned up.")
+  "Alist of temporary row IDs to admitted command IDs, nil before admission.
+Each submission owns its row until failure, fallback or a matching run.")
 
 (defun dsh-emacs-render--reset-tool-tracking ()
   "Reset tool tracking state. Called on full transcript reload."
@@ -4993,25 +4990,25 @@ row/fragment callers."
 ;;; ---------------------------------------------------------------------------
 
 (defun dsh-emacs-render-command-optimistic (line)
-  "Render a slash-command row immediately for LINE (e.g. \"/compact\").
-This is the optimistic path called from `dsh-emacs--submit-prompt' before
-the RPC round-trip, so the user sees the command row instantly.  The temp
-entry is tracked in `dsh-emacs--pending-command' and will be replaced by
-the real `command/run' event when it arrives."
+  "Render a pending row for LINE and return its temporary ID."
   (when (and dsh-emacs-show-commands line)
     (let* ((parsed (dsh-emacs-command-parse line))
            (name (car parsed))
            (args (cdr parsed))
-           (temp-id (format "pending-%s" name))
+           (temp-id (cl-loop for n from 1
+                             for id = (if (= n 1) (format "pending-%s" name)
+                                        (format "pending-%s-%d" name n))
+                             unless (gethash id dsh-emacs--command-blocks)
+                             return id))
            (label (dsh-emacs-render-command-label
                    (concat "/" name) args))
            (icon (dsh-emacs-render--tool-icon "bash"))
            (ns (dsh-emacs-render--make-namespace))
            (block-id (format "cmd-%s" temp-id)))
-      (when (and name (not (gethash temp-id dsh-emacs--command-blocks)))
+      (when name
         (puthash temp-id (list ns block-id label icon)
                  dsh-emacs--command-blocks)
-        (setq dsh-emacs--pending-command (list temp-id label))
+        (push (cons temp-id nil) dsh-emacs--pending-command)
         (dsh-emacs-ui-update-fragment
          (dsh-emacs-ui-make-fragment
           :namespace-id ns :block-id block-id
@@ -5022,18 +5019,20 @@ the real `command/run' event when it arrives."
           :header-face (dsh-emacs-render--row-chrome-face
                         'dsh-emacs-tool-pending-face))
          :create-new t :expanded t
-         :insert-before (dsh-emacs-render--input-insert-point))))))
+         :insert-before (dsh-emacs-render--input-insert-point))
+        temp-id))))
 
-(defun dsh-emacs-render-command-cleanup-optimistic ()
-  "Remove the optimistic slash-command row (if any) on RPC error or miss.
-Deletes the fragment and clears `dsh-emacs--pending-command'."
-  (when dsh-emacs--pending-command
-    (let* ((temp-id (nth 0 dsh-emacs--pending-command))
-           (entry (gethash temp-id dsh-emacs--command-blocks)))
-      (when entry
-        (dsh-emacs-ui-delete-fragment (nth 0 entry) (nth 1 entry)))
-      (remhash temp-id dsh-emacs--command-blocks))
-    (setq dsh-emacs--pending-command nil)))
+(defun dsh-emacs-render-command-settle (temp-id &optional command-id)
+  "Retire TEMP-ID or wait for its admitted COMMAND-ID to appear.
+A run may precede the admission callback.  Never match by name or order."
+  (when-let* ((pending (assoc temp-id dsh-emacs--pending-command)))
+    (if (and command-id (not (gethash command-id dsh-emacs--command-blocks)))
+        (setcdr pending command-id)
+      (when-let* ((entry (gethash temp-id dsh-emacs--command-blocks)))
+        (dsh-emacs-ui-delete-fragment (nth 0 entry) (nth 1 entry))
+        (remhash temp-id dsh-emacs--command-blocks))
+      (setq dsh-emacs--pending-command
+            (delq pending dsh-emacs--pending-command)))))
 
 (defun dsh-emacs-render-command (event)
   "Render a `command/run' or `command/done' EVENT as one flow node,
@@ -5062,8 +5061,9 @@ Returns the event seq."
                      (label (dsh-emacs-render-command-label name))
                      (icon (dsh-emacs-render--tool-icon "bash")))
                 ;; Only a live run takes over the optimistic submit row.
-                (unless (dsh-emacs-render--history-page-p)
-                  (dsh-emacs-render-command-cleanup-optimistic))
+                (when-let* (((not (dsh-emacs-render--history-page-p)))
+                            (row (rassoc command-id dsh-emacs--pending-command)))
+                  (dsh-emacs-render-command-settle (car row)))
                 (puthash command-id (list ns block-id label icon)
                          dsh-emacs--command-blocks)
                 (dsh-emacs-ui-update-fragment
