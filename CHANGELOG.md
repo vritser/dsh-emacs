@@ -66,6 +66,9 @@ minor) and stay undated until the release is cut.
 - **Discard expired interaction requests on stream loss.** Queued questions
   and approvals expire immediately and active replies cannot cross connections.
 
+- **Recover session refreshes after startup errors.** A failed request releases
+  queued updates and allows the next refresh to complete.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

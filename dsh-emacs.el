@@ -468,60 +468,47 @@ not roll the cache back below a newer one.")
 
 ;;;###autoload
 (defun dsh-emacs-list-sessions--fetch ()
-  "Fetch the session list via RPC and populate `dsh-emacs--sessions'."
-  ;; This callback owns global caches, not the lifetime of the caller's chat.
+  "Refresh the global session cache independently of the invoking chat."
   (dsh-emacs--server-capture-owner)
   (with-current-buffer (get-buffer-create " *dsh-session-cache*")
     (setq-local dsh-emacs--server-buffer-owner (dsh-emacs--server-capture-owner))
     (setq dsh-emacs--connection-session-status 'loading)
     (dsh-emacs-events--host-refresh-begin)
-    (let ((generation (setq dsh-emacs--session-list-fetch-generation
-                            (1+ dsh-emacs--session-list-fetch-generation))))
-      (dsh-emacs--rpc-async "session/list" (dsh-protocol-session-list-request)
-                            (lambda (ok value)
-                              (unwind-protect
-                                  (when (= generation
-                                           dsh-emacs--session-list-fetch-generation)
-                                    (setq dsh-emacs--connection-session-status
-                                          (cond ((not ok) 'failed)
-                                                ((and dsh-emacs-events--host-ready
-                                                      dsh-emacs-events--host-process
-                                                      dsh-emacs-events--client-id
-                                                      (process-get dsh-emacs-events--host-process
-                                                                   'dsh-control-baseline)
-                                                      (process-get dsh-emacs-events--host-process
-                                                                   'dsh-workspace-baseline)) 'ready)
-                                                (t 'stale)))
-                                    (if ok
-                                        (progn
-                                          ;; JSON arrays arrive as vectors; normalize
-                                          ;; them before the session list renderer uses
-                                          ;; `dolist', and wrap each item in a
-                                          ;; `dsh-protocol-session' struct so field
-                                          ;; access is centralized (protoco.el).
-                                          (setq dsh-emacs--sessions
-                                                (dsh-protocol-session-list--from-alist value))
-                                          ;; Title/workspace may have drifted
-                                          ;; (auto summary/rename/session move):
-                                          ;; re-sync all live chat buffers' name and
-                                          ;; default-directory.
-                                          (dsh-emacs--chat-buffers-sync-all)
-                                          ;; Refresh workspaces in parallel so the
-                                          ;; session list can group by workspace.
-                                          ;; This fetch can outlive the chat that
-                                          ;; triggered it (the lazy preset link):
-                                          ;; keep the installed cache, but do not
-                                          ;; create a core connection when no list
-                                          ;; or chat is left to own and close it.
-                                          (when (dsh-emacs-events--host-needed-p)
-                                            (dsh-emacs-list-workspaces)))
-                                      (message "Failed to fetch session list: %s"
-                                               (dsh-emacs-rpc-error-text value))))
-                                ;; End the refresh span even for a superseded
-                                ;; response: the depth must balance and frames
-                                ;; recorded mid-flight must replay, but the stale
-                                ;; snapshot must not touch the caches.
-                                (dsh-emacs-events--host-refresh-drain)))))))
+    (let ((generation (cl-incf dsh-emacs--session-list-fetch-generation))
+          settled)
+      ;; Every start owns one drain, even if superseded or the RPC signals
+      ;; before returning.  A synchronous callback can itself signal.
+      (cl-labels
+          ((settle (ok value)
+             (unless settled
+               (setq settled t)
+               (unwind-protect
+                   (when (= generation dsh-emacs--session-list-fetch-generation)
+                     (if (not ok)
+                         (progn
+                           (setq dsh-emacs--connection-session-status 'failed)
+                           (message "Failed to fetch session list: %s"
+                                    (dsh-emacs-rpc-error-text value)))
+                       (setq dsh-emacs--sessions
+                             (dsh-protocol-session-list--from-alist value)
+                             dsh-emacs--connection-session-status
+                             (let ((core dsh-emacs-events--host-process))
+                               (if (and core dsh-emacs-events--host-ready
+                                        dsh-emacs-events--client-id
+                                        (process-get core 'dsh-control-baseline)
+                                        (process-get core 'dsh-workspace-baseline))
+                                   'ready 'stale)))
+                       (dsh-emacs--chat-buffers-sync-all)
+                       ;; A lazy preset fetch may outlive its last owner.
+                       (when (dsh-emacs-events--host-needed-p)
+                         (dsh-emacs-list-workspaces))))
+                 (dsh-emacs-events--host-refresh-drain)))))
+        (condition-case err
+            (dsh-emacs--rpc-async "session/list"
+                                  (dsh-protocol-session-list-request) #'settle)
+          ((error quit)
+           (settle nil (error-message-string err))
+           (signal (car err) (cdr err))))))))
 
 (defun dsh-emacs-list-sessions--fetch-when-ready (deadline generation base)
   "Poll until the server is alive, then fetch the session list.
