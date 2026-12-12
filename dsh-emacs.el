@@ -2222,7 +2222,6 @@ against); genuinely parked items keep their feedback."
                  ('stop "queue")
                  (_ (if (eq dsh-emacs-busy-enter-behavior 'steer) "steer" "queue"))))
          (session-id (dsh-emacs--active-session-id))
-         (input-buffer (current-buffer))
          (content (dsh-protocol-prompt-content text parts))
          (payload (if dsh-emacs--buffer-subagent
                       (dsh-protocol-subagent-prompt-request
@@ -2237,10 +2236,7 @@ against); genuinely parked items keep their feedback."
        ;; input area and lands in history right away, before the RPC settles.
        (unless parts
          (dsh-emacs--push-input-history text))
-       (unless input-consumed
-         (when (buffer-live-p input-buffer)
-           (with-current-buffer input-buffer
-             (dsh-emacs--clear-input))))
+       (unless input-consumed (dsh-emacs--clear-input))
        ;; Queue-empty submit (busy or idle): the host still splices the message
        ;; into the inbox and claims it at the turn start; with nothing already
        ;; parked those frames do not carry any ordering information, so their
@@ -2256,27 +2252,11 @@ against); genuinely parked items keep their feedback."
                                  "subagents/prompt" "session/prompt") payload
                                  complete))
      (lambda (&optional ok value)
-       (if ok
-           ;; Enqueue/steer feedback arrives via the
-           ;; `inbox' projection frame diff — and the
-           ;; transcript shows the message when the
-           ;; host claims it (user/message).  Nothing
-           ;; to render here; the optimistic Next row is
-           ;; already up and is replaced by the host's
-           ;; own item.
-           nil
-         ;; A failed prompt never produces the
-         ;; splice/claim frames that would settle the
-         ;; suppression: clear it here (idempotent).
+       ;; On success the inbox projection replaces the optimistic row.
+       (unless ok
          (dsh-emacs-queue--submit-suppress-clear)
-         (message "Failed to submit: %s"
-                  (dsh-emacs-rpc-error-text value))
-         ;; Nothing will consume the text, put it back
-         ;; (same restore as the command path).
-         (when (buffer-live-p input-buffer)
-           (with-current-buffer input-buffer
-             (dsh-emacs--restore-draft
-              message staged))))))))
+         (dsh-emacs--restore-draft message staged)
+         (message "Failed to submit: %s" (dsh-emacs-rpc-error-text value)))))))
 
 (cl-defun dsh-emacs--submit-plain
     (message &key parts staged history-recorded input-consumed)
@@ -2314,10 +2294,7 @@ summary for delivery and echo."
   (dsh-emacs-subagent-require 'mutate)
   (let* ((text (dsh-emacs--prompt-text message staged))
          (session-id (dsh-emacs--active-session-id))
-         (chat-buffer (and (boundp 'dsh-emacs--buffer-session)
-                           dsh-emacs--buffer-session
-                           (current-buffer)))
-         (input-buffer (current-buffer))
+         (chat-p (bound-and-true-p dsh-emacs--buffer-session))
          (content (dsh-protocol-prompt-content text parts))
          (payload (dsh-protocol-session-prompt-request
                    session-id (dsh-emacs--rpc-id) "queue" content
@@ -2328,94 +2305,40 @@ summary for delivery and echo."
          (echo-entry nil))
     (dsh-emacs--submit-track
      (lambda (complete)
-       ;; Track the optimistic echo BEFORE the RPC round-trip: the mux may
-       ;; deliver the canonical `user/message' at any moment — even before the
-       ;; HTTP response is processed — and `dsh-emacs-render--consume-pending-user-message'
-       ;; is the only dedup gate.  The entry must already exist when the event
-       ;; arrives, or the echo and the canonical copy would both render.
-       (when (buffer-live-p chat-buffer)
-         (with-current-buffer chat-buffer
-           ;; Register before the RPC round-trip: a fast run can end before its
-           ;; prompt callback is processed.
-           (setq dsh-emacs--turn-awaiting t)
-           (unless (string-empty-p text)
-             (setq dsh-emacs--pending-user-messages
-                   (append dsh-emacs--pending-user-messages (list text)))
-             ;; Echo the message NOW, not in the response callback: the user
-             ;; pressed C-c C-c and the input is about to clear, so the
-             ;; transcript must show it without waiting for the HTTP round trip
-             ;; (a rejected prompt rolls the echo back, see the failure branch).
-             (setq echo-entry
-                   (dsh-emacs--render-user-message-optimistic
-                    text staged)))
-           ;; A submit with an empty queue still passes through the host
-           ;; inbox (the wire knows only queue/steer modes): the host splices
-           ;; the message in and claims it again at the turn start, and the
-           ;; mirror would diff those two frames into `queued:' / `running:'
-           ;; echoes — the flash on sending a new message.  The message
-           ;; itself is already on screen, so this transient should stay
-           ;; silent.  Genuine queueing (items already parked) keeps its
-           ;; feedback.
-           (when (null (dsh-emacs-queue-items))
-             (dsh-emacs-queue--mark-submit-suppress))))
-       ;; Clear the input on submit (same feel as the
-       ;; command/deferred paths): a second C-c C-c during the RPC
-       ;; round trip then reads an empty input and never sends the
-       ;; same message twice; the text is restored in the
-       ;; transport-failure branch below.
-       (when (and (not input-consumed) (buffer-live-p input-buffer))
-         (with-current-buffer input-buffer
-           (dsh-emacs--clear-input)))
+       ;; Register before starting HTTP.  The stream can deliver the echo
+       ;; or even end the turn before the admission callback runs.
+       (when chat-p
+         (setq dsh-emacs--turn-awaiting t)
+         (unless (string-empty-p text)
+           (setq dsh-emacs--pending-user-messages
+                 (append dsh-emacs--pending-user-messages (list text))
+                 echo-entry (dsh-emacs--render-user-message-optimistic text staged)))
+         (unless (dsh-emacs-queue-items)
+           (dsh-emacs-queue--mark-submit-suppress)))
+       (unless input-consumed (dsh-emacs--clear-input))
        (dsh-emacs--rpc-async "session/prompt" payload complete))
      (lambda (&optional ok value)
+       ;; submit-track delivers exactly once in the live originating buffer.
        (if ok
            (progn
              (unless (or history-recorded parts)
                (dsh-emacs--push-input-history text))
-             (when (buffer-live-p chat-buffer)
-               (with-current-buffer chat-buffer
-                 ;; A fast turn can end before HTTP accepts it.
-                 ;; Never relight an already-finished turn.
-                 (when dsh-emacs--turn-awaiting
-                   (dsh-emacs--ml-busy-set t))
-                 (dsh-emacs-render--follow-stream)
-                 (dsh-emacs-events-ensure-follow))))
-         (message "Failed to send: %s"
-                  (dsh-emacs-rpc-error-text value))
-         ;; The server rejected the prompt, so no
-         ;; `user/message' will ever arrive to consume the
-         ;; optimistic entry; drop it, lest the same text
-         ;; sent again later swallow the real event.  Roll
-         ;; back this submit's OWN echo by entry identity
-         ;; (two in-flight copies of the same text are only
-         ;; distinguishable by their entries); a no-op once
-         ;; the canonical event consumed it, because
-         ;; `forget' then already retired the entry.
-         (when (buffer-live-p chat-buffer)
-           (with-current-buffer chat-buffer
-             (setq dsh-emacs--turn-awaiting nil)
-             (when echo-entry
-               (dsh-emacs--discard-user-message-echo
-                echo-entry))
-             (setq dsh-emacs--pending-user-messages
-                   (delq text
-                         dsh-emacs--pending-user-messages))
-             ;; A failed prompt never produces the
-             ;; splice/claim frames that would settle
-             ;; the suppression: clear it here
-             ;; (idempotent).
-             (dsh-emacs-queue--submit-suppress-clear)))
-         ;; The input was cleared on submit: on a
-         ;; transport failure put the draft back into
-         ;; the input area.  Restore only when the input
-         ;; and staged attachments are still empty — a
-         ;; newer draft composed during the RPC is left
-         ;; alone (matching the failure restore in
-         ;; `dsh-emacs--submit-deferred').
-         (when (buffer-live-p input-buffer)
-           (with-current-buffer input-buffer
-             (dsh-emacs--restore-draft
-              message staged))))))))
+             (when chat-p
+               (when dsh-emacs--turn-awaiting
+                 (dsh-emacs--ml-busy-set t))
+               (dsh-emacs-render--follow-stream)
+               (dsh-emacs-events-ensure-follow)))
+         (when chat-p
+           (setq dsh-emacs--turn-awaiting nil)
+           ;; Remove only this exact echo.  A canonical user message may
+           ;; have already retired it, including for repeated identical text.
+           (when echo-entry
+             (dsh-emacs--discard-user-message-echo echo-entry))
+           (setq dsh-emacs--pending-user-messages
+                 (delq text dsh-emacs--pending-user-messages))
+           (dsh-emacs-queue--submit-suppress-clear))
+         (dsh-emacs--restore-draft message staged)
+         (message "Failed to send: %s" (dsh-emacs-rpc-error-text value)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  Permission, input history and chat commands
