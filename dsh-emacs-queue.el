@@ -70,7 +70,7 @@ not a consumption, so the `running' feedback is suppressed.  Ids are
 pruned once the confirming frame arrives.")
 
 (defvar-local dsh-emacs--queue-submit-suppress nil
-  "Non-nil while the mirror stays silent about a self-submitted transient.
+  "Request ID while the mirror stays silent about a self-submitted transient.
 The wire knows only `queue' / `steer' prompt modes, so a message sent
 while the mirror is EMPTY — idle, or queued behind a running turn with
 nothing else pending — STILL passes through the host inbox: the host
@@ -137,8 +137,8 @@ moment the user queues it until the host's own `inbox' projection frame lands,
 so the row appears with the keystroke instead of one HTTP round trip later.
 nil when no local queued submit is in flight.")
 
-(defun dsh-emacs-queue--optimistic-submit-show (text)
-  "Preview a just-submitted TEXT as the pending next message.
+(defun dsh-emacs-queue--optimistic-submit-show (text request-id)
+  "Preview TEXT for REQUEST-ID as the pending next message.
 Call in the chat buffer on the busy submit path (after
 `dsh-emacs-queue--mark-submit-suppress'): the queued message is real but its
 host `inbox' projection frame is still a round trip away, so the local preview
@@ -147,7 +147,7 @@ failure branch, or the hygiene timer clears it."
   (when (and text (not (string-empty-p text)))
     (setq dsh-emacs-queue--optimistic-submit
           (make-dsh-protocol-queue-item
-           :id (format "local-%s" (float-time))
+           :id request-id
            :placement 'queued
            :text text
            :kind "user"))
@@ -157,21 +157,26 @@ failure branch, or the hygiene timer clears it."
   "Drop the optimistic Next Message preview (painting is the caller's job)."
   (setq dsh-emacs-queue--optimistic-submit nil))
 
-(defun dsh-emacs-queue--submit-suppress-clear ()
-  "Clear the submit-suppression flag and its timer (idempotent).
-Repaints once afterwards so the preview reflects the flag change
-immediately instead of waiting for the next queue frame."
-  (when (timerp dsh-emacs-queue--submit-suppress-timer)
-    (cancel-timer dsh-emacs-queue--submit-suppress-timer))
-  (setq dsh-emacs-queue--submit-suppress-timer nil)
-  (setq dsh-emacs--queue-submit-suppress nil)
-  (setq dsh-emacs-queue--submit-parked-p nil)
-  (setq dsh-emacs-queue--submit-seen-p nil)
-  (dsh-emacs-queue--optimistic-submit-clear)
-  (dsh-emacs-queue--schedule-paint))
+(defun dsh-emacs-queue--submit-suppress-clear (&optional request-id)
+  "Clear suppression and preview, optionally only those owned by REQUEST-ID.
+A submit behind a parked item can own a preview without owning the timer."
+  (let ((gate (or (null request-id) (eq request-id dsh-emacs--queue-submit-suppress)))
+        (preview (or (null request-id)
+                     (and dsh-emacs-queue--optimistic-submit
+                          (eq request-id (dsh-protocol-queue-item-id
+                                          dsh-emacs-queue--optimistic-submit))))))
+    (when gate
+      (when (timerp dsh-emacs-queue--submit-suppress-timer)
+        (cancel-timer dsh-emacs-queue--submit-suppress-timer))
+      (setq dsh-emacs-queue--submit-suppress-timer nil
+            dsh-emacs--queue-submit-suppress nil
+            dsh-emacs-queue--submit-parked-p nil
+            dsh-emacs-queue--submit-seen-p nil))
+    (when preview (dsh-emacs-queue--optimistic-submit-clear))
+    (when (or gate preview) (dsh-emacs-queue--schedule-paint))))
 
-(defun dsh-emacs-queue--mark-submit-suppress ()
-  "Silence the queue echoes for the submit about to be sent.
+(defun dsh-emacs-queue--mark-submit-suppress (request-id)
+  "Silence the queue echoes for REQUEST-ID.
 Call in the chat buffer just before submitting while the mirror is
 empty (see `dsh-emacs--queue-submit-suppress'): the host will splice
 the message into the inbox — behind a running turn, or straight into
@@ -180,7 +185,7 @@ transition deserves a `queued:' / `running:' flash; the message itself
 is rendered directly by the submit path.  With items already parked the
 flashes are genuine (ordering information) and stay."
   (dsh-emacs-queue--submit-suppress-clear)
-  (setq dsh-emacs--queue-submit-suppress t)
+  (setq dsh-emacs--queue-submit-suppress request-id)
   ;; Capture whether this submit is genuinely parked NOW: a turn already
   ;; running means the host can only claim the item at the turn end, so its
   ;; preview must show at once.  An idle submit must NOT be revealed just
@@ -201,7 +206,7 @@ flashes are genuine (ordering information) and stay."
                        (lambda ()
                          (when (buffer-live-p buf)
                            (with-current-buffer buf
-                             (dsh-emacs-queue--submit-suppress-clear))))))))
+                             (dsh-emacs-queue--submit-suppress-clear request-id))))))))
 
 (defvar-local dsh-emacs-queue--paint-timer nil
   "Pending zero-delay timer that repaints Composer.
@@ -350,7 +355,7 @@ its timeout."
         (when (and dsh-emacs--queue-submit-suppress
                    dsh-emacs-queue--submit-seen-p
                    (null items))
-          (dsh-emacs-queue--submit-suppress-clear))
+          (dsh-emacs-queue--submit-suppress-clear dsh-emacs--queue-submit-suppress))
         ;; The delete is confirmed by the server (the item is gone): clear the
         ;; suppression mark so it does not swallow the feedback of a later
         ;; real consumption.

@@ -48,6 +48,9 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep the latest queue preview visible.** A failed or consumed earlier
+  submission no longer clears a newer message waiting for confirmation.
+
 - **Retry interrupted history loads immediately.** After `C-g` interrupts
   a page request, `C-c C-o` can fetch older rounds again.
 

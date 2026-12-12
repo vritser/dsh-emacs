@@ -2222,13 +2222,14 @@ against); genuinely parked items keep their feedback."
                  ('stop "queue")
                  (_ (if (eq dsh-emacs-busy-enter-behavior 'steer) "steer" "queue"))))
          (session-id (dsh-emacs--active-session-id))
+         (request-id (dsh-emacs--rpc-id))
          (content (dsh-protocol-prompt-content text parts))
          (payload (if dsh-emacs--buffer-subagent
                       (dsh-protocol-subagent-prompt-request
-                       dsh-emacs--buffer-subagent (dsh-emacs--rpc-id) mode text
+                       dsh-emacs--buffer-subagent request-id mode text
                        (dsh-emacs--client-time-zone))
                     (dsh-protocol-session-prompt-request
-                     session-id (dsh-emacs--rpc-id) mode content
+                     session-id request-id mode content
                      (dsh-emacs--client-time-zone)))))
     (dsh-emacs--submit-track
      (lambda (complete)
@@ -2243,18 +2244,18 @@ against); genuinely parked items keep their feedback."
        ;; `queued:' / `running:' echoes are noise the submit path's own render
        ;; already covers (see `dsh-emacs-queue--mark-submit-suppress').
        (when (null (dsh-emacs-queue-items))
-         (dsh-emacs-queue--mark-submit-suppress))
+         (dsh-emacs-queue--mark-submit-suppress request-id))
        ;; A queued message is real but its host `inbox' projection frame is still a
        ;; round trip away; show it in the Next Message row now so the send does
        ;; not feel sticky.  The host's frame or the failure branch clears it.
-       (dsh-emacs-queue--optimistic-submit-show text)
+       (dsh-emacs-queue--optimistic-submit-show text request-id)
        (dsh-emacs--rpc-async (if dsh-emacs--buffer-subagent
                                  "subagents/prompt" "session/prompt") payload
                                  complete))
      (lambda (&optional ok value)
        ;; On success the inbox projection replaces the optimistic row.
        (unless ok
-         (dsh-emacs-queue--submit-suppress-clear)
+         (dsh-emacs-queue--submit-suppress-clear request-id)
          (dsh-emacs--restore-draft message staged)
          (message "Failed to submit: %s" (dsh-emacs-rpc-error-text value)))))))
 
@@ -2295,9 +2296,10 @@ summary for delivery and echo."
   (let* ((text (dsh-emacs--prompt-text message staged))
          (session-id (dsh-emacs--active-session-id))
          (chat-p (bound-and-true-p dsh-emacs--buffer-session))
+         (request-id (dsh-emacs--rpc-id))
          (content (dsh-protocol-prompt-content text parts))
          (payload (dsh-protocol-session-prompt-request
-                   session-id (dsh-emacs--rpc-id) "queue" content
+                   session-id request-id "queue" content
                    (dsh-emacs--client-time-zone)))
          ;; This submit's own rollback record (nil for an empty message), kept
          ;; for the failure branch: the echo is tied to the submit that made it,
@@ -2314,7 +2316,7 @@ summary for delivery and echo."
                  (append dsh-emacs--pending-user-messages (list text))
                  echo-entry (dsh-emacs--render-user-message-optimistic text staged)))
          (unless (dsh-emacs-queue-items)
-           (dsh-emacs-queue--mark-submit-suppress)))
+           (dsh-emacs-queue--mark-submit-suppress request-id)))
        (unless input-consumed (dsh-emacs--clear-input))
        (dsh-emacs--rpc-async "session/prompt" payload complete))
      (lambda (&optional ok value)
@@ -2336,7 +2338,7 @@ summary for delivery and echo."
              (dsh-emacs--discard-user-message-echo echo-entry))
            (setq dsh-emacs--pending-user-messages
                  (delq text dsh-emacs--pending-user-messages))
-           (dsh-emacs-queue--submit-suppress-clear))
+           (dsh-emacs-queue--submit-suppress-clear request-id))
          (dsh-emacs--restore-draft message staged)
          (message "Failed to send: %s" (dsh-emacs-rpc-error-text value)))))))
 

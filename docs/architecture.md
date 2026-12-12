@@ -1266,8 +1266,10 @@ then, recorded by `dsh-emacs-queue--mark-submit-suppress' in
 such an item can only be claimed at the turn end and is genuinely
 parked.  The deferred path does not wait for the host's confirming frame
 to do so: `dsh-emacs-queue--optimistic-submit-show' records the
-just-submitted text as a local queue item and repaints, and the host's own
-`inbox' projection frame (or the submit-failure branch) retires it.
+just-submitted text as a local queue item and repaints. The prompt's request
+ID identifies the local preview and any suppression timer it armed. Failures,
+timeouts and claim cleanup release only the state owned by that request.
+A nonempty `inbox` projection replaces the local preview.
 An IDLE submit is not parked (the host claims it at the turn
 START), so its queue transient stays hidden even after the send path lights
 the optimistic spinner; keying this on the live spinner instead painted
