@@ -396,8 +396,8 @@
                   ((symbol-function 'dsh-emacs-queue--announce)
                    (lambda (diff) (setq events (append events diff)))))
           (dsh-emacs-queue-apply (current-buffer) 'host nil)
-          (dsh-emacs--submit-deferred "one")
-          (dsh-emacs--submit-deferred second)
+          (dsh-emacs--submit-literal "one" :mode 'queue)
+          (dsh-emacs--submit-literal second :mode 'queue)
           (let* ((reverse-p (memq order '(reversed identical)))
                  (first (if reverse-p second "one"))
                  (last (if reverse-p "one" second))
@@ -462,12 +462,12 @@
                  (lambda (_method args callback)
                    (setq request (alist-get 'requestId (alist-get 'request args))
                          reply callback))))
-        (dsh-emacs--submit-deferred "first")
+        (dsh-emacs--submit-literal "first" :mode 'queue)
         (funcall reply t nil)
         (dsh-emacs-queue-apply
          (current-buffer) 'host
          (list (dsh-emacs-test--prompt-item "a" "first" request)))
-        (dsh-emacs--submit-deferred "second")
+        (dsh-emacs--submit-literal "second" :mode 'queue)
         (dsh-emacs-queue-apply (current-buffer) 'host dsh-emacs--queue-items)
         (dsh-emacs-queue-apply (current-buffer) 'host nil)
         (should (equal (mapcar (lambda (entry) (plist-get entry :id))
@@ -523,9 +523,9 @@
           callbacks)
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (_method _args callback) (push callback callbacks))))
-        (dsh-emacs--submit-deferred "first")
+        (dsh-emacs--submit-literal "first" :mode 'queue)
         (let ((first (dsh-emacs-queue-next-item)))
-          (dsh-emacs--submit-deferred "second")
+          (dsh-emacs--submit-literal "second" :mode 'queue)
           (should (equal "second" (dsh-protocol-queue-item-text
                                    (dsh-emacs-queue-next-item))))
           (funcall (car callbacks) nil "second failed")
@@ -550,10 +550,8 @@
             callbacks)
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (_method _args callback) (push callback callbacks))))
-          (if (eq first 'plain)
-              (dsh-emacs--submit-plain "same")
-            (dsh-emacs--submit-deferred "same"))
-          (dsh-emacs--submit-deferred "same")
+          (dsh-emacs--submit-literal "same" :mode (and (eq first 'deferred) 'queue))
+          (dsh-emacs--submit-literal "same" :mode 'queue)
           (let ((preview (dsh-emacs-queue-next-item))
                 (timer (plist-get (car dsh-emacs-queue--submits) :timer)))
             (should (equal (dsh-protocol-queue-item-text preview) "same"))
@@ -584,7 +582,7 @@
           (setq-local dsh-emacs--ml-busy t)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_m _p callback) (push callback cbs))))
-            (dsh-emacs--submit-deferred "queued now")
+            (dsh-emacs--submit-literal "queued now" :mode 'queue)
             (ert-info ((format "%s" "queued-submit-previews-before-host-frame"))
               (should (let ((item (dsh-emacs-queue-next-item)))
                         (and item
@@ -603,7 +601,7 @@
               (should (string= "queued now"
                                (dsh-protocol-queue-item-text (dsh-emacs-queue-next-item)))))
             ;; A rejected submit drops the local preview with the suppression.
-            (dsh-emacs--submit-deferred "queued lost")
+            (dsh-emacs--submit-literal "queued lost" :mode 'queue)
             (ert-info ((format "%s" "queued-submit-preview-shown-again"))
               (should (plist-get (car dsh-emacs-queue--submits) :preview)))
             (should (= (length cbs) 2))
@@ -715,9 +713,7 @@
                       ((symbol-function 'dsh-emacs-queue--announce)
                        (lambda (diff) (setq events (append events diff)))))
               (dsh-emacs-queue-apply (current-buffer) 'host (and prior (list prior)))
-              (if busy
-                  (dsh-emacs--submit-deferred "mine")
-                (dsh-emacs--submit-plain "mine"))
+              (dsh-emacs--submit-prompt "mine")
               (should (stringp request))
               (when occupied
                 (should (eq prior (dsh-emacs-queue-next-item)))
@@ -739,7 +735,7 @@
 
 (ert-deftest dsh-emacs-test-queue-rejected-submit-cancels-timeout ()
   :tags '(dsh-unit)
-  (dolist (submit '(dsh-emacs--submit-plain dsh-emacs--submit-deferred))
+  (dolist (mode '(nil queue steer))
     (with-temp-buffer
       (dsh-emacs-mode)
       (setq-local dsh-emacs--buffer-session "rejected")
@@ -748,7 +744,7 @@
             reply)
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (_method _args callback) (setq reply callback))))
-          (funcall submit "rejected")
+          (dsh-emacs--submit-literal "rejected" :mode mode)
           (let ((timer (plist-get (car dsh-emacs-queue--submits) :timer)))
             (should (memq timer timer-list))
             (funcall reply nil '((code . "down")))
@@ -1279,7 +1275,7 @@
                  (lambda (method args callback)
                    (push (list method args) calls)
                    (funcall callback t nil)))
-                ((symbol-function 'dsh-emacs--submit-plain)
+                ((symbol-function 'dsh-emacs--submit-literal)
                  (lambda (message &rest args)
                    (push (cons message args) submitted))))
         (setq dsh-emacs--queue-items (list item))
@@ -1334,7 +1330,7 @@
                    (lambda (method args callback)
                      (push (list method args) calls)
                      (funcall callback t nil)))
-                  ((symbol-function 'dsh-emacs--submit-plain)
+                  ((symbol-function 'dsh-emacs--submit-literal)
                    (lambda (message &rest args)
                      (push (cons message args) submitted)
                      ;; Mirror the real path's input consumption: a submit
@@ -1805,53 +1801,34 @@
                                            (dsh-test-composer-next-row))))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
-;; Deferred submit: mode resolution (explicit / behavior fallback) and the
-;; payload mode field
-(ert-deftest dsh-emacs-test-queue-queue-deferred-mode-resolution ()
+(ert-deftest dsh-emacs-test-queue-deferred-mode-resolution ()
   :tags '(dsh-unit)
-  (let ((buf (get-buffer-create " *t-queue-deferred*"))
-        (calls nil))
-    (unwind-protect
-        (progn
-          (with-current-buffer buf
-            (setq-local dsh-emacs--buffer-session "sess-q")
-            (setq dsh-emacs--input-marker nil))
-          (let ((dsh-emacs-busy-enter-behavior 'queue))
-            (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
-                       (lambda (method params _cb)
-                         (push (list method params) calls))))
-              ;; Explicit steer
-              (with-current-buffer buf
-                (dsh-emacs--submit-deferred "redirect now" :mode 'steer))
-              ;; behavior=queue fallback
-              (with-current-buffer buf
-                (dsh-emacs--submit-deferred "line up"))
-              (let ((dsh-emacs-busy-enter-behavior 'steer))
-                (with-current-buffer buf
-                  (dsh-emacs--submit-deferred "wake up")))
-              (ert-info ((format "%s" "queue-deferred-mode-resolution"))
-                (should (= 3 (length calls)))
-                (should (equal "session/prompt" (car (nth 2 calls))))
-                (should (equal "steer"
-                               (cdr (assq 'mode
-                                          (cdr (assq 'request (cadr (nth 2 calls))))))))
-                (should (equal "queue"
-                               (cdr (assq 'mode
-                                          (cdr (assq 'request (cadr (nth 1 calls))))))))
-                (should (equal "steer"
-                               (cdr (assq 'mode
-                                          (cdr (assq 'request (cadr (nth 0 calls)))))))))
-              (ert-info ((format "%s" "queue-deferred-payload-shape"))
-                (should (equal "sess-q"
-                               (cdr (assq 'sessionId
-                                          (cdr (assq 'request (cadr (nth 0 calls))))))))
-                (should (equal "wake up"
-                               (cdr (assq 'text
-                                          (aref (cdr (assq 'content
-                                                           (cdr (assq 'request
-                                                                      (cadr (nth 0 calls))))))
-                                                0)))))))))
-      (when (buffer-live-p buf) (kill-buffer buf)))))
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess-q"
+                dsh-emacs--ml-busy t)
+    (let ((dsh-emacs-busy-enter-behavior 'queue)
+          (dsh-emacs--input-history nil)
+          (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
+          calls)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method params callback)
+                   (let ((request (alist-get 'request params)))
+                     (push (list method (alist-get 'sessionId request)
+                                 (alist-get 'mode request)
+                                 (alist-get 'text (aref (alist-get 'content request) 0)))
+                           calls))
+                   (funcall callback t nil))))
+        (dsh-emacs--submit-prompt "redirect now" nil 'steer)
+        (dsh-emacs--submit-prompt "line up")
+        (let ((dsh-emacs-busy-enter-behavior 'steer))
+          (dsh-emacs--submit-prompt "wake up"))
+        (should (equal (nreverse calls)
+                       '(("session/prompt" "sess-q" "steer" "redirect now")
+                         ("session/prompt" "sess-q" "queue" "line up")
+                         ("session/prompt" "sess-q" "steer" "wake up"))))
+        (should-not dsh-emacs--turn-awaiting)
+        (should-not dsh-emacs--pending-user-echoes)))))
 
 ;; C-c C-c dispatch: busy + behavior semantics (stop=interrupt, empty input
 ;; =interrupt, queue/steer=deferred submit)

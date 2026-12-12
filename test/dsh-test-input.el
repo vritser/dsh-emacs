@@ -297,8 +297,8 @@ input-area draft (which carries no such property) is not counted."
                    (should dsh-emacs--pending-submissions)
                    (funcall clear-input))))
         ;; The direct plain path is also used by queue Send Now.
-        (dsh-emacs--submit-plain "same text")
-        (dsh-emacs--submit-deferred "same text" :mode 'queue)
+        (dsh-emacs--submit-literal "same text")
+        (dsh-emacs--submit-literal "same text" :mode 'queue)
         (should (= (length dsh-emacs--pending-submissions) 2))
         (with-temp-buffer
           (funcall (cadr callbacks) nil '((message . "rejected")))
@@ -340,8 +340,8 @@ input-area draft (which carries no such property) is not counted."
                     (condition-case err
                         (progn
                           (pcase mode
-                            ('plain (dsh-emacs--submit-plain "text"))
-                            ('deferred (dsh-emacs--submit-deferred "text" :mode 'queue))
+                            ('plain (dsh-emacs--submit-literal "text"))
+                            ('deferred (dsh-emacs--submit-literal "text" :mode 'queue))
                             ('command (dsh-emacs--submit-dispatch "/unknown")))
                           (when (eq stage 'callback)
                             (should dsh-emacs--pending-submissions)
@@ -365,7 +365,7 @@ input-area draft (which carries no such property) is not counted."
           (with-current-buffer origin
             (dsh-emacs-mode)
             (setq-local dsh-emacs--buffer-session "pending-closed")
-            (dsh-emacs--submit-plain "text")
+            (dsh-emacs--submit-literal "text")
             (should dsh-emacs--pending-submissions))
           (kill-buffer origin)
           (with-temp-buffer
@@ -979,7 +979,7 @@ input-area draft (which carries no such property) is not counted."
 
 ;; --- Test 98p: the plain send path clears the input area on submit,
 ;; failure restores the draft, no double send on repeated presses ---
-;; Regression: `dsh-emacs--submit-plain' originally cleared the input area
+;; Regression: `dsh-emacs--submit-literal' originally cleared the input area
 ;; only in the RPC success callback --- pressing C-c C-c again during the
 ;; RPC round trip (busy still nil) would send the same message again
 ;; verbatim (double send), and the success callback's clear would wipe a
@@ -1006,7 +1006,7 @@ input-area draft (which carries no such property) is not counted."
           (insert "draft one")
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_method _params callback) (setq cb callback))))
-            (dsh-emacs--submit-plain "draft one"))
+            (dsh-emacs--submit-literal "draft one"))
           (ert-info ((format "%s" "plain-submit-clears-input-immediately"))
             (should (string-empty-p (dsh-emacs--get-input))))
           (ert-info ((format "%s" "plain-submit-echoes-before-rpc"))
@@ -1024,7 +1024,7 @@ input-area draft (which carries no such property) is not counted."
           (setq cb nil)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_method _params callback) (setq cb callback))))
-            (dsh-emacs--submit-plain "draft two"))
+            (dsh-emacs--submit-literal "draft two"))
           (insert "newer draft")
           (funcall cb nil '((error . "boom")))
           (ert-info ((format "%s" "plain-submit-failure-keeps-newer-draft"))
@@ -1042,7 +1042,7 @@ input-area draft (which carries no such property) is not counted."
           (setq cb nil)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_method _params callback) (setq cb callback))))
-            (dsh-emacs--submit-plain "draft three"))
+            (dsh-emacs--submit-literal "draft three"))
           (insert "typed during flight")
           (funcall cb t '((ok . t)))
           (ert-info ((format "%s" "plain-submit-success-keeps-newer-draft"))
@@ -1065,7 +1065,7 @@ input-area draft (which carries no such property) is not counted."
                          calls)))
                 ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore))
         (dotimes (_ 2)
-          (dsh-emacs--submit-plain "same" :history-recorded t))
+          (dsh-emacs--submit-literal "same" :history-recorded t))
         (funcall (cdar calls) t nil)
         (dsh-emacs-events--dispatch-event
          (current-buffer)
@@ -1086,7 +1086,7 @@ input-area draft (which carries no such property) is not counted."
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (_method args _callback)
                    (setq request (alist-get 'requestId (alist-get 'request args))))))
-        (dsh-emacs--submit-plain "same" :history-recorded t)
+        (dsh-emacs--submit-literal "same" :history-recorded t)
         (dsh-emacs-events--dispatch-event
          (current-buffer)
          '((type . "user/message") (seq . 1)
@@ -1117,10 +1117,10 @@ input-area draft (which carries no such property) is not counted."
                  (lambda (_method _args callback) (push callback callbacks)))
                 ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
                 ((symbol-function 'dsh-emacs-notify--post) #'ignore))
-        (dsh-emacs--submit-plain "first" :history-recorded t)
+        (dsh-emacs--submit-literal "first" :history-recorded t)
         (dsh-emacs-events--dispatch-event
          (current-buffer) '((type . "turn/start") (seq . 1)))
-        (dsh-emacs--submit-plain "later" :history-recorded t)
+        (dsh-emacs--submit-literal "later" :history-recorded t)
         ;; A turn can fail before publishing either a claim or a message.
         (dsh-emacs-events--dispatch-event
          (current-buffer) '((type . "turn/end") (seq . 2)))
@@ -1166,7 +1166,7 @@ input-area draft (which carries no such property) is not counted."
                      (emit "user/message" message))
                    (emit "turn/end"))))
             (dotimes (_ 2)
-              (dsh-emacs--submit-plain "same" :history-recorded t))
+              (dsh-emacs--submit-literal "same" :history-recorded t))
             (turn (caar calls))
             (should (equal dsh-emacs--turn-awaiting (list (caadr calls))))
             (funcall (cdar calls) t nil)
@@ -1194,8 +1194,8 @@ input-area draft (which carries no such property) is not counted."
                   ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
                   ((symbol-function 'dsh-emacs--ml-busy-set)
                    (lambda (state) (setq busy state))))
-          (dsh-emacs--submit-plain "first")
-          (dsh-emacs--submit-plain "second")
+          (dsh-emacs--submit-literal "first")
+          (dsh-emacs--submit-literal "second")
           ;; Equal IDs can survive a copy without preserving object identity.
           (setq dsh-emacs--turn-awaiting
                 (mapcar #'copy-sequence dsh-emacs--turn-awaiting))
@@ -1227,7 +1227,7 @@ input-area draft (which carries no such property) is not counted."
           (dsh-emacs--ml-busy-clear)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_m _p callback) (push callback cbs))))
-            (dsh-emacs--submit-plain "dup"))
+            (dsh-emacs--submit-literal "dup"))
           (ert-info ((format "%s" "echo-consume-setup"))
             (should (= 1 (dsh-emacs-test--user-echo-count "dup")))
             (should (= 1 (length dsh-emacs--pending-user-echoes))))
@@ -1247,7 +1247,7 @@ input-area draft (which carries no such property) is not counted."
           (setq cbs nil)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_m _p callback) (push callback cbs))))
-            (dsh-emacs--submit-plain "dup"))
+            (dsh-emacs--submit-literal "dup"))
           (ert-info ((format "%s" "echo-consume-second-echo"))
             (should (= 2 (dsh-emacs-test--user-echo-count "dup"))))
           (funcall (car cbs) nil '((error . "boom")))
@@ -1276,9 +1276,9 @@ input-area draft (which carries no such property) is not counted."
           (dsh-emacs--ml-busy-clear)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_m _p callback) (push callback cbs))))
-            (dsh-emacs--submit-plain "dup")
+            (dsh-emacs--submit-literal "dup")
             (setq first-entry (car dsh-emacs--pending-user-echoes))
-            (dsh-emacs--submit-plain "dup")
+            (dsh-emacs--submit-literal "dup")
             (setq second-entry (cadr dsh-emacs--pending-user-echoes)))
           (ert-info ((format "%s" "echo-identity-setup"))
             (should (= 2 (length dsh-emacs--pending-user-echoes)))

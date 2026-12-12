@@ -1283,6 +1283,12 @@ See [decision 195](../postmortem/195-overlapping-inbox-claims.md).
 
 ### Transcript confirmation and completion
 
+`dsh-emacs--submit-dispatch` resolves commands and delivery mode after
+uploads. `dsh-emacs--submit-literal` owns the prompt request ID, input
+history, HTTP submission and rollback for both immediate and deferred
+delivery. Deferred prompts preview in the queue. Only immediate prompts
+in a chat await a turn and can start the running indicator on acceptance.
+
 Plain prompts appear immediately in the transcript. Each entry in
 `dsh-emacs--pending-user-echoes` holds a request ID and rollback markers.
 Only a `user/message` with that `source.rpcId` confirms the echo, even

@@ -2060,35 +2060,13 @@ submit uploads it again and never reuses a spent receipt."
 (defun dsh-emacs--submit-prompt (message &optional attachments mode)
   "Submit MESSAGE to the current session.
 
-Non-nil MODE (\"queue\" or \"steer\") submits the message into a
-RUNNING turn's inbox instead of starting one — the deferred path of
-`dsh-emacs--submit-deferred', which neither renders a transcript card
-nor touches the spinner.  With MODE nil while the session is already
-busy, the configured `dsh-emacs-busy-enter-behavior' picks the mode;
-with `stop' the deferred path is never taken (`C-c C-c' interrupts
-before reaching this function).
+MODE requests deferred delivery (`queue' or `steer').  Otherwise resolve
+busy behavior after any upload.  Deferred slash commands are literal input.
+A leading ! without ATTACHMENTS runs locally even during a turn.
 
-Lines without attachments starting with \"!<command>\" (e.g. \"!git status\") are
-client-side shell commands (see `dsh-emacs-shell-submit'): they run
-locally on this machine, independent of the session's busy state or
-even the server, and NEVER reach the model or `commands.execute'.
-When ATTACHMENTS is non-nil, a leading ! is ordinary caption text and
-the attachments are sent to the model.
-Slash-command lines (leading \"/name\") are routed to `commands.execute'
-instead of the model: the host admits only registered commands, and an
-admission miss falls back to sending the line as an ordinary message
-(the same semantics as dsh web).  Other lines go through
-`dsh-emacs--submit-plain' unchanged.
-
-ATTACHMENTS, when given, is a list of staged attachment entries: an
-image alist \((mediaType . M) (data . B64) (name? . N)), or a local file
-entry \((file . PATH) (name . N) (bytes . B)).  An image's bytes ride the
-prompt inline; a file's bytes are uploaded to the host first and the
-prompt carries the returned one-time receipt (see
-`dsh-emacs--upload-file' and RPC reference §4.17), so this function may
-return before anything reaches the model.  A prompt carrying attachments
-is not recorded for `M-p' recall: every submit path skips it."
-
+Image bytes travel inline.  Upload staged files before dispatch so the
+prompt can include their receipts.  Keep the original draft for rollback
+and exclude attachment-bearing messages from text-only recall."
   (dsh-emacs-subagent-require 'send)
   (when (and dsh-emacs--buffer-subagent attachments)
     (user-error "Attachments are unavailable in subagent conversations"))
@@ -2126,25 +2104,19 @@ from — the rollback record of this submit.  INPUT-CONSUMED means the
 upload already cleared the original draft; subsequent edits belong to
 another message.  This is the routing body of `dsh-emacs--submit-prompt'
 once every staged file has become a receipt."
-  (let ((command (and (null parts) (dsh-emacs-shell-parse message))))
+  (let* ((shell (and (null parts) (dsh-emacs-shell-parse message)))
+         (delivery (or mode
+                       (and dsh-emacs--buffer-subagent 'queue)
+                       (and (not shell)
+                            (not (eq dsh-emacs-busy-enter-behavior 'stop))
+                            (dsh-emacs--busy-p)
+                            dsh-emacs-busy-enter-behavior))))
     (cond
-     (dsh-emacs--buffer-subagent
-      (when (or command (dsh-emacs-command-parse message))
-        (user-error "Commands are unavailable in subagent conversations"))
-      (dsh-emacs--submit-deferred
-       message :parts parts :mode (or mode 'queue) :staged staged
-       :input-consumed input-consumed))
-     ;; A `!' line with no attachments is a local action;
-     ;; attachment captions do not go to the shell.
-     (command
-      (dsh-emacs-shell-submit message command))
-     ((or mode
-          (and (dsh-emacs--busy-p)
-               (not (eq dsh-emacs-busy-enter-behavior 'stop))))
-      (dsh-emacs--submit-deferred
-       message :parts parts :mode mode :staged staged
-       :input-consumed input-consumed))
-     ((dsh-emacs-command-parse message)
+     ((and dsh-emacs--buffer-subagent
+           (or shell (dsh-emacs-command-parse message)))
+      (user-error "Commands are unavailable in subagent conversations"))
+     (shell (dsh-emacs-shell-submit message shell))
+     ((and (not delivery) (dsh-emacs-command-parse message))
       (let ((session-id (dsh-emacs--active-session-id)) temp-id)
         (dsh-emacs--submit-track
          (lambda (complete)
@@ -2167,161 +2139,74 @@ once every staged file has become a receipt."
             ;; An admission miss falls back to literal text.  The original
             ;; draft is consumed and the input history already recorded.
             ((not execution)
-             (dsh-emacs--submit-plain
+             (dsh-emacs--submit-literal
               message :parts parts :staged staged
               :history-recorded t :input-consumed t)))))))
-     (t (dsh-emacs--submit-plain
-         message :parts parts :staged staged
+     (t (dsh-emacs--submit-literal
+         message :parts parts :staged staged :mode delivery
          :input-consumed input-consumed)))))
 
-(defun dsh-emacs--prompt-text (message staged)
-  "Build the outgoing caption without changing the draft used for rollback."
-  (let ((text (string-trim message)))
-    (if (and staged (string-empty-p text))
-        (dsh-emacs--attachments-summary staged)
-      text)))
+(cl-defun dsh-emacs--submit-literal
+    (message &key mode parts staged history-recorded input-consumed)
+  "Send MESSAGE and resolved PARTS without interpreting commands.
+A non-nil MODE (`queue' or `steer') previews the message in the inbox.
+With nil MODE, echo it in the transcript and await the turn in this chat.
+Both immediate and queued input use queue delivery on the wire.
 
-(cl-defun dsh-emacs--submit-deferred
-    (message &key parts mode staged input-consumed)
-  "Submit MESSAGE into the running turn's inbox as MODE.
-MODE is `queue' (line up as the next turn) or `steer' (wake the running
-agent before its next step); nil means resolve from
-`dsh-emacs-busy-enter-behavior'.  The wire call is `session/prompt' with
-the mode field.  Unlike `dsh-emacs--submit-plain' this renders NO
-optimistic transcript card and does not touch the spinner: the item is
-not part of the conversation until the host claims it (the durable
-`user/message' event renders then), and the queue/steer feedback rides
-the `inbox' projection frame the host pushes on the splice.  PARTS is the
-resolved attachment list `dsh-emacs--submit-dispatch' carries (wire
-content parts), STAGED the entries it was resolved from, for draft
-rollback.  INPUT-CONSUMED skips clearing a draft already consumed before
-uploading; the host admits images by the session's current model at claim
-time.  Slash lines are NOT routed to `commands.execute' here — busy input
-is queued as literal text, the same semantics as dsh web's busyEnter.  A
-prompt carrying attachments is not recorded for `M-p' recall.
-MESSAGE stays unchanged for recovery.  A blank caption uses the attachment
-summary for delivery.
-With nothing already pending in the mirror, the submit arms
-`dsh-emacs-queue--track-submit': the splice+claim transient of
-this own message gets no `queued:' / `running:' echo (nothing to order
-against); genuinely parked items keep their feedback."
-
-  (dsh-emacs-subagent-require 'send)
+STAGED supplies display metadata and the original attachments for rollback.
+HISTORY-RECORDED and INPUT-CONSUMED preserve work already done by a slash
+command, upload or queue action, including a newer draft."
+  (dsh-emacs-subagent-require (if mode 'send 'mutate))
   (when (and dsh-emacs--buffer-subagent parts)
     (user-error "Attachments are unavailable in subagent conversations"))
-  (let* ((text (dsh-emacs--prompt-text message staged))
-         (mode (pcase mode
-                 ((or "queue" "steer") mode)
-                 ((or 'queue 'steer) (symbol-name mode))
-                 ('stop "queue")
-                 (_ (if (eq dsh-emacs-busy-enter-behavior 'steer) "steer" "queue"))))
-         (session-id (dsh-emacs--active-session-id))
+  (let* ((session-id (dsh-emacs--active-session-id))
+         (child dsh-emacs--buffer-subagent)
+         (immediate (and (not mode) dsh-emacs--buffer-session))
+         (caption (string-trim message))
+         (text (if (and staged (string-empty-p caption))
+                   (dsh-emacs--attachments-summary staged)
+                 caption))
          (request-id (dsh-emacs--rpc-id))
-         (content (dsh-protocol-prompt-content text parts))
-         (payload (if dsh-emacs--buffer-subagent
+         (delivery (if (member mode '(steer "steer")) "steer" "queue"))
+         (zone (dsh-emacs--client-time-zone))
+         (payload (if child
                       (dsh-protocol-subagent-prompt-request
-                       dsh-emacs--buffer-subagent request-id mode text
-                       (dsh-emacs--client-time-zone))
+                       child request-id delivery text zone)
                     (dsh-protocol-session-prompt-request
-                     session-id request-id mode content
-                     (dsh-emacs--client-time-zone)))))
+                     session-id request-id delivery
+                     (dsh-protocol-prompt-content text parts) zone)))
+         echo)
     (dsh-emacs--submit-track
      (lambda (complete)
-       ;; Same web-style feel as the immediate path: the draft leaves the
-       ;; input area and lands in history right away, before the RPC settles.
-       (unless parts
-         (dsh-emacs--push-input-history text))
-       (unless input-consumed (dsh-emacs--clear-input))
-       ;; Show the local preview before either the HTTP reply or the splice.
-       (dsh-emacs-queue--track-submit request-id text)
-       (dsh-emacs--rpc-async (if dsh-emacs--buffer-subagent
-                                 "subagents/prompt" "session/prompt") payload
-                                 complete))
-     (lambda (&optional ok value)
-       ;; On success the inbox projection replaces the optimistic row.
-       (unless ok
-         (dsh-emacs-queue--retire-submit request-id)
-         (dsh-emacs--restore-draft message staged)
-         (message "Failed to submit: %s" (dsh-emacs-rpc-error-text value)))))))
-
-(cl-defun dsh-emacs--submit-plain
-    (message &key parts staged history-recorded input-consumed)
-  "Submit MESSAGE (a plain string) to the current session.
-
-PARTS, when given, is the resolved attachment list
-`dsh-emacs--submit-dispatch' carries: tagged wire content parts
-\(`{type: \"image\", …}' with inline bytes, `{type: \"file\", receiptId}'),
-appended to `content' after the caption — there is no top-level
-attachment field on `session/prompt'.  STAGED is the staged attachment
-list those parts were resolved from, kept for the failure branch's draft
-restore (a re-submit re-uploads a staged file).  The optimistic echo is
-built from STAGED, so a file attachment shows its name and size before
-the host's durable reference arrives.
-On submission, echo non-empty text and record text-only prompts for recall.
-On acceptance the spinner lights up while the run is still awaited (a fast run
-that already finished on the stream before the callback repeats must not
-re-light it), and the watchdog starts.  Non-nil
-HISTORY-RECORDED skips recording text already saved by a slash command or
-an idle queue send.
-INPUT-CONSUMED means the original draft was already cleared; leave any
-subsequent input alone.
-Submitting with an empty queue arms
-`dsh-emacs-queue--track-submit': the host's append+claim splice of
-this prompt (the wire has no direct mode) is rendered directly and
-silently, without the `queued:' / `running:' flashes.
-The draft leaves the input area at submit time — the same web-style feel
-as the command and deferred paths — so a second submit keypress during
-the RPC round-trip reads an empty input instead of sending the message
-twice; on a transport failure the draft is restored only when both the
-input and staged attachments are empty (a newer draft is left alone).
-MESSAGE stays unchanged for recovery.  A blank caption uses the attachment
-summary for delivery and echo."
-
-  (dsh-emacs-subagent-require 'mutate)
-  (let* ((text (dsh-emacs--prompt-text message staged))
-         (session-id (dsh-emacs--active-session-id))
-         (chat-p (bound-and-true-p dsh-emacs--buffer-session))
-         (request-id (dsh-emacs--rpc-id))
-         (content (dsh-protocol-prompt-content text parts))
-         (payload (dsh-protocol-session-prompt-request
-                   session-id request-id "queue" content
-                   (dsh-emacs--client-time-zone)))
-         ;; This submit's own rollback record (nil for an empty message), kept
-         ;; for the failure branch: the echo is tied to the submit that made it,
-         ;; not re-found by text.
-         (echo-entry nil))
-    (dsh-emacs--submit-track
-     (lambda (complete)
-       ;; Register before starting HTTP.  The stream can deliver the echo
-       ;; or even end the turn before the admission callback runs.
        (unless (or history-recorded parts)
          (dsh-emacs--push-input-history text))
-       (when chat-p
+       ;; The stream may confirm the echo or end the turn before HTTP returns.
+       (when immediate
          (push request-id dsh-emacs--turn-awaiting)
          (unless (string-empty-p text)
-           (setq echo-entry
-                 (dsh-emacs--render-user-message-optimistic request-id text staged)))
+           (setq echo (dsh-emacs--render-user-message-optimistic
+                       request-id text staged)))
          (dsh-emacs-queue--track-submit request-id))
        (unless input-consumed (dsh-emacs--clear-input))
-       (dsh-emacs--rpc-async "session/prompt" payload complete))
+       (when mode (dsh-emacs-queue--track-submit request-id text))
+       (dsh-emacs--rpc-async
+        (if child "subagents/prompt" "session/prompt") payload complete))
      (lambda (&optional ok value)
-       ;; submit-track delivers exactly once in the live originating buffer.
-       (if ok
-           (when chat-p
-             (when (member request-id dsh-emacs--turn-awaiting)
-               (dsh-emacs--ml-busy-set t))
-             (dsh-emacs-render--follow-stream)
-             (dsh-emacs-events-ensure-follow))
-         (when chat-p
+       (cond
+        ((not ok)
+         (when immediate
            (setq dsh-emacs--turn-awaiting
                  (delete request-id dsh-emacs--turn-awaiting))
-           ;; Remove only this exact echo.  A canonical user message may
-           ;; have already retired it, including for repeated identical text.
-           (when echo-entry
-             (dsh-emacs--retire-user-message-echo echo-entry t))
-           (dsh-emacs-queue--retire-submit request-id))
+           (when echo (dsh-emacs--retire-user-message-echo echo t)))
+         (dsh-emacs-queue--retire-submit request-id)
          (dsh-emacs--restore-draft message staged)
-         (message "Failed to send: %s" (dsh-emacs-rpc-error-text value)))))))
+         (message (if mode "Failed to submit: %s" "Failed to send: %s")
+                  (dsh-emacs-rpc-error-text value)))
+        (immediate
+         (when (member request-id dsh-emacs--turn-awaiting)
+           (dsh-emacs--ml-busy-set t))
+         (dsh-emacs-render--follow-stream)
+         (dsh-emacs-events-ensure-follow)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  Permission, input history and chat commands

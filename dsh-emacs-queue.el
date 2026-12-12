@@ -46,7 +46,7 @@
 ;; declare-function at runtime, avoiding a top-level require cycle.
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--busy-p "dsh-emacs" ())
-(declare-function dsh-emacs--submit-plain "dsh-emacs" (message &rest args))
+(declare-function dsh-emacs--submit-literal "dsh-emacs" (message &rest args))
 (declare-function dsh-emacs--submit-track "dsh-emacs" (start callback))
 (declare-function dsh-emacs--push-input-history "dsh-emacs-input" (text))
 (declare-function dsh-emacs-composer-render "dsh-emacs-composer" ())
@@ -395,7 +395,7 @@ read-only, so a child conversation rejects here before any removal too."
        item 'delete :after-delete
        (lambda ()
          (when (equal session dsh-emacs--buffer-session)
-           (dsh-emacs--submit-plain
+           (dsh-emacs--submit-literal
             text :input-consumed t :history-recorded t))))))))
 
 (defun dsh-emacs-queue--label (item)
