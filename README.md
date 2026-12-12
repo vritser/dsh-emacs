@@ -57,7 +57,9 @@ Set `dsh-emacs-session-recents-show-workspace` to nil to hide workspace labels.
 Press `RET` to open a session, `c` to create one, and `TAB` to fold a group
 or expand available subagents.
 From a local project, the command locates its existing workspace; from a chat,
-it locates that session. New sessions open an editable draft while connecting.
+it locates that session. New sessions open an editable draft during ordinary startup.
+During an explicit connect or service switch, wait for initialization to
+finish before opening or creating a chat.
 Opening an existing session in a fresh chat buffer completes only the latest
 human round (a turn with a user-authored message), fetching extra pages for a
 long round without moving your draft cursor. `C-c C-o` cancels an in-progress

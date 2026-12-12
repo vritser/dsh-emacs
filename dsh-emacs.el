@@ -789,6 +789,12 @@ clearing the draft, using the last session identity confirmed by the server."
               (dsh-emacs-server-ensure-async
                (lambda (reason) (step #'ready reason))))))))
 
+(defun dsh-emacs--require-chat-connection ()
+  "Reject new chat buffers while an explicit connection can still fail."
+  (when (eq dsh-emacs--connection-status 'connecting)
+    (user-error "The dsh connection is still initializing"))
+  (dsh-emacs--server-capture-owner))
+
 ;;;###autoload
 (defun dsh-emacs-new-session (&optional cwd workspace-id preset)
   "Open an editable draft and create its session asynchronously.
@@ -808,6 +814,7 @@ may still appear in the session list.  Return the draft buffer."
          (if current-prefix-arg
              (dsh-emacs--read-preset dsh-emacs-default-preset)
            dsh-emacs-default-preset)))
+  (dsh-emacs--require-chat-connection)
   (let ((dir (dsh-emacs--absolute-cwd cwd))
         (buf (generate-new-buffer "dsh-new-session"))
         (server (dsh-emacs--server-base-url))
@@ -995,7 +1002,7 @@ applies only to that initialization; a live buffer was addressed when it
 was created.  Reopening never reconnects a live buffer; use
 \\[dsh-emacs-refresh] to force a resync."
   (interactive)
-  (dsh-emacs--server-capture-owner)
+  (dsh-emacs--require-chat-connection)
   (when (and address
              (equal (dsh-protocol-subagent-address-mode address) "external"))
     (user-error "External subagents have no local conversation"))

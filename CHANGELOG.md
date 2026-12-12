@@ -47,6 +47,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Protect drafts during service switches.** Opening or creating a chat
+  is blocked until an explicit connection succeeds, so a failed connection
+  cannot discard a newly opened draft.
+  (rationale: [postmortem/193](postmortem/193-chat-ownership.md))
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

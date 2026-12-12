@@ -2,6 +2,23 @@
 ;; Package-Requires: ((emacs "28.1"))
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-connection-blocks-chat-until-ready ()
+  :tags '(dsh-unit)
+  (dsh-test--connection-environment
+   (lambda ()
+     (save-window-excursion
+       (cl-letf (((symbol-function 'url-retrieve)
+                  (lambda (&rest _) (generate-new-buffer " *auth*")))
+                 ((symbol-function 'dsh-emacs-server-ensure-async) #'ignore)
+                 ((symbol-function 'dsh-emacs-server-ensure) #'ignore)
+                 ((symbol-function 'dsh-emacs--activate-chat-buffer) #'ignore))
+         (dsh-emacs-connect "http://a.example")
+         (should-error (dsh-emacs-new-session "/tmp" "ws") :type 'user-error)
+         (should-error (dsh-emacs-open-session "pending") :type 'user-error)
+         (should-not (dsh-emacs--connection-buffers))
+         (dsh-emacs--connection-finish dsh-emacs--connection-attempt 'timeout)
+         (should (eq dsh-emacs--connection-status 'failed)))))))
+
 (ert-deftest dsh-emacs-test-connection-rejects-unsent-content ()
   :tags '(dsh-unit)
   (with-temp-buffer

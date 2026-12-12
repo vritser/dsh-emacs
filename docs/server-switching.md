@@ -29,6 +29,10 @@ while disconnected; integrations continue to use `dsh-emacs-connect`.
 A pending connection or unfinished cleanup must settle before another
 connection can start.
 
+While an explicit connection is initializing, opening or creating a chat
+reports a user error. Retry once the connection succeeds. This keeps drafts
+out of the cleanup path for a failed connection.
+
 Disconnect refuses while there is unsent text, a recalled draft, staged
 attachments, session creation, a pending submission/upload or other server
 write, a running local shell command, an active minibuffer/question/approval,
