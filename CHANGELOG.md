@@ -51,6 +51,9 @@ minor) and stay undated until the release is cut.
 - **Retry command and skill discovery.** Interrupted requests and closed chats
   release their catalog lookups so the next completion can fetch again.
 
+- **Recover subagent lists after startup errors.** Refresh can retry both
+  parent availability and child conversations after a request fails to start.
+
 - **Protect drafts during service switches.** Opening or creating a chat
   is blocked until an explicit connection succeeds, so a failed connection
   cannot discard a newly opened draft.

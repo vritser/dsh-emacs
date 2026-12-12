@@ -4,6 +4,27 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-subagent-retry-aborted-cold-reads ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (dsh-emacs--subagent-host-live t)
+        (dsh-emacs--subagent-summary-request nil)
+        calls)
+    (cl-letf (((symbol-function 'dsh-emacs-subagent--changed) #'ignore)
+              ((symbol-function 'dsh-emacs--rpc-async)
+               (lambda (method _args _callback)
+                 (push method calls)
+                 (error "offline"))))
+      (dotimes (_ 2)
+        (should-error (dsh-emacs-subagent-refresh "s"))
+        (should-error (dsh-emacs-subagent--refresh-summaries))
+        (let ((state (gethash "s" dsh-emacs--subagent-catalogs)))
+          (should (eq (plist-get state :state) 'error))
+          (should-not (plist-get state :request)))
+        (should-not dsh-emacs--subagent-summary-request))
+      (should (equal calls '("session/list" "session/projections"
+                             "session/list" "session/projections"))))))
+
 ;; A repeated summary updates live facts without discarding projection cells.
 (ert-deftest dsh-emacs-test-subagent-subagent-summary-upsert-preserves-projections ()
   :tags '(dsh-unit)

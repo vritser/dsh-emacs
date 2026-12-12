@@ -114,10 +114,10 @@ Return non-nil when stored cells or read state change, notifying their views."
         (puthash id state dsh-emacs--subagent-catalogs)
         (dsh-emacs-subagent--changed)
         (with-current-buffer (get-buffer-create " *dsh-subagent-state*")
-          (dsh-emacs--rpc-async
+          (dsh-emacs--rpc-cache-read
            "session/projections"
            (dsh-protocol-subagent-projections-request id)
-           (lambda (ok value)
+           (lambda (ok value _abandoned)
              (let ((current (gethash id dsh-emacs--subagent-catalogs)))
                (when (and (= (car token) dsh-emacs--subagent-generation)
                           (eq token (plist-get current :request)))
@@ -161,9 +161,9 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
                dsh-emacs--subagent-catalogs)
       (setq dsh-emacs--subagent-summary-request token)
       (with-current-buffer (get-buffer-create " *dsh-subagent-state*")
-        (dsh-emacs--rpc-async
+        (dsh-emacs--rpc-cache-read
          "session/list" (dsh-protocol-session-list-request)
-         (lambda (ok value)
+         (lambda (ok value _abandoned)
            (when (eq token dsh-emacs--subagent-summary-request)
              (setq dsh-emacs--subagent-summary-request nil)
              (if (not ok)
