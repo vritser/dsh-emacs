@@ -427,6 +427,14 @@ drop any pending burst repaint, so our own actions stay instantaneous."
   (or (dsh-emacs--active-session-id)
       (user-error "No session is open")))
 
+(defun dsh-emacs-queue--current-item (item)
+  "Return the current copy of ITEM if it still matches the user's selection."
+  (let ((current (dsh-emacs-queue--find-id
+                  dsh-emacs--queue-items (dsh-protocol-queue-item-id item))))
+    (unless (equal current item)
+      (user-error "The selected queue item has changed or disappeared"))
+    current))
+
 (defun dsh-emacs-queue--update (item-id action &optional on-error on-success)
   "Send one `session/updateQueue' call for ITEM-ID with ACTION.
 ACTION is the wire action alist (e.g. ((kind . \"remove\"))).  ON-ERROR
@@ -457,7 +465,7 @@ the instant the RPC succeeds, without waiting for the frame round-trip."
 
 (defun dsh-emacs-queue--delete (item &optional after-delete)
   "Remove ITEM and run AFTER-DELETE on success in the originating chat."
-  (let ((id (dsh-protocol-queue-item-id item)))
+  (let ((id (dsh-protocol-queue-item-id (dsh-emacs-queue--current-item item))))
     (push id dsh-emacs--queue-deleted)
     (dsh-emacs-queue--update
      id (dsh-protocol-queue-remove-action)
@@ -484,37 +492,42 @@ confirming `inbox' projection frames arrive.  The id joins the
 deleted-suppression list so the transient removal frame is never
 announced as a consumption (`running'); the `steering' feedback still
 rides the re-insertion frame's diff (the mirror is cleared in between)."
-  (let ((id (dsh-protocol-queue-item-id item)))
+  (let* ((current (dsh-emacs-queue--current-item item))
+         (id (dsh-protocol-queue-item-id current)))
     (dsh-emacs-queue--update
      id (dsh-protocol-queue-steer-action)
      nil
      (lambda (_value)
-       (push id dsh-emacs--queue-deleted)
-       (setq dsh-emacs--queue-items
-             (mapcar (lambda (it)
-                       (if (equal id (dsh-protocol-queue-item-id it))
-                           (progn
-                             (setf (dsh-protocol-queue-item-placement it)
-                                   'steering)
-                             it)
-                         it))
-                     dsh-emacs--queue-items))
-       (dsh-emacs-queue--refresh-ui)))))
+       ;; The removal belongs to the ID even if the host refreshed its text.
+       ;; Once already steering or gone, no transient removal is pending.
+       (when-let* ((latest (dsh-emacs-queue--find-id dsh-emacs--queue-items id))
+                   ((eq (dsh-protocol-queue-item-placement latest) 'queued)))
+         (cl-pushnew id dsh-emacs--queue-deleted :test #'equal)
+         (when (eq current latest)
+           (let ((updated (copy-dsh-protocol-queue-item current)))
+             (setf (dsh-protocol-queue-item-placement updated) 'steering)
+             (setq dsh-emacs--queue-items
+                   (cl-substitute updated current dsh-emacs--queue-items :test #'eq)))
+           (dsh-emacs-queue--refresh-ui)))))))
 
 (defun dsh-emacs-queue--edit (item new-text)
   "Replace ITEM's text with NEW-TEXT (kind edit, text blocks only).
 On success the mirror is updated optimistically so the hint shows the
 edited preview at once; the confirming frame overwrites the mirror."
-  (let ((id (dsh-protocol-queue-item-id item)))
+  (let ((current (dsh-emacs-queue--current-item item)))
     (dsh-emacs-queue--update
-     id
+     (dsh-protocol-queue-item-id current)
      (dsh-protocol-queue-edit-action new-text)
      nil
      (lambda (_value)
-       (dolist (it dsh-emacs--queue-items)
-         (when (equal id (dsh-protocol-queue-item-id it))
-           (setf (dsh-protocol-queue-item-text it) new-text)))
-       (dsh-emacs-queue--refresh-ui)))))
+       ;; A projection or another successful action replaces the struct.
+       ;; Never overwrite that replacement with this older callback.
+       (when (memq current dsh-emacs--queue-items)
+         (let ((updated (copy-dsh-protocol-queue-item current)))
+           (setf (dsh-protocol-queue-item-text updated) new-text)
+           (setq dsh-emacs--queue-items
+                 (cl-substitute updated current dsh-emacs--queue-items :test #'eq)))
+         (dsh-emacs-queue--refresh-ui))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Management UI: C-c C-q (completing-read, Vertico/Ivy/Helm compatible)
@@ -533,6 +546,7 @@ untouched.  Reject non-text items while idle, before removing anything: the
 text-only submit cannot preserve their attachments.  Subagent queues are
 read-only, so a child conversation rejects here before any removal too."
   (dsh-emacs-subagent-require 'mutate)
+  (setq item (dsh-emacs-queue--current-item item))
   (cond
    ((eq (dsh-protocol-queue-item-placement item) 'steering)
     (message "Already steering"))
@@ -565,6 +579,8 @@ read-only, so a child conversation rejects here before any removal too."
   (when (y-or-n-p (format "Delete all %d pending item%s? "
                           (length items)
                           (if (= (length items) 1) "" "s")))
+    ;; Validate the whole selection before issuing the first removal.
+    (mapc #'dsh-emacs-queue--current-item items)
     (dolist (item items)
       (dsh-emacs-queue--delete item))))
 

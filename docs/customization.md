@@ -538,6 +538,8 @@ an item with attachments while idle reports an error and leaves it queued.
 completion frontend's normal navigation. `RET` or `C-c s` sends the selected
 entry now, `C-c e` edits it, `C-c d` deletes it, and `C-c x` deletes the whole
 queue after confirmation. The last action needs no matching entry.
+If an item changes or disappears during selection or editing, reopen the
+menu to review the latest queue before trying again.
 
 When idle, sending now saves the text in input history before removing the
 queued item. If the send fails, use `M-p` in the original chat to recall the

@@ -502,14 +502,12 @@ bubble with two text lines, tinted with `dsh-emacs-composer-next-face` from
 `dsh-emacs-color-queue` / `dsh-emacs-color-queue-dark`) followed by the
 folded preview in the muted `dsh-emacs-composer-next-body-face`, or `≡ …` as a
 text fallback when Emacs lacks SVG. Like the Goal Row and editable `❯` line,
-it uses the buffer background. One
-space after the preview text carries a compact action cluster, one space apart,
-whose text-region keymaps run the queue's own item verbs on the previewed
-message: the up arrow (`IconSendOutlineRegular`) → `dsh-emacs-queue--send-now`
-\(steer into the running turn, or submit text-only items literally while idle), `IconEditOutline16` →
-`dsh-emacs-queue--edit` after a `read-string` (present only while
-`dsh-protocol-queue-item-text-only`, since the edit RPC answers with text
-blocks), and `IconTrashOutline16` → `dsh-emacs-queue--delete`. The queue owner
+it uses the buffer background. The action cells share the queue manager's
+commands. The up arrow calls `dsh-emacs-queue--send-now`, which steers a
+running turn or submits text literally while idle. The edit cell calls
+`dsh-emacs-queue--edit-item` to read the replacement. It appears only for
+text-only items because editing replaces the whole content. The trash
+cell calls `dsh-emacs-queue--delete`. The queue owner
 rejects idle send-now for non-text items before any removal RPC. For text,
 it records input history before removal and tracks the queue update through
 `dsh-emacs--submit-track`. Only the originating session can continue with
@@ -1237,11 +1235,17 @@ order and the transient gate: steering (next-step) takes priority over queued
 the fallback (`dsh-emacs-queue--optimistic-submit') so the row appears with
 the keystroke, not one round trip later. Composer owns its queue glyph, width
 fitting and buffer geometry.
-Our steer/delete/edit RPCs still update the mirror optimistically on success,
-so Composer refreshes immediately. Queue-triggered repaints
-are coalesced per frame burst with the existing zero-delay timer, preserving
-transient suppression. The manager uses one list: RET or `C-c s` sends now,
-`C-c e` edits, `C-c d` deletes, and `C-c x` deletes all after confirmation.
+
+The manager and inline controls validate the selected item against the
+current mirror by ID and value, including after minibuffer input. A changed
+selection stops the operation. On successful edit or steer, the client
+replaces the original struct for immediate feedback only if that exact
+object is still present. A newer projection takes precedence. If the
+steered ID is still queued, its temporary removal stays silent even after
+a refresh. The following steering event and eventual consumption still
+produce feedback. Delete removes the confirmed ID.
+The manager uses RET or `C-c s` to send now,
+`C-c e` to edit, `C-c d` to delete, and `C-c x` to delete all after confirmation.
 `context` items (host-injected next-step content) are mirrored but never
 counted, previewed, or listed; `steering` items count and list, and — as the
 next thing the host injects — head the preview.

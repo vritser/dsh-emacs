@@ -48,6 +48,14 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Reject outdated queue selections.** If a message changes or disappears
+  while you choose an action, the client stops before sending, editing or
+  removing the selected item.
+
+- **Keep newer queue updates visible.** Late edit and steer replies leave
+  newer server updates intact. Steering a refreshed message no longer
+  announces it as running during the move.
+
 - **Recall rejected text with `M-p`.** Plain prompts stay in submission order
   even when replies arrive out of order. A failed send leaves a newer draft
   and the running indicator for another accepted send intact.

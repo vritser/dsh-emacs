@@ -54,8 +54,8 @@
                   (string &optional references))
 (declare-function dsh-emacs-queue-next-item "dsh-emacs-queue" ())
 (declare-function dsh-emacs-queue--send-now "dsh-emacs-queue" (item))
-(declare-function dsh-emacs-queue--edit "dsh-emacs-queue" (item new-text))
-(declare-function dsh-emacs-queue--delete "dsh-emacs-queue" (item))
+(declare-function dsh-emacs-queue--edit-item "dsh-emacs-queue" (item))
+(declare-function dsh-emacs-queue--delete "dsh-emacs-queue" (item &optional after-delete))
 (defvar dsh-emacs--input-marker)
 (defvar dsh-emacs-queue--optimistic-submit)
 (defvar-local dsh-emacs--composer-goal-pending nil
@@ -501,12 +501,7 @@ click runs the same queue verb the `C-c C-q' manager binds to `C-c s',
           (dsh-emacs-composer--action-cell
            "✎" dsh-emacs-composer--edit-svg 'dsh-emacs-composer-next-action-face
            "Edit queued message · C-c C-q e"
-           (lambda ()
-             (interactive)
-             (let ((text (read-string "Edit queued message: "
-                                      (dsh-protocol-queue-item-text item))))
-               (unless (string-empty-p (string-trim text))
-                 (dsh-emacs-queue--edit item text)))))))
+           (lambda () (interactive) (dsh-emacs-queue--edit-item item)))))
     ('delete
      (dsh-emacs-composer--action-cell
       "✕" dsh-emacs-composer--clear-svg 'dsh-emacs-composer-next-action-face
