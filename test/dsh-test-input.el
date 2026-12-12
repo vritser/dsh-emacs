@@ -1052,6 +1052,75 @@ input-area draft (which carries no such property) is not counted."
           (dsh-emacs--ml-busy-clear))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest dsh-emacs-test-input-stream-confirmation-survives-lost-reply ()
+  :tags '(dsh-unit)
+  (dolist (order '(before-end after-end))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "lost-reply")
+      (let (id reply notices)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method args callback)
+                     (setq reply callback
+                           id (alist-get 'requestId (alist-get 'request args)))))
+                  ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
+                  ((symbol-function 'dsh-emacs-notify--post)
+                   (lambda (_session text) (push text notices))))
+          (dsh-emacs--submit-literal "sent" :history-recorded t)
+          (dsh-emacs-events--dispatch-event
+           (current-buffer) '((type . "turn/start") (seq . 1)))
+          (dsh-emacs-events--dispatch-event
+           (current-buffer)
+           `((type . "user/message") (seq . 2)
+             (data . ((source . ((kind . "user") (rpcId . ,(copy-sequence id))))
+                      (content . [((type . "text") (text . "sent"))])))))
+          (should dsh-emacs--pending-submissions)
+          (when (eq order 'before-end) (funcall reply nil nil))
+          (dsh-emacs-events--dispatch-event
+           (current-buffer) '((type . "turn/end") (seq . 3)))
+          (when (eq order 'after-end) (funcall reply nil nil))
+          (should (equal "" (dsh-emacs--get-input)))
+          (should (= 1 (dsh-emacs-test--user-echo-count "sent")))
+          (should (equal notices '("✓ Run finished")))
+          (should-not dsh-emacs--ml-busy)
+          (should-not dsh-emacs--turn-awaiting)
+          (should-not dsh-emacs--pending-submissions))))))
+
+(ert-deftest dsh-emacs-test-input-unconfirmed-reply-can-still-roll-back ()
+  :tags '(dsh-unit)
+  (dolist (evidence '(early-end foreign anonymous page))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "unconfirmed")
+      (let (id reply)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method args callback)
+                     (setq reply callback
+                           id (alist-get 'requestId (alist-get 'request args)))))
+                  ((symbol-function 'dsh-emacs-notify--post) #'ignore))
+          (dsh-emacs--submit-literal "local" :history-recorded t)
+          (dsh-emacs-render-event '((type . "turn/start") (seq . 10)))
+          (pcase evidence
+            ('early-end (dsh-emacs-render-event '((type . "turn/end") (seq . 11))))
+            ('page
+             (dsh-emacs-render-history-events
+              `(((type . "event")
+                 (event . ((type . "user/message") (seq . 1)
+                           (data . ((source . ((kind . "user") (rpcId . ,id)))
+                                    (content . [((type . "text") (text . "old"))])))))))
+              10))
+            (_
+             (dsh-emacs-render-event
+              `((type . "user/message") (seq . 11)
+                (data . ((source . ((kind . "user")
+                                    (rpcId . ,(and (eq evidence 'foreign) "other"))))
+                         (content . [((type . "text") (text . "other"))])))))))
+          (funcall reply nil nil)
+          (should (equal "local" (dsh-emacs--get-input)))
+          (should (zerop (dsh-emacs-test--user-echo-count "local")))
+          (should-not dsh-emacs--pending-user-echoes)
+          (should-not dsh-emacs--turn-awaiting))))))
+
 (ert-deftest dsh-emacs-test-input-echo-confirms-only-its-request ()
   :tags '(dsh-unit)
   (with-temp-buffer
@@ -1127,6 +1196,8 @@ input-area draft (which carries no such property) is not counted."
          (current-buffer) '((type . "turn/end") (seq . 2)))
         (funcall (cadr callbacks) t nil)
         (should-not dsh-emacs--ml-busy)
+        (should (length= dsh-emacs--pending-user-echoes 1))
+        (should (= 1 (dsh-emacs-test--user-echo-count "first")))
         (funcall (car callbacks) t nil)
         (should dsh-emacs--ml-busy)
         (should (= 1 (length dsh-emacs--turn-awaiting)))))))
@@ -1178,6 +1249,10 @@ input-area draft (which carries no such property) is not counted."
             (should dsh-emacs--ml-busy)
             (turn (caadr calls))
             (should-not dsh-emacs--turn-awaiting)
+            (should-not dsh-emacs--pending-user-echoes)
+            ;; Only the message route also paints the foreign author's row.
+            (should (= (if (eq source 'message) 3 2)
+                       (dsh-emacs-test--user-echo-count "same")))
             (should-not dsh-emacs--ml-busy)
             (should (equal notices '("✓ Run finished" "✓ Run finished")))))))))
 
@@ -1267,6 +1342,8 @@ input-area draft (which carries no such property) is not counted."
                             (data . ((reason . ((kind . "error")
                                                 (error . "Limit reached")))))))
         (should-not dsh-emacs--turn-awaiting)
+        (should-not dsh-emacs--pending-user-echoes)
+        (should (= 1 (dsh-emacs-test--user-echo-count "B")))
         (should (equal notices '("✗ Run failed — Limit reached")))
         (should (string-match-p "Limit reached" (buffer-string)))))))
 

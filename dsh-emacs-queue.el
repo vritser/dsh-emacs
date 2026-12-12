@@ -47,7 +47,8 @@
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--busy-p "dsh-emacs" ())
 (declare-function dsh-emacs--submit-literal "dsh-emacs" (message &rest args))
-(declare-function dsh-emacs--submit-track "dsh-emacs" (start callback))
+(declare-function dsh-emacs--submit-track "dsh-emacs" (start callback &optional step))
+(declare-function dsh-emacs--confirm-prompt "dsh-emacs" (request-id))
 (declare-function dsh-emacs--push-input-history "dsh-emacs-input" (text))
 (declare-function dsh-emacs-composer-render "dsh-emacs-composer" ())
 
@@ -202,6 +203,10 @@ TEXT a display preview."
 Only an echoed request ID can confirm a preview.  Once confirmed, follow
 the host item ID through edits and include its removal in the quiet diff."
   (let (quiet)
+    ;; A preview may have expired before the host showed the prompt.
+    (dolist (item items)
+      (unless (eq (dsh-protocol-queue-item-placement item) 'context)
+        (dsh-emacs--confirm-prompt (dsh-protocol-queue-item-request-id item))))
     (dolist (entry dsh-emacs-queue--submits)
       (let* ((id (plist-get entry :item-id))
              (match (unless id

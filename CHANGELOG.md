@@ -54,6 +54,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep confirmed sends out of the draft.** If dsh has already shown the
+  prompt in the inbox or conversation, a lost HTTP reply no longer reports
+  a failed send, restores the draft or suppresses the run notification.
+  (rationale: [postmortem/199](postmortem/199-prompt-confirmation.md))
+
 - **Keep older messages when a send fails.** Loading history above a
   pending message preserves the page on rejection and puts the next
   round boundary on the right message on success.

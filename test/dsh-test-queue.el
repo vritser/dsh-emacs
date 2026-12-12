@@ -449,6 +449,39 @@
         (should-not dsh-emacs-queue--submits)
         (should-not (dsh-emacs-queue-next-item))))))
 
+(ert-deftest dsh-emacs-test-queue-receipt-survives-claim-and-lost-reply ()
+  :tags '(dsh-unit)
+  (dolist (source '(projection splice))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "receipt")
+      (let (reply id)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method args callback)
+                     (setq reply callback
+                           id (alist-get 'requestId (alist-get 'request args))))))
+          (dsh-emacs--submit-literal "queued" :mode 'queue :history-recorded t)
+          (if (eq source 'projection)
+              (progn
+                (dsh-emacs-queue-apply
+                 (current-buffer) 'host
+                 (list (dsh-emacs-test--prompt-item "item" "queued" id)))
+                (dsh-emacs-queue-apply (current-buffer) 'host nil))
+            ;; The ordered stream can arrive without the projection.
+            (dsh-emacs-render-event
+             `((type . "agent/inbox/spliced") (seq . 1)
+               (data . ((target . "next-turn") (start . 0)
+                        (inserted . [((id . "item")
+                                      (source . ((kind . "user")
+                                                 (rpcId . ,id))))])))))
+            (dsh-emacs-queue--retire-submit id))
+          (should-not dsh-emacs-queue--submits)
+          (should dsh-emacs--pending-submissions)
+          (funcall reply nil nil)
+          (should (equal "" (dsh-emacs--get-input)))
+          (should-not dsh-emacs--pending-submissions)
+          (should-not dsh-emacs--ml-busy))))))
+
 (ert-deftest dsh-emacs-test-queue-older-claim-keeps-newer-preview ()
   :tags '(dsh-unit)
   (with-temp-buffer

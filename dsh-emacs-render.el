@@ -66,7 +66,6 @@
 
 ;; Defined in dsh-emacs-modeline.el, which loads via dsh-emacs.el after this
 ;; module.  Called at runtime from turn/end handling and event dispatch.
-(declare-function dsh-emacs--ml-busy-set "dsh-emacs-modeline" (flag))
 (declare-function dsh-emacs-modeline-note-event "dsh-emacs-modeline" (event))
 (declare-function dsh-emacs-modeline-note-request "dsh-emacs-modeline" (event))
 (declare-function dsh-emacs-modeline-note-header "dsh-emacs-modeline" (event))
@@ -78,7 +77,8 @@
 ;; from the inline-image attachment path (placeholder fill / RET open).
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs-attachment-preview "dsh-emacs-attachments" (item))
-(defvar dsh-emacs--turn-awaiting)
+(declare-function dsh-emacs--confirm-prompt "dsh-emacs" (request-id))
+(declare-function dsh-emacs--start-turn "dsh-emacs" ())
 (declare-function dsh-emacs--finish-turn "dsh-emacs" (execution requests))
 (declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
 (defvar dsh-emacs--buffer-session)
@@ -2201,6 +2201,10 @@ turn completion.  Return the sequence without painting a row."
              (end (min (length pending) (+ start removed-count)))
              (removed (cl-subseq pending start end))
              (inserted (dsh-protocol-inbox-splice-inserted splice)))
+        ;; Insertion confirms delivery.  A later claim attributes the turn.
+        (unless (dsh-emacs-render--history-page-p)
+          (dolist (entry inserted)
+            (dsh-emacs--confirm-prompt (nth 2 entry))))
         (setf (alist-get target dsh-emacs-render--inbox-pending nil nil #'equal)
               (append (cl-subseq pending 0 start) inserted (nthcdr end pending)))
         ;; dsh web's `withoutInserted': a requeued id is not claimed.
@@ -2330,10 +2334,10 @@ message even when the skill catalog has not loaded."
          start)
     (unless (dsh-emacs-render--history-page-p)
       ;; An input without an ID still rules out the early-failure fallback.
-      (when dsh-emacs--turn-awaiting
-        (cl-pushnew id (plist-get dsh-emacs-render--turn :requests)
-                    :test #'equal))
+      (cl-pushnew id (plist-get dsh-emacs-render--turn :requests)
+                  :test #'equal)
       (when (stringp id)
+        (dsh-emacs--confirm-prompt id)
         (setq start (dsh-emacs-render-retire-echo id))))
     (cond
      ((dsh-protocol-user-source-p kind)
@@ -4238,17 +4242,15 @@ The earliest loaded event bounds visible work even without `turn/start'."
 (defun dsh-emacs-render-turn-start (event)
   "Open a fresh turn for EVENT, including an in-flight snapshot tail."
   (let ((seq (dsh-protocol-event-sequence--from-alist event)))
-    (setq dsh-emacs-render--turn
-          (list :start seq :slots 0
-                :candidate (and (length= dsh-emacs--turn-awaiting 1)
-                                (car dsh-emacs--turn-awaiting))))
+    (setq dsh-emacs-render--turn (list :start seq :slots 0))
     (unless (dsh-emacs-render--history-page-p)
       ;; An empty opening snapshot has no first record.  Its first live
       ;; round establishes the frontier.
       (when (and (integerp dsh-emacs--history-cursor)
                  (null dsh-emacs--history-earliest-seq))
         (setq dsh-emacs--history-earliest-seq seq))
-      (dsh-emacs--ml-busy-set t))
+      (setf (plist-get dsh-emacs-render--turn :candidate)
+            (dsh-emacs--start-turn)))
     seq))
 
 ;;; ---------------------------------------------------------------------------
@@ -5295,7 +5297,6 @@ snapshot cursor on return and cannot recover a dropped tail."
           (let* ((dsh-emacs--streaming-assistant nil)
                  (dsh-emacs--streaming-thinking nil)
                  (dsh-emacs--streamed-step nil)
-                 (dsh-emacs--turn-awaiting nil)
                  (dsh-emacs--pending-command nil)
                  (dsh-emacs--todo-list nil)
                  (dsh-emacs-render--turn nil)

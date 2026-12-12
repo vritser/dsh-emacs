@@ -1288,22 +1288,32 @@ history, HTTP submission and rollback for both immediate and deferred
 delivery. Deferred prompts preview in the queue. Only immediate prompts
 in a chat await a turn and can start the running indicator on acceptance.
 
+Each prompt step in `dsh-emacs--pending-submissions` pairs its request ID
+with a confirmation flag. A matching inbox projection, inbox insertion or
+canonical message calls `dsh-emacs--confirm-prompt`. This protects the draft
+from a late HTTP failure even after the preview expires or the turn ends.
+The HTTP callback still releases its step. Older pages cannot confirm
+current submissions. See [decision 199](../postmortem/199-prompt-confirmation.md).
+
 Plain prompts appear immediately in the transcript. The renderer owns
 `dsh-emacs--pending-user-echoes` and its rollback markers. The start marker
-moves with the row when history is inserted at its boundary. The coordinator
-identifies a rejected row by request ID. A live or snapshot `user/message`
-with that `source.rpcId` confirms the echo even when the host normalizes
-a mention. Rejection rolls back the specific
-echo and restores the draft if the input and attachment staging are
-empty. Text-only prompts enter recall in submission order.
+moves with the row when history is inserted at its boundary. A live or
+snapshot `user/message` with the same `source.rpcId` takes over the row even
+when the host normalizes a mention. If the turn ends without a message,
+the coordinator releases the markers once the HTTP outcome is known.
+An unconfirmed failure removes only its own echo and restores the draft
+if the input and attachment staging are empty. Text-only prompts enter
+recall in submission order.
 
 The renderer keeps one `dsh-emacs-render--turn` plist from start to end.
 It records the opening sequence, step, remaining opening inputs, whether
 a row has appeared, and request IDs from inbox claims and canonical messages.
 The pending inbox and latest claim per target can span several turns.
-When a turn ends before either event arrives, only a single request already
-pending at `turn/start` can qualify. Loading older history keeps this evidence
-separate from the live turn. See [decision 196](../postmortem/196-prompt-turn-identity.md).
+At live `turn/start`, the coordinator starts progress and supplies the sole
+pending request, if any, as a fallback for an early end. This fallback can
+attribute a notification but cannot confirm delivery. Loading older history
+keeps this evidence separate from the live turn.
+See [decision 196](../postmortem/196-prompt-turn-identity.md).
 
 On a live `turn/end`, the renderer passes the decoded execution event and
 the admitted IDs to `dsh-emacs--finish-turn` in the session coordinator.

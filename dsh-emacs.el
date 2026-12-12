@@ -213,6 +213,12 @@ NOT resolve their target from this variable alone — they read
 (defvar-local dsh-emacs--turn-awaiting nil
   "Plain prompt request IDs awaiting `turn/end' in this buffer.")
 
+(defvar-local dsh-emacs--pending-submissions nil
+  "Unsettled steps as (REQUEST-ID . CONFIRMED) pairs in this buffer.
+Only prompts have IDs.  Stream confirmation prevents rollback without
+releasing the step before HTTP completes.  Steps remain registered
+through their callbacks, including upload and command handoffs.")
+
 (defvar-local dsh-emacs--buffer-subagent nil
   "Durable direct-parent address, or nil for an ordinary conversation.")
 (put 'dsh-emacs--buffer-subagent 'permanent-local t)
@@ -1870,6 +1876,13 @@ path."
                   (session (dsh-emacs--chat-session-item session-id)))
         (dsh-protocol-session-running session))))
 
+(defun dsh-emacs--start-turn ()
+  "Start live progress and return the sole candidate for an early failure.
+Any input recorded by the host supersedes this tentative attribution."
+  (prog1 (and (length= dsh-emacs--turn-awaiting 1)
+              (car dsh-emacs--turn-awaiting))
+    (dsh-emacs--ml-busy-set t)))
+
 (defun dsh-emacs--finish-turn (execution requests)
   "Settle local REQUESTS admitted by the live turn ending in EXECUTION.
 An interrupted turn still retires its prompts without a completion notice."
@@ -1877,7 +1890,11 @@ An interrupted turn still retires its prompts without a completion notice."
                                    :test #'equal))
         (reason (dsh-protocol-execution-event-reason execution)))
     (dolist (id finished)
-      (setq dsh-emacs--turn-awaiting (delete id dsh-emacs--turn-awaiting)))
+      (setq dsh-emacs--turn-awaiting (delete id dsh-emacs--turn-awaiting))
+      ;; A turn may fail before recording a message.  If HTTP is still
+      ;; pending, its callback owns the last chance to roll the row back.
+      (unless (assoc id dsh-emacs--pending-submissions)
+        (dsh-emacs-render-retire-echo id)))
     (dsh-emacs--ml-busy-set nil)
     (when (and finished
                (not (member reason '("aborted" "interrupted" "cancelled"))))
@@ -2021,18 +2038,20 @@ ambiguous and are not accepted by the dsh API."
           local-zone)))
      (t "UTC"))))
 
-(defvar-local dsh-emacs--pending-submissions nil
-  "Identities of this buffer's unsettled upload and submission steps.
-Steps remain registered while their callbacks run, so handing an upload
-or slash admission result to another request never exposes an idle gap.")
+(defun dsh-emacs--confirm-prompt (request-id)
+  "Prevent rollback once the host has shown prompt REQUEST-ID."
+  (when-let* ((request-id)
+              (step (assoc request-id dsh-emacs--pending-submissions)))
+    (setcdr step t)))
 
-(defun dsh-emacs--submit-track (start callback)
+(defun dsh-emacs--submit-track (start callback &optional step)
   "Give START a single-use completion owned by the originating buffer.
+STEP lets a prompt share its confirmation state with the stream.
 Call CALLBACK with the completion arguments, or no arguments to roll back
 a synchronous startup failure before propagating it.  Keep the step live
 through rollback and continuation, even on nonlocal exit."
   (let ((origin (current-buffer))
-        (step (list t))
+        (step (or step (list nil)))
         finished)
     (push step dsh-emacs--pending-submissions)
     (cl-labels
@@ -2175,6 +2194,7 @@ command, upload or queue action, including a newer draft."
                    (dsh-emacs--attachments-summary staged)
                  caption))
          (request-id (dsh-emacs--rpc-id))
+         (step (list request-id))
          (delivery (if (member mode '(steer "steer")) "steer" "queue"))
          (zone (dsh-emacs--client-time-zone))
          (payload (if child
@@ -2199,7 +2219,7 @@ command, upload or queue action, including a newer draft."
         (if child "subagents/prompt" "session/prompt") payload complete))
      (lambda (&optional ok value)
        (cond
-        ((not ok)
+        ((not (or ok (cdr step)))
          (when immediate
            (setq dsh-emacs--turn-awaiting
                  (delete request-id dsh-emacs--turn-awaiting))
@@ -2209,10 +2229,12 @@ command, upload or queue action, including a newer draft."
          (message (if mode "Failed to submit: %s" "Failed to send: %s")
                   (dsh-emacs-rpc-error-text value)))
         (immediate
-         (when (member request-id dsh-emacs--turn-awaiting)
-           (dsh-emacs--ml-busy-set t))
+         (if (member request-id dsh-emacs--turn-awaiting)
+             (dsh-emacs--ml-busy-set t)
+           (dsh-emacs-render-retire-echo request-id))
          (dsh-emacs-render--follow-stream)
-         (dsh-emacs-events-ensure-follow)))))))
+         (dsh-emacs-events-ensure-follow))))
+     step)))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  Permission, input history and chat commands
