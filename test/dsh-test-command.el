@@ -14,7 +14,6 @@
           (dsh-emacs--server-alive-check nil)
           (dsh-emacs--command-catalogs nil)
           (dsh-emacs--command-fetch-inflight nil)
-          (dsh-emacs--command-fetch-stamps nil)
           (dsh-emacs-command-prefetch t)
           (calls 0) timer)
       (unwind-protect
@@ -278,7 +277,6 @@
   (let ((sid "sess-cmd-stale")
         (old-catalogs dsh-emacs--command-catalogs)
         (old-inflight dsh-emacs--command-fetch-inflight)
-        (old-stamps dsh-emacs--command-fetch-stamps)
         (callbacks nil))
     (unwind-protect
         (progn
@@ -298,8 +296,7 @@
               (should (consp items))
               (should (string= "new" (dsh-protocol-command-name (car items)))))))
       (setq dsh-emacs--command-catalogs old-catalogs
-            dsh-emacs--command-fetch-inflight old-inflight
-            dsh-emacs--command-fetch-stamps old-stamps))))
+            dsh-emacs--command-fetch-inflight old-inflight))))
 
 ;; A synchronous read supersedes a prefetch already in flight: the late
 ;; prefetch response is older than the sync catalog and must not overwrite it.
@@ -308,7 +305,6 @@
   (let ((sid "sess-cmd-sync-stale")
         (old-catalogs dsh-emacs--command-catalogs)
         (old-inflight dsh-emacs--command-fetch-inflight)
-        (old-stamps dsh-emacs--command-fetch-stamps)
         (callback nil))
     (unwind-protect
         (progn
@@ -329,8 +325,7 @@
               (should (string= "new"
                                (dsh-protocol-command-name (car items)))))))
       (setq dsh-emacs--command-catalogs old-catalogs
-            dsh-emacs--command-fetch-inflight old-inflight
-            dsh-emacs--command-fetch-stamps old-stamps))))
+            dsh-emacs--command-fetch-inflight old-inflight))))
 
 ;; Waiting on a synchronous RPC services timers: a prefetch can start and
 ;; cache a newer catalog before the older synchronous response returns.  The
@@ -339,8 +334,7 @@
   :tags '(dsh-unit)
   (let ((sid "sess-cmd-sync-race")
         (old-catalogs dsh-emacs--command-catalogs)
-        (old-inflight dsh-emacs--command-fetch-inflight)
-        (old-stamps dsh-emacs--command-fetch-stamps))
+        (old-inflight dsh-emacs--command-fetch-inflight))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                    (lambda (_method _params)
@@ -364,8 +358,7 @@
               (should (string= "newer-command"
                                (dsh-protocol-command-name (car returned)))))))
       (setq dsh-emacs--command-catalogs old-catalogs
-            dsh-emacs--command-fetch-inflight old-inflight
-            dsh-emacs--command-fetch-stamps old-stamps))))
+            dsh-emacs--command-fetch-inflight old-inflight))))
 
 ;; --- Test 98: command/run + command/done rendering ---
 (ert-deftest dsh-emacs-test-command-command-render-run-and-done ()

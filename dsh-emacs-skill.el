@@ -85,20 +85,8 @@ session whose catalog is genuinely empty keeps an entry with nil ITEMS,
 so a later completion does not re-fetch it.")
 
 (defvar dsh-emacs--skill-fetch-inflight nil
-  "List of SESSION-IDs whose `skills/list' fetch is still in flight.
-Guards the completion warm-up so repeated TAB presses do not stack
-requests; drained by the fetch callback.")
-
-(defvar dsh-emacs--skill-fetch-generation 0
-  "Monotonic counter stamping each `skills/list' fetch.
-Only the response whose stamp is still its session's current one may
-write the cache or clear the in-flight flag, so a fetch superseded by
-`dsh-emacs-skill-catalog-invalidate' cannot repopulate a cache that was
-just dropped.")
-
-(defvar dsh-emacs--skill-fetch-stamps nil
-  "Alist of (SESSION-ID . STAMP) naming each session's current fetch.
-A session absent from this list has no admissible response in flight.")
+  "Current (SESSION-ID . KIND) requests, compared by cell identity.
+KIND is `sync' or `async'.  Replacement invalidates every older reply.")
 
 ;; ---------------------------------------------------------------------------
 ;; Catalog (skills/list)
@@ -134,9 +122,7 @@ flag."
   (setq dsh-emacs--skill-catalogs
         (assoc-delete-all session-id dsh-emacs--skill-catalogs)
         dsh-emacs--skill-fetch-inflight
-        (delete session-id dsh-emacs--skill-fetch-inflight)
-        dsh-emacs--skill-fetch-stamps
-        (assoc-delete-all session-id dsh-emacs--skill-fetch-stamps)))
+        (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
 
 (defun dsh-emacs-skill-catalog-fetch (session-id &optional callback)
   "Fetch the `skills/list' catalog of SESSION-ID asynchronously.
@@ -146,22 +132,16 @@ for SESSION-ID is not duplicated, and a response whose fetch
 `dsh-emacs-skill-catalog-invalidate' superseded is dropped instead of
 overwriting the newer catalog."
   (dsh-emacs--server-capture-owner)
-  (unless (member session-id dsh-emacs--skill-fetch-inflight)
-    (setq dsh-emacs--skill-fetch-inflight
-          (cons session-id dsh-emacs--skill-fetch-inflight))
-    (let ((stamp (setq dsh-emacs--skill-fetch-generation
-                       (1+ dsh-emacs--skill-fetch-generation))))
-      (setq dsh-emacs--skill-fetch-stamps
-            (cons (cons session-id stamp)
-                  (assoc-delete-all session-id dsh-emacs--skill-fetch-stamps)))
+  (unless (assoc session-id dsh-emacs--skill-fetch-inflight)
+    (let ((request (cons session-id 'async)))
+      (setq dsh-emacs--skill-fetch-inflight
+            (cons request (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
       (dsh-emacs--rpc-async
-       "skills/list"
-       (dsh-protocol-skills-list-request session-id)
+       "skills/list" (dsh-protocol-skills-list-request session-id)
        (lambda (ok value)
-         (when (equal stamp
-                      (cdr (assoc session-id dsh-emacs--skill-fetch-stamps)))
+         (when (eq request (assoc session-id dsh-emacs--skill-fetch-inflight))
            (setq dsh-emacs--skill-fetch-inflight
-                 (delete session-id dsh-emacs--skill-fetch-inflight))
+                 (delq request dsh-emacs--skill-fetch-inflight))
            (let ((items (and ok (dsh-emacs-skill--parse value))))
              (when ok
                (dsh-emacs-skill--cache-catalog session-id items))
@@ -179,34 +159,26 @@ from cache without a round trip.  A new synchronous fetch supersedes older
 requests, and may itself be superseded while the RPC processes events."
   (if (dsh-emacs-skill--fetched-p session-id)
       (dsh-emacs-skill-catalog session-id)
-    (let ((stamp (setq dsh-emacs--skill-fetch-generation
-                       (1+ dsh-emacs--skill-fetch-generation))))
-      (setq dsh-emacs--skill-fetch-stamps
-            (cons (cons session-id stamp)
-                  (assoc-delete-all session-id dsh-emacs--skill-fetch-stamps)))
-      (cl-pushnew session-id dsh-emacs--skill-fetch-inflight :test #'equal)
+    (let ((request (cons session-id 'sync)))
+      (setq dsh-emacs--skill-fetch-inflight
+            (cons request (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
       (unwind-protect
           (let ((res (dsh-emacs--rpc-request
                       "skills/list"
                       (dsh-protocol-skills-list-request session-id))))
-            (if (not (equal stamp
-                            (cdr (assoc session-id
-                                        dsh-emacs--skill-fetch-stamps))))
-                (dsh-emacs-skill-catalog session-id)
-              (if (car res)
-                  (let ((items (dsh-emacs-skill--parse (cdr res))))
-                    (dsh-emacs-skill--cache-catalog session-id items)
-                    items)
-                (message "Failed to list skills: %s"
-                         (dsh-emacs-rpc-error-text (cdr res)))
-                nil)))
-        ;; Never clear a newer request's guard after a refresh during the wait.
-        (when (equal stamp
-                     (cdr (assoc session-id dsh-emacs--skill-fetch-stamps)))
-          (setq dsh-emacs--skill-fetch-inflight
-                (delete session-id dsh-emacs--skill-fetch-inflight)
-                dsh-emacs--skill-fetch-stamps
-                (assoc-delete-all session-id dsh-emacs--skill-fetch-stamps)))))))
+            (cond
+             ((not (eq request (assoc session-id dsh-emacs--skill-fetch-inflight)))
+              (dsh-emacs-skill-catalog session-id))
+             ((car res)
+              (let ((items (dsh-emacs-skill--parse (cdr res))))
+                (dsh-emacs-skill--cache-catalog session-id items)
+                items))
+             (t
+              (message "Failed to list skills: %s"
+                       (dsh-emacs-rpc-error-text (cdr res)))
+              nil)))
+        (setq dsh-emacs--skill-fetch-inflight
+              (delq request dsh-emacs--skill-fetch-inflight))))))
 
 (defun dsh-emacs-skill-prefetch (session-id)
   "Pre-fetch the `skills/list' catalog of SESSION-ID lazily.
@@ -219,7 +191,7 @@ owner; do nothing if either expires.  Returns the timer, or nil."
   (when (and dsh-emacs-skill-prefetch
              session-id
              (not (dsh-emacs-skill--fetched-p session-id))
-             (not (member session-id dsh-emacs--skill-fetch-inflight)))
+             (not (assoc session-id dsh-emacs--skill-fetch-inflight)))
     (let ((origin (current-buffer))
           (owner (dsh-emacs--server-capture-owner)))
       (dsh-emacs--server-run-later
@@ -279,9 +251,8 @@ SKILL is a `dsh-protocol-skill'; its PATH comes from the host (dsh
 
 (defun dsh-emacs-skill--disconnect ()
   "Clear all skill catalogs and invalidate pending fetch identities."
-  (cl-incf dsh-emacs--skill-fetch-generation)
-  (setq dsh-emacs--skill-catalogs nil dsh-emacs--skill-fetch-inflight nil
-        dsh-emacs--skill-fetch-stamps nil))
+  (setq dsh-emacs--skill-catalogs nil
+        dsh-emacs--skill-fetch-inflight nil))
 
 (provide 'dsh-emacs-skill)
 

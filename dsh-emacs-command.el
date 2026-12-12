@@ -135,20 +135,8 @@ ITEMS is a list of `dsh-protocol-command' structs, name-sorted by the
 host.  Reset per session reload; entries stay until the session closes.")
 
 (defvar dsh-emacs--command-fetch-inflight nil
-  "List of SESSION-IDs whose `commands/list' fetch is still in flight.
-Guards the completion warm-up so repeated TAB presses do not stack
-requests; drained by the fetch callback.")
-
-(defvar dsh-emacs--command-fetch-generation 0
-  "Monotonic counter stamping each `commands/list' fetch.
-Only the response whose stamp is still its session's current one may
-write the cache or clear the in-flight flag, so a fetch superseded by
-`dsh-emacs-command-catalog-invalidate' cannot repopulate a cache that
-was just dropped.")
-
-(defvar dsh-emacs--command-fetch-stamps nil
-  "Alist of (SESSION-ID . STAMP) naming each session's current fetch.
-A session absent from this list has no admissible response in flight.")
+  "Current (SESSION-ID . KIND) requests, compared by cell identity.
+KIND is `sync' or `async'.  Replacement invalidates every older reply.")
 
 ;; ---------------------------------------------------------------------------
 ;; Parse and execute
@@ -231,9 +219,7 @@ newer fetch's flag."
   (setq dsh-emacs--command-catalogs
         (assoc-delete-all session-id dsh-emacs--command-catalogs)
         dsh-emacs--command-fetch-inflight
-        (delete session-id dsh-emacs--command-fetch-inflight)
-        dsh-emacs--command-fetch-stamps
-        (assoc-delete-all session-id dsh-emacs--command-fetch-stamps)))
+        (assoc-delete-all session-id dsh-emacs--command-fetch-inflight)))
 
 (defun dsh-emacs-command-catalog-fetch (session-id &optional callback)
   "Fetch the `commands/list' catalog of SESSION-ID asynchronously.
@@ -243,22 +229,16 @@ for SESSION-ID is not duplicated, and a response whose fetch
 `dsh-emacs-command-catalog-invalidate' superseded is dropped instead of
 overwriting the newer catalog."
   (dsh-emacs--server-capture-owner)
-  (unless (member session-id dsh-emacs--command-fetch-inflight)
-    (setq dsh-emacs--command-fetch-inflight
-          (cons session-id dsh-emacs--command-fetch-inflight))
-    (let ((stamp (setq dsh-emacs--command-fetch-generation
-                       (1+ dsh-emacs--command-fetch-generation))))
-      (setq dsh-emacs--command-fetch-stamps
-            (cons (cons session-id stamp)
-                  (assoc-delete-all session-id dsh-emacs--command-fetch-stamps)))
+  (unless (eq (cdr (assoc session-id dsh-emacs--command-fetch-inflight)) 'async)
+    (let ((request (cons session-id 'async)))
+      (setq dsh-emacs--command-fetch-inflight
+            (cons request (assoc-delete-all session-id dsh-emacs--command-fetch-inflight)))
       (dsh-emacs--rpc-async
-       "commands/list"
-       (dsh-protocol-commands-list-request session-id)
+       "commands/list" (dsh-protocol-commands-list-request session-id)
        (lambda (ok value)
-         (when (equal stamp
-                      (cdr (assoc session-id dsh-emacs--command-fetch-stamps)))
+         (when (eq request (assoc session-id dsh-emacs--command-fetch-inflight))
            (setq dsh-emacs--command-fetch-inflight
-                 (delete session-id dsh-emacs--command-fetch-inflight))
+                 (delq request dsh-emacs--command-fetch-inflight))
            (let ((items (and ok
                              (mapcar #'dsh-protocol-command--from-alist
                                      (dsh-protocol--list value)))))
@@ -279,37 +259,27 @@ before this read returns.  In that case the older synchronous result is
 not cached (and the newer catalog is returned when it landed) — the same
 latest-request-wins rule as the asynchronous fetch."
   (or (dsh-emacs-command-catalog session-id)
-      (let ((stamp nil))
-        ;; Supersede a prefetch started before this read, then mark this read
-        ;; as the current request for the session.
+      (let ((request (cons session-id 'sync)))
         (dsh-emacs-command-catalog-invalidate session-id)
-        (setq stamp (setq dsh-emacs--command-fetch-generation
-                          (1+ dsh-emacs--command-fetch-generation)))
-        (setq dsh-emacs--command-fetch-stamps
-              (cons (cons session-id stamp)
-                    (assoc-delete-all session-id
-                                      dsh-emacs--command-fetch-stamps)))
-        (let* ((res (dsh-emacs--rpc-request
-                     "commands/list"
-                     (dsh-protocol-commands-list-request session-id)))
-               (items (and (car res)
-                           (mapcar #'dsh-protocol-command--from-alist
-                                   (dsh-protocol--list (cdr res)))))
-               (current (equal stamp
-                               (cdr (assoc session-id
-                                            dsh-emacs--command-fetch-stamps)))))
-          (cond
-           ((null items)
-            (message "Failed to list commands: %s"
-                     (dsh-emacs-rpc-error-text (cdr res)))
-            nil)
-           (current
-            (dsh-emacs-command--cache-catalog session-id items)
-            items)
-           ;; A newer request started while this read waited and owns the
-           ;; cache now.  Use its catalog when it already landed; never
-           ;; overwrite it with this older result.
-           (t (or (dsh-emacs-command-catalog session-id) items)))))))
+        (push request dsh-emacs--command-fetch-inflight)
+        (unwind-protect
+            (let* ((res (dsh-emacs--rpc-request
+                         "commands/list"
+                         (dsh-protocol-commands-list-request session-id)))
+                   (items (and (car res)
+                               (mapcar #'dsh-protocol-command--from-alist
+                                       (dsh-protocol--list (cdr res))))))
+              (cond
+               ((null items)
+                (message "Failed to list commands: %s"
+                         (dsh-emacs-rpc-error-text (cdr res)))
+                nil)
+               ((eq request (assoc session-id dsh-emacs--command-fetch-inflight))
+                (dsh-emacs-command--cache-catalog session-id items)
+                items)
+               (t (or (dsh-emacs-command-catalog session-id) items))))
+          (setq dsh-emacs--command-fetch-inflight
+                (delq request dsh-emacs--command-fetch-inflight))))))
 
 
 (defun dsh-emacs-command-catalog-prefetch (session-id)
@@ -323,7 +293,7 @@ server owner; do nothing if either expires.  Returns the timer, or nil."
   (when (and dsh-emacs-command-prefetch
              session-id
              (not (dsh-emacs-command-catalog session-id)))
-    (unless (member session-id dsh-emacs--command-fetch-inflight)
+    (unless (eq (cdr (assoc session-id dsh-emacs--command-fetch-inflight)) 'async)
       (let ((origin (current-buffer))
             (owner (dsh-emacs--server-capture-owner)))
         (dsh-emacs--server-run-later
@@ -756,9 +726,8 @@ company needs no contribution (it reaches this buffer's capf via
 
 (defun dsh-emacs-command--disconnect ()
   "Clear all command catalogs and invalidate pending fetch identities."
-  (cl-incf dsh-emacs--command-fetch-generation)
-  (setq dsh-emacs--command-catalogs nil dsh-emacs--command-fetch-inflight nil
-        dsh-emacs--command-fetch-stamps nil))
+  (setq dsh-emacs--command-catalogs nil
+        dsh-emacs--command-fetch-inflight nil))
 
 (provide 'dsh-emacs-command)
 

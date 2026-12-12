@@ -14,7 +14,6 @@
           (dsh-emacs--server-alive-check nil)
           (dsh-emacs--skill-catalogs nil)
           (dsh-emacs--skill-fetch-inflight nil)
-          (dsh-emacs--skill-fetch-stamps nil)
           (dsh-emacs-skill-prefetch t)
           (calls 0) timer)
       (unwind-protect
@@ -222,7 +221,6 @@
   (let ((sid "sess-skill-stale")
         (old-catalogs dsh-emacs--skill-catalogs)
         (old-inflight dsh-emacs--skill-fetch-inflight)
-        (old-stamps dsh-emacs--skill-fetch-stamps)
         (callbacks nil))
     (unwind-protect
         (progn
@@ -239,8 +237,7 @@
               (should (consp items))
               (should (string= "fresh" (dsh-protocol-skill-name (car items)))))))
       (setq dsh-emacs--skill-catalogs old-catalogs
-            dsh-emacs--skill-fetch-inflight old-inflight
-            dsh-emacs--skill-fetch-stamps old-stamps))))
+            dsh-emacs--skill-fetch-inflight old-inflight))))
 
 ;; Synchronous completion supersedes prefetch too, including replies delivered
 ;; while the blocking RPC pumps process output, not just after it returns.
@@ -249,7 +246,6 @@
   (dolist (timing '(during after))
     (let ((dsh-emacs--skill-catalogs nil)
           (dsh-emacs--skill-fetch-inflight nil)
-          (dsh-emacs--skill-fetch-stamps nil)
           callback
           (old-callback-ran nil))
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
@@ -268,7 +264,7 @@
           (should (equal '("new") (mapcar #'dsh-protocol-skill-name
                                           (dsh-emacs-skill-catalog "sync-race"))))
           (should (not old-callback-ran))
-          (should (not (member "sync-race" dsh-emacs--skill-fetch-inflight))))))))
+          (should (not (assoc "sync-race" dsh-emacs--skill-fetch-inflight))))))))
 
 ;; A refresh started during a synchronous wait owns the cache and inflight
 ;; marker; completion must not overwrite it when its older RPC returns.
@@ -276,7 +272,6 @@
   :tags '(dsh-unit)
   (let ((dsh-emacs--skill-catalogs nil)
         (dsh-emacs--skill-fetch-inflight nil)
-        (dsh-emacs--skill-fetch-stamps nil)
         callback)
     (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                (lambda (_method _params cb) (setq callback cb)))
@@ -287,7 +282,7 @@
       (dsh-emacs-skill-catalog-sync "newer-refresh")
       (ert-info ((format "%s" "skill-sync-preserves-newer-refresh-inflight"))
         (should (null (dsh-emacs-skill-catalog "newer-refresh")))
-        (should (member "newer-refresh" dsh-emacs--skill-fetch-inflight)))
+        (should (assoc "newer-refresh" dsh-emacs--skill-fetch-inflight)))
       (funcall callback t '((skills . [((name . "new"))]))))
     (ert-info ((format "%s" "skill-sync-allows-newer-refresh-result"))
       (should (equal '("new") (mapcar #'dsh-protocol-skill-name
@@ -298,16 +293,14 @@
   :tags '(dsh-unit)
   (dolist (failure '(error quit))
     (let ((dsh-emacs--skill-catalogs nil)
-          (dsh-emacs--skill-fetch-inflight nil)
-          (dsh-emacs--skill-fetch-stamps nil))
+          (dsh-emacs--skill-fetch-inflight nil))
       (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                  (lambda (&rest _) (signal failure '("test abort")))))
         (condition-case nil
             (dsh-emacs-skill-catalog-sync "sync-abort")
           ((error quit) nil)))
       (ert-info ((format "%s" (format "skill-sync-cleans-up-%s" failure)))
-        (should (not (member "sync-abort" dsh-emacs--skill-fetch-inflight)))
-        (should (not (assoc "sync-abort" dsh-emacs--skill-fetch-stamps)))))))
+        (should-not (assoc "sync-abort" dsh-emacs--skill-fetch-inflight))))))
 
 (provide 'dsh-test-skill)
 ;;; dsh-test-skill.el ends here
