@@ -507,7 +507,7 @@ commands. The up arrow calls `dsh-emacs-queue--send-now`, which steers a
 running turn or submits text literally while idle. The edit cell calls
 `dsh-emacs-queue--edit-item` to read the replacement. It appears only for
 text-only items because editing replaces the whole content. The trash
-cell calls `dsh-emacs-queue--delete`. The queue owner
+cell passes `delete` to `dsh-emacs-queue--update`. The queue owner
 rejects idle send-now for non-text items before any removal RPC. For text,
 it records input history before removal and tracks the queue update through
 `dsh-emacs--submit-track`. Only the originating session can continue with
@@ -1223,11 +1223,10 @@ is keyed by session id, and JSON decoding interns object keys as symbols,
 so `dsh-protocol-control-session--from-alist` normalizes each record key to a
 string before the chat-buffer and projection lookups — the same identity the
 incremental `sessionId` field and `session/list` rows carry. The mirror
-drives the echo-area feedback (enqueue / steer / consumption, diffed against
-the previous mirror, with locally-deleted ids suppressed), the Composer Next
-Message row, and the `C-c C-q` manager with its queued/steering counts. The
-mode line has no queue segment and queue-only updates do not request
-mode-line redraws.
+drives echo-area feedback by comparing successive snapshots. It also supplies
+the Composer Next Message row and the queued and steering counts in the
+`C-c C-q` manager. The mode line has no queue segment and queue-only
+updates do not request mode-line redraws.
 
 `dsh-emacs-queue-next-item` prefers steering items, then queued items.
 Host-injected `context` items are excluded from previews, counts, menus
@@ -1243,11 +1242,16 @@ The manager and inline controls validate the selected item against the
 current mirror by ID and value, including after minibuffer input. A changed
 selection stops the operation. On successful edit or steer, the client
 replaces the original struct for immediate feedback only if that exact
-object is still present. A newer projection takes precedence. The queue
-records a steer before dispatch so the temporary removal stays silent
-even when the projection precedes the RPC reply. The mark expires when
-the item leaves the queued list or the RPC fails. A later claim of the
-steering item produces normal feedback. Delete removes the confirmed ID.
+object is still present. A newer projection takes precedence. A successful
+delete removes the confirmed ID.
+
+`dsh-emacs-queue--update` records each delete or steer in
+`dsh-emacs-queue--removals` before dispatch so a removal stays silent
+even when the projection precedes the RPC reply. A failed request releases
+only its own mark. A delete mark expires when the item disappears from
+the inbox. A steer mark expires as soon as the item leaves the queued
+list, so a later claim of the steering item produces normal feedback.
+
 The manager uses RET or `C-c s` to send now,
 `C-c e` to edit, `C-c d` to delete, and `C-c x` to delete all after confirmation.
 

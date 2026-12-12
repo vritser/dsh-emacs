@@ -55,7 +55,8 @@
 (declare-function dsh-emacs-queue-next-item "dsh-emacs-queue" ())
 (declare-function dsh-emacs-queue--send-now "dsh-emacs-queue" (item))
 (declare-function dsh-emacs-queue--edit-item "dsh-emacs-queue" (item))
-(declare-function dsh-emacs-queue--delete "dsh-emacs-queue" (item &optional after-delete))
+(declare-function dsh-emacs-queue--update "dsh-emacs-queue"
+                  (item operation &rest args))
 (defvar dsh-emacs--input-marker)
 (defvar-local dsh-emacs--composer-goal-pending nil
   "Identity token of this buffer's in-flight `goals.*' mutation, or nil.")
@@ -505,7 +506,7 @@ click runs the same queue verb the `C-c C-q' manager binds to `C-c s',
      (dsh-emacs-composer--action-cell
       "✕" dsh-emacs-composer--clear-svg 'dsh-emacs-composer-next-action-face
       "Delete queued message · C-c C-q d"
-      (lambda () (interactive) (dsh-emacs-queue--delete item))))))
+      (lambda () (interactive) (dsh-emacs-queue--update item 'delete))))))
 
 (defconst dsh-emacs-composer--next-cell-kinds '(steer edit delete)
   "Next Message action cells in the order they are offered.

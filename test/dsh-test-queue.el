@@ -70,13 +70,12 @@
 ;; dsh web QueueDock)
 (ert-deftest dsh-emacs-test-queue-queue-counts-ignores-context ()
   :tags '(dsh-unit)
-  (ert-info ((format "%s" "queue-counts-ignores-context"))
-    (should (equal '(2 . 1)
-                   (dsh-emacs-queue--counts-of
-                    (list (dsh-emacs-test--queue-item "1" "queued" "a")
-                          (dsh-emacs-test--queue-item "2" "queued" "b")
-                          (dsh-emacs-test--queue-item "3" "steering" "c")
-                          (dsh-emacs-test--queue-item "4" "context" "d")))))))
+  (let ((dsh-emacs--queue-items
+         (list (dsh-emacs-test--queue-item "1" "queued" "a")
+               (dsh-emacs-test--queue-item "2" "queued" "b")
+               (dsh-emacs-test--queue-item "3" "steering" "c")
+               (dsh-emacs-test--queue-item "4" "context" "d"))))
+    (should (equal '(2 . 1) (dsh-emacs-queue-counts)))))
 
 ;; Preview: take the first line, truncate when overlong
 (ert-deftest dsh-emacs-test-queue-queue-preview-first-line-and-truncation ()
@@ -136,7 +135,8 @@
 (ert-deftest dsh-emacs-test-queue-queue-diff-events-suppresses-deleted ()
   :tags '(dsh-unit)
   (let* ((item (dsh-emacs-test--queue-item "del" "queued" "deleted one"))
-         (events (dsh-emacs-queue--diff-events (list item) nil '("del"))))
+         (events (dsh-emacs-queue--diff-events
+                  (list item) nil '(("del" . delete)))))
     (ert-info ((format "%s" "queue-diff-events-suppresses-deleted"))
       (should (null events)))
     (ert-info ((format "%s" "queue-diff-events-foreign-disappearance-is-consumption"))
@@ -431,7 +431,7 @@
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "unmatched")
     (let (expire)
-      (cl-letf (((symbol-function 'dsh-emacs-queue--flash) #'ignore)
+      (cl-letf (((symbol-function 'dsh-emacs-queue--announce) #'ignore)
                 ((symbol-function 'run-at-time)
                  (lambda (delay _repeat callback)
                    (when (= delay 2) (setq expire callback)))))
@@ -1028,14 +1028,14 @@
                      (lambda (name buffer &rest _args)
                        (setq stream-buffer buffer)
                        (dsh-test--event-process :name name :buffer buffer :noquery t))))
-            (dsh-emacs-queue--delete (car (dsh-emacs-queue-items)))
+            (dsh-emacs-queue--update (car (dsh-emacs-queue-items)) 'delete)
             (should-not (dsh-emacs-queue-items))
             ;; The delete RPC completed, but its control projection has not.
             ;; Reconnecting only session/follow must not replay the old cell.
             (dsh-emacs-events-connect (current-buffer))
             (should-not (dsh-emacs-queue-items))
             (should-not (dsh-test-composer-next-row))
-            (should (equal dsh-emacs--queue-deleted '("deleted")))
+            (should (equal dsh-emacs-queue--removals '(("deleted" . delete))))
             (should (eq dsh-emacs--queue-process core))
             (should-not announcements)))
       (when (process-live-p core) (delete-process core))
@@ -1180,8 +1180,7 @@
   :tags '(dsh-unit)
   (let ((item (dsh-emacs-test--queue-item "q1" "queued" "Alpha"))
         (sent nil)
-        (edited nil)
-        (deleted nil)
+        updated
         (answer "Alpha fixed"))
     (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
               ((symbol-function 'image-type-available-p) (lambda (_type) t))
@@ -1190,10 +1189,8 @@
               ((symbol-function 'read-string) (lambda (&rest _args) answer))
               ((symbol-function 'dsh-emacs-queue--send-now)
                (lambda (it) (setq sent it)))
-              ((symbol-function 'dsh-emacs-queue--edit)
-               (lambda (it text) (setq edited (list it text))))
-              ((symbol-function 'dsh-emacs-queue--delete)
-               (lambda (it) (setq deleted it))))
+              ((symbol-function 'dsh-emacs-queue--update)
+               (lambda (&rest args) (setq updated args))))
       (let* ((row (dsh-emacs-composer--render-next-row item))
              ;; One entry per cell: a cell's two columns share one keymap object.
              (cells nil)
@@ -1232,10 +1229,10 @@
                            (eq sent item)))
             (should (progn (call-interactively
                             (lookup-key (cdr edit) [mouse-1]))
-                           (equal (list item "Alpha fixed") edited)))
+                           (equal (list item 'edit :text "Alpha fixed") updated)))
             (should (progn (call-interactively
                             (lookup-key (cdr delete) (kbd "RET")))
-                           (eq deleted item))))))
+                           (equal (list item 'delete) updated))))))
       ;; A blank answer leaves the queued text alone.
       (setq answer "   " edited nil)
       (let* ((row (dsh-emacs-composer--render-next-row item))
@@ -1310,7 +1307,7 @@
           (should (null calls))
           (should (null submitted))
           (should (equal (list item) dsh-emacs--queue-items))
-          (should (null dsh-emacs--queue-deleted)))
+          (should (null dsh-emacs-queue--removals)))
         (setq busy t calls nil submitted nil)
         (dsh-emacs-queue--send-now item)
         (ert-info ((format "%s" "inline-busy-send-steers-attachments-by-id"))
@@ -1399,7 +1396,7 @@
                    (lambda (&rest args) (push args calls))))
           (should-error (dsh-emacs-list-queue) :type 'user-error)
           (should-not calls)
-          (should-not dsh-emacs--queue-deleted)
+          (should-not dsh-emacs-queue--removals)
           (should-not dsh-emacs--input-history)
           (should (equal (dsh-emacs-queue-items) latest)))))))
 
@@ -1442,7 +1439,7 @@
                   ((symbol-function 'dsh-emacs-queue--announce)
                    (lambda (diff) (setq events (append events diff)))))
           (dsh-emacs-queue-apply (current-buffer) 'host (list item))
-          (dsh-emacs-queue--steer item)
+          (dsh-emacs-queue--update item 'steer)
           (when (memq order '(removed reinserted))
             (dsh-emacs-queue-apply (current-buffer) 'host nil))
           (when (memq order '(reinserted direct))
@@ -1455,6 +1452,38 @@
           (setq events nil)
           (dsh-emacs-queue-apply (current-buffer) 'host nil)
           (should (equal events '((running . "hello")))))))))
+
+(ert-deftest dsh-emacs-test-queue-overlapping-removals ()
+  :tags '(dsh-unit)
+  (dolist (failed '(delete steer both))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "overlap")
+      (let ((item (dsh-emacs-test--queue-item "q" "queued" "hello"))
+            replies events)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method _args callback) (push callback replies)))
+                  ((symbol-function 'dsh-emacs-queue--announce)
+                   (lambda (diff) (setq events (append events diff)))))
+          (dsh-emacs-queue-apply (current-buffer) 'host (list item))
+          (dsh-emacs-queue--update item 'steer)
+          ;; A fresh projection can reconstruct the ID before either reply.
+          (dsh-emacs-queue-apply
+           (current-buffer) 'host
+           (list (dsh-emacs-test--queue-item (copy-sequence "q") "queued" "hello")))
+          (should-error (dsh-emacs-queue--update item 'steer) :type 'user-error)
+          (dsh-emacs-queue--update item 'delete)
+          (pcase-let ((`(,delete-reply ,steer-reply) replies))
+            (unless (eq failed 'steer) (funcall delete-reply nil nil))
+            (unless (eq failed 'delete) (funcall steer-reply nil nil))
+            ;; A pending sibling still explains the removal.
+            (dsh-emacs-queue-apply (current-buffer) 'host nil)
+            (should-not dsh-emacs-queue--removals)
+            (should (equal events (when (eq failed 'both)
+                                    '((running . "hello")))))
+            (pcase failed
+              ('steer (funcall delete-reply t nil))
+              ('delete (funcall steer-reply t nil)))))))))
 
 (ert-deftest dsh-emacs-test-queue-stale-reply-preserves-new-projection ()
   :tags '(dsh-unit)
@@ -1471,14 +1500,14 @@
                   ((symbol-function 'dsh-emacs-queue--announce)
                    (lambda (diff) (setq events (append events diff)))))
           (if (eq action 'edit)
-              (dsh-emacs-queue--edit item "intermediate")
-            (dsh-emacs-queue--steer item))
+              (dsh-emacs-queue--update item 'edit :text "intermediate")
+            (dsh-emacs-queue--update item 'steer))
           (dsh-emacs-queue-apply (current-buffer) 'host (list new))
           (funcall reply t nil)
           (should (equal (dsh-emacs-queue-items)
                          (list (dsh-emacs-test--queue-item "q" "queued" "newest"))))
           (dsh-emacs-queue-apply (current-buffer) 'host nil)
-          (should-not dsh-emacs-queue--steering)
+          (should-not dsh-emacs-queue--removals)
           (should (equal events (unless (eq action 'steer)
                                   '((running . "newest")))))
           (when (eq action 'steer)
@@ -1599,7 +1628,7 @@
         (ert-info ((concat "send-now-rejects-subagent-before-removal"))
           (should (null calls))
           (should (equal (list item) dsh-emacs--queue-items))
-          (should (null dsh-emacs--queue-deleted)))))))
+          (should (null dsh-emacs-queue--removals)))))))
 
 ;; A projection replaces structs even when only placement changes.  The row's
 ;; arrow must run against the new placement in both directions.
@@ -1949,57 +1978,37 @@
 ;; updateQueue action: wire shape of remove/steer/edit
 (ert-deftest dsh-emacs-test-queue-queue-update-wire-actions ()
   :tags '(dsh-unit)
-  (let ((buf (get-buffer-create " *t-queue-actions*"))
-        (calls nil))
-    (unwind-protect
-        (progn
-          (with-current-buffer buf
-            (setq-local dsh-emacs--buffer-session "sess-a")
-            (let ((item (dsh-emacs-test--queue-item "it1" "queued" "x")))
-              (setq dsh-emacs--queue-items (list item))
-              (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
-                         (lambda (method params _cb)
-                           (push (list method params) calls))))
-                (dsh-emacs-queue--delete item)
-                (dsh-emacs-queue--steer item)
-                (dsh-emacs-queue--edit item "rewritten")
-                (dsh-emacs-queue--edit item "")
-                (let ((ordered (nreverse (copy-sequence calls))))
-                  (ert-info ((format "%s" "queue-update-wire-actions"))
-                    (should (= 4 (length ordered)))
-                    (should
-                     (equal
-                      ordered
-                      '(("session/updateQueue"
-                         ((request (sessionId . "sess-a") (itemId . "it1")
-                                   (action (kind . "remove")))))
-                        ("session/updateQueue"
-                         ((request (sessionId . "sess-a") (itemId . "it1")
-                                   (action (kind . "steer")))))
-                        ("session/updateQueue"
-                         ((request (sessionId . "sess-a") (itemId . "it1")
-                                   (action (kind . "edit")
-                                           (content . [((type . "text")
-                                                        (text . "rewritten"))])))))
-                        ("session/updateQueue"
-                         ((request (sessionId . "sess-a") (itemId . "it1")
-                                   (action (kind . "edit")
-                                           (content . [((type . "text")
-                                                        (text . ""))])))))))))))))
-          ;; Rollback on failed delete: consumption feedback is not swallowed
-          (with-current-buffer buf
-            (setq dsh-emacs--queue-deleted '("it1"))
-            (let ((item (dsh-emacs-test--queue-item "it1" "queued" "x")))
-              (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
-                         (lambda (_method _params cb) (funcall cb nil '((code . "x"))))))
-                (dsh-emacs-queue--delete item))
-              (ert-info ((format "%s" "queue-delete-rollback-on-error"))
-                (should (null dsh-emacs--queue-deleted))))))
-      (when (buffer-live-p buf) (kill-buffer buf)))))
+  (with-temp-buffer
+    (setq-local dsh-emacs--buffer-session "sess-a")
+    (let ((item (dsh-emacs-test--queue-item "it1" "queued" "x"))
+          calls)
+      (setq dsh-emacs--queue-items (list item))
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method params _cb) (push (list method params) calls))))
+        (dsh-emacs-queue--update item 'delete)
+        (dsh-emacs-queue--update item 'steer)
+        (dsh-emacs-queue--update item 'edit :text "rewritten")
+        (dsh-emacs-queue--update item 'edit :text "")
+        (should
+         (equal (nreverse calls)
+                '(("session/updateQueue"
+                   ((request (sessionId . "sess-a") (itemId . "it1")
+                             (action (kind . "remove")))))
+                  ("session/updateQueue"
+                   ((request (sessionId . "sess-a") (itemId . "it1")
+                             (action (kind . "steer")))))
+                  ("session/updateQueue"
+                   ((request (sessionId . "sess-a") (itemId . "it1")
+                             (action (kind . "edit")
+                                     (content . [((type . "text")
+                                                  (text . "rewritten"))])))))
+                  ("session/updateQueue"
+                   ((request (sessionId . "sess-a") (itemId . "it1")
+                             (action (kind . "edit")
+                                     (content . [((type . "text")
+                                                  (text . ""))]))))))))))))
 
-;; A successful local operation optimistically updates the mirror: steer is
-;; visible immediately (placement → steering + deleted suppresses the temporary
-;; remove frame), without waiting for the session/queue frame round trip
+;; A successful steer updates the mirror before the confirming inbox frame.
 (ert-deftest dsh-emacs-test-queue-queue-steer-before-success-unchanged ()
   :tags '(dsh-unit)
   (let ((buf (get-buffer-create " *t-queue-steer-opt*")))
@@ -2012,7 +2021,7 @@
           (let ((cb nil))
             (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                        (lambda (_method _params callback) (setq cb callback))))
-              (dsh-emacs-queue--steer (car dsh-emacs--queue-items))
+              (dsh-emacs-queue--update (car dsh-emacs--queue-items) 'steer)
               (ert-info ((format "%s" "queue-steer-before-success-unchanged"))
                 (should (eq 'queued (dsh-protocol-queue-item-placement
                                      (car dsh-emacs--queue-items)))))
@@ -2020,7 +2029,7 @@
               (ert-info ((format "%s" "queue-steer-success-marks-steering-optimistically"))
                 (should (eq 'steering (dsh-protocol-queue-item-placement
                                        (car dsh-emacs--queue-items))))
-                (should (member "o1" dsh-emacs-queue--steering))))))
+                (should (member '("o1" . steer) dsh-emacs-queue--removals))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 ;; Edit succeeds: mirror text optimistically replaced, prefix preview immediately
@@ -2037,7 +2046,8 @@
           (let ((cb nil))
             (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                        (lambda (_method _params callback) (setq cb callback))))
-              (dsh-emacs-queue--edit (car dsh-emacs--queue-items) "new text")
+              (dsh-emacs-queue--update (car dsh-emacs--queue-items)
+                                       'edit :text "new text")
               (funcall cb t nil)
               (ert-info ((format "%s" "queue-edit-success-updates-text-optimistically"))
                 (should (equal "new text"
@@ -2058,7 +2068,7 @@
           (let ((cb nil))
             (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                        (lambda (_method _params callback) (setq cb callback))))
-              (dsh-emacs-queue--delete (car dsh-emacs--queue-items))
+              (dsh-emacs-queue--update (car dsh-emacs--queue-items) 'delete)
               (funcall cb t nil)
               (ert-info ((format "%s" "queue-delete-success-removes-optimistically"))
                 (should (null dsh-emacs--queue-items))))))
@@ -2092,7 +2102,7 @@
             (let ((item (cl-find "p2" dsh-emacs--queue-items
                                  :key (lambda (i) (dsh-protocol-queue-item-id i))
                                  :test #'string=)))
-              (dsh-emacs-queue--steer item)
+              (dsh-emacs-queue--update item 'steer)
               (let ((cb (car calls))) (setq calls (cdr calls)) (funcall cb t nil)))
             (ert-info ((format "%s" "queue-next-row-optimistic-steer-second-flips"))
               (should (and (dsh-test-composer-next-row)
@@ -2106,7 +2116,7 @@
             (let ((item (cl-find "p2" dsh-emacs--queue-items
                                  :key (lambda (i) (dsh-protocol-queue-item-id i))
                                  :test #'string=)))
-              (dsh-emacs-queue--delete item)
+              (dsh-emacs-queue--update item 'delete)
               (let ((cb (car calls))) (setq calls (cdr calls)) (funcall cb t nil)))
             (ert-info ((format "%s" "queue-next-row-optimistic-steered-consumed-falls-back"))
               (should (and (dsh-test-composer-next-row)
@@ -2134,7 +2144,7 @@
             (let ((item (cl-find "p3" dsh-emacs--queue-items
                                  :key (lambda (i) (dsh-protocol-queue-item-id i))
                                  :test #'string=)))
-              (dsh-emacs-queue--delete item)
+              (dsh-emacs-queue--update item 'delete)
               (let ((cb (car calls))) (setq calls (cdr calls)) (funcall cb t nil)))
             (ert-info ((format "%s" "queue-next-row-optimistic-delete-first-flips"))
               (should (and (dsh-test-composer-next-row)
@@ -2146,7 +2156,7 @@
             (let ((item (cl-find "p4" dsh-emacs--queue-items
                                  :key (lambda (i) (dsh-protocol-queue-item-id i))
                                  :test #'string=)))
-              (dsh-emacs-queue--delete item)
+              (dsh-emacs-queue--update item 'delete)
               (let ((cb (car calls))) (setq calls (cdr calls)) (funcall cb t nil)))
             (ert-info ((format "%s" "queue-next-row-optimistic-delete-only-clears"))
               (should (null (dsh-test-composer-next-row))))))
@@ -2169,7 +2179,7 @@
             (let ((item (cl-find "p5" dsh-emacs--queue-items
                                  :key (lambda (i) (dsh-protocol-queue-item-id i))
                                  :test #'string=)))
-              (dsh-emacs-queue--steer item)
+              (dsh-emacs-queue--update item 'steer)
               (let ((cb (car calls))) (setq calls (cdr calls)) (funcall cb t nil)))
             ;; steer the queue head: next stays the queue head (it is the host's next one,
             ;; just changed to in-flight state)
@@ -2267,9 +2277,9 @@
                            (push (cons 'send-now
                                        (dsh-protocol-queue-item-id item))
                                  ran)))
-                        ((symbol-function 'dsh-emacs-queue--delete)
-                         (lambda (item)
-                           (push (cons 'delete
+                        ((symbol-function 'dsh-emacs-queue--update)
+                         (lambda (item operation)
+                           (push (cons operation
                                        (dsh-protocol-queue-item-id item))
                                  ran)))
                         ((symbol-function 'dsh-emacs-queue--edit-item)
@@ -2348,16 +2358,18 @@
          (asked 0))
     (cl-letf (((symbol-function 'y-or-n-p)
                (lambda (_prompt) (cl-incf asked) nil))
-              ((symbol-function 'dsh-emacs-queue--delete)
-               (lambda (item)
+              ((symbol-function 'dsh-emacs-queue--update)
+               (lambda (item operation)
+                 (should (eq operation 'delete))
                  (push (dsh-protocol-queue-item-id item) deleted))))
       (dsh-emacs-queue--delete-all items))
     (ert-info ("delete-all-declined-deletes-nothing")
       (should (= asked 1))
       (should-not deleted))
     (cl-letf (((symbol-function 'y-or-n-p) (lambda (_prompt) t))
-              ((symbol-function 'dsh-emacs-queue--delete)
-               (lambda (item)
+              ((symbol-function 'dsh-emacs-queue--update)
+               (lambda (item operation)
+                 (should (eq operation 'delete))
                  (push (dsh-protocol-queue-item-id item) deleted))))
       (dsh-emacs-queue--delete-all items))
     (ert-info ("delete-all-confirmed-deletes-every-item")
@@ -2370,9 +2382,8 @@
   (let ((item (dsh-emacs-test--queue-item "att-id" "queued" "picture" nil t))
         (edited nil))
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "rewritten"))
-              ((symbol-function 'dsh-emacs-queue--edit)
-               (lambda (it text)
-                 (push (cons (dsh-protocol-queue-item-id it) text) edited))))
+              ((symbol-function 'dsh-emacs-queue--update)
+               (lambda (&rest args) (setq edited args))))
       (ert-info ("queue-edit-item-rejects-attachment")
         (should-error (dsh-emacs-queue--edit-item item) :type 'user-error)
         (should-not edited)))))
@@ -2382,15 +2393,14 @@
   (let ((item (dsh-emacs-test--queue-item "text-id" "queued" "original"))
         (edited nil))
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "rewritten"))
-              ((symbol-function 'dsh-emacs-queue--edit)
-               (lambda (it text)
-                 (setq edited (list (dsh-protocol-queue-item-id it) text)))))
+              ((symbol-function 'dsh-emacs-queue--update)
+               (lambda (&rest args) (setq edited args))))
       (dsh-emacs-queue--edit-item item)
       (ert-info ("queue-edit-item-applies-text")
-        (should (equal edited '("text-id" "rewritten")))))
+        (should (equal edited (list item 'edit :text "rewritten")))))
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "   "))
-              ((symbol-function 'dsh-emacs-queue--edit)
-               (lambda (_it _text) (ert-fail "Blank edit reached the RPC"))))
+              ((symbol-function 'dsh-emacs-queue--update)
+               (lambda (&rest _) (ert-fail "Blank edit reached the RPC"))))
       (ert-info ("queue-edit-item-ignores-blank-text")
         (dsh-emacs-queue--edit-item item)))))
 
