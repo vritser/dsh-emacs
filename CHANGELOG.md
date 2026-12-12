@@ -69,6 +69,9 @@ minor) and stay undated until the release is cut.
 - **Recover session refreshes after startup errors.** A failed request releases
   queued updates and allows the next refresh to complete.
 
+- **Remove the final session row.** An empty directory now repaints when the
+  last session disappears, even during a pending or failed refresh.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

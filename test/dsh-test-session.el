@@ -16,6 +16,28 @@ window's own point behind, which the session list now preserves per window."
 
 (load (expand-file-name "scripts/render-report.el" dsh-emacs-test-root) nil t)
 
+(ert-deftest dsh-emacs-test-session-repaint-after-last-removal ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((dsh-emacs--sessions-buffer (buffer-name))
+          (dsh-emacs--connection-session-status 'loading)
+          (dsh-emacs--sessions nil)
+          (dsh-emacs--workspaces nil)
+          (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+          (dsh-emacs-events--host-process nil))
+      (dsh-emacs-events--host-repaint)
+      (should (zerop (buffer-size)))
+      (dolist (status '(ready failed loading))
+        (setq dsh-emacs--connection-session-status status
+              dsh-emacs--sessions
+              (dsh-emacs-test--session-items '(((sessionId . "last")))))
+        (dsh-emacs-events--host-repaint)
+        (should (dsh-emacs-session--row-pos 'dsh-emacs-row-id "last"))
+        (dsh-emacs-events--host-session-removed "last")
+        (should-not (dsh-emacs-session--row-pos 'dsh-emacs-row-id "last"))
+        (should (string-match-p "No sessions" (buffer-string)))))))
+
 (ert-deftest dsh-emacs-test-session-list-fetch-startup-unwinds-once ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--connection-session-status 'unknown)

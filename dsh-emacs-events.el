@@ -1435,20 +1435,19 @@ If a close handler fails, keep the retired process handle for a retry."
 
 (defun dsh-emacs-events--host-repaint ()
   "Repaint the session list buffer, if it is live.
-Gated on the session list having been read: a repaint driven by workspace
-frames arriving before the first `session/list' response would render
-every group with its \"New Session\" row and a zero count, then be
-replaced once the rows landed — the groups flashed in while the sessions
-waited for the round trip.  Until the list is read the window keeps the
-empty state, and the fetch paints groups and rows together.  An empty
-host paints its empty state from `dsh-emacs-list-sessions-display' and
-the fetch's own drain, which are not gated."
-  (when (and (not dsh-emacs-events--defer-host-repaint)
-             (consp dsh-emacs--sessions)
-             dsh-emacs--sessions-buffer
-             (get-buffer dsh-emacs--sessions-buffer))
-    (with-current-buffer (get-buffer dsh-emacs--sessions-buffer)
-      (dsh-emacs-session--render))))
+Wait for the first directory before painting workspace-only frames.
+A loaded directory can be empty, including after its last removal."
+  (when-let* (((not dsh-emacs-events--defer-host-repaint))
+              (name dsh-emacs--sessions-buffer)
+              (buffer (get-buffer name)))
+    (with-current-buffer buffer
+      (when (or dsh-emacs--sessions
+                (memq dsh-emacs--connection-session-status '(ready stale))
+                ;; A refresh can fail or still be pending while the
+                ;; stream removes the last previously displayed row.
+                (text-property-not-all (point-min) (point-max)
+                                       'dsh-emacs-row-id nil))
+        (dsh-emacs-session--render)))))
 
 (defun dsh-emacs-events--host-frame-record (frame)
   "Record FRAME while a list refresh is in flight (best-effort).
