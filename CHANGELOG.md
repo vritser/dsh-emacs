@@ -48,6 +48,9 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Retry interrupted history loads immediately.** After `C-g` interrupts
+  a page request, `C-c C-o` can fetch older rounds again.
+
 - **Retry command and skill discovery.** Interrupted requests and closed chats
   release their catalog lookups so the next completion can fetch again.
 

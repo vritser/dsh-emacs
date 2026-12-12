@@ -879,6 +879,41 @@ messages (e.g. `command/done')."
                        (dsh-test--history-text-pos "LIVE REPLY")))
             (set-marker draft nil)))))))
 
+(ert-deftest dsh-emacs-test-history-quit-releases-load-for-retry ()
+  :tags '(dsh-unit)
+  (dolist (stage '(startup response))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "interrupted"
+                  dsh-emacs--history-earliest-seq 10
+                  dsh-emacs--history-has-more t
+                  dsh-emacs--history-cursor 20)
+      (let ((attempts 0) marker reply)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method _args callback)
+                     (cl-incf attempts)
+                     (setq marker (plist-get dsh-emacs--history-loading :point)
+                           reply callback)
+                     (when (and (= attempts 1) (eq stage 'startup))
+                       (signal 'quit nil))))
+                  ((symbol-function 'dsh-protocol-history-page--from-alist)
+                   (lambda (_value) (signal 'quit nil))))
+          (should (eq 'interrupted
+                      (condition-case nil
+                          (progn
+                            (dsh-emacs-load-older-history)
+                            (funcall reply t nil)
+                            'completed)
+                        (quit 'interrupted))))
+          (should-not dsh-emacs--history-loading)
+          (should-not (marker-buffer marker))
+          (should (= 10 dsh-emacs--history-earliest-seq))
+          (dsh-emacs-load-older-history)
+          (should (= attempts 2))
+          (should dsh-emacs--history-loading)
+          (dsh-emacs-load-older-history)
+          (should-not dsh-emacs--history-loading))))))
+
 (ert-deftest dsh-emacs-test-history-opening-cancel-or-failure-keeps-tail ()
   :tags '(dsh-unit)
   (dolist (finish '(cancel failure))

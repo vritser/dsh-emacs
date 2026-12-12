@@ -181,6 +181,15 @@ pagination frontier, and seeds `M-p' recall from the page's user messages."
           (setq dsh-emacs--history-has-more nil)
           (message "No older messages remain"))))))
 
+(defun dsh-emacs-history--load-failed (request err)
+  "Release REQUEST after ERR without canceling a newer load."
+  (when (dsh-emacs--history-load-active-p request)
+    (setq dsh-emacs--history-loading nil))
+  (set-marker (plist-get request :point) nil)
+  (if (eq (car err) 'quit)
+      (signal (car err) (cdr err))
+    (message "Could not load rounds: %s" (error-message-string err))))
+
 (defun dsh-emacs-history--fetch-rounds (buffer request)
   "Continue REQUEST until its complete human rounds are in BUFFER.
 Stage records without changing the transcript or its pagination cursor;
@@ -207,16 +216,10 @@ failed, canceled and superseded requests can therefore be retried safely."
                      (condition-case err
                          (dsh-emacs-history--consume-rounds-page
                           buffer request ok value)
-                       (error
-                        (setq dsh-emacs--history-loading nil)
-                        (set-marker (plist-get request :point) nil)
-                        (message "Could not load rounds: %s"
-                                 (error-message-string err)))))))))
-          (error
-           (setq dsh-emacs--history-loading nil)
-           (set-marker (plist-get request :point) nil)
-           (message "Could not load rounds: %s"
-                    (error-message-string err))))))))
+                       ((error quit)
+                        (dsh-emacs-history--load-failed request err))))))))
+          ((error quit)
+           (dsh-emacs-history--load-failed request err)))))))
 
 (defun dsh-emacs-history--consume-rounds-page (buffer request ok value)
   "Consume one `session/page' VALUE for REQUEST in BUFFER.
