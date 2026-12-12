@@ -313,6 +313,46 @@ messages (e.g. `command/done')."
                       (user-error t)))))
       (when (buffer-live-p other) (kill-buffer other)))))
 
+(ert-deftest dsh-emacs-test-history-page-above-pending-echo ()
+  :tags '(dsh-unit)
+  (dolist (accepted '(nil t))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "paging"
+                  dsh-emacs--history-earliest-seq 10
+                  dsh-emacs--history-cursor 10
+                  dsh-emacs--anchor-seq 10)
+      (let (reply id)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method args callback)
+                     (setq reply callback
+                           id (alist-get 'requestId (alist-get 'request args)))))
+                  ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore))
+          (dsh-emacs--submit-literal "New" :history-recorded t)
+          (dsh-emacs--load-older-history-page
+           (current-buffer)
+           `((records . ,(vector
+                          (dsh-test--history-event-record "turn/start" 1 nil)
+                          (dsh-test--history-fixture "user/message" 2 "Older")
+                          (dsh-test--history-event-record "turn/end" 3 nil)))))
+          (should (< (dsh-test--history-text-pos "Older")
+                     (dsh-test--history-text-pos "New")))
+          (funcall reply accepted nil)
+          (when accepted
+            (dsh-emacs-render-event '((type . "turn/start") (seq . 11)))
+            (dsh-emacs-render-event
+             `((type . "user/message") (seq . 12)
+               (data . ((source . ((kind . "user") (rpcId . ,id)))
+                        (content . [((type . "text") (text . "New"))]))))))
+          (should (dsh-test--history-text-pos "Older"))
+          (should (equal 1 (get-text-property (dsh-test--history-text-pos "Older")
+                                              'dsh-emacs-round-seq)))
+          (should (equal (and accepted 11)
+                         (get-text-property (dsh-test--history-text-pos "New")
+                                            'dsh-emacs-round-seq)))
+          (should (equal (dsh-emacs--get-input) (if accepted "" "New")))
+          (should (= 1 (how-many "New" (point-min) (point-max)))))))))
+
 (ert-deftest dsh-emacs-test-history-page-before-first-visible-row ()
   :tags '(dsh-unit)
   (with-temp-buffer

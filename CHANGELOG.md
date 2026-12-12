@@ -54,6 +54,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep older messages when a send fails.** Loading history above a
+  pending message preserves the page on rejection and puts the next
+  round boundary on the right message on success.
+  (rationale: [postmortem/194](postmortem/194-reload-trimmed-rounds.md))
+
 - **Keep the active turn intact while loading older messages.** An older
   page arriving before the first visible row could suppress the current
   prompt's failure notification.

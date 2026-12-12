@@ -1289,7 +1289,8 @@ delivery. Deferred prompts preview in the queue. Only immediate prompts
 in a chat await a turn and can start the running indicator on acceptance.
 
 Plain prompts appear immediately in the transcript. The renderer owns
-`dsh-emacs--pending-user-echoes` and its rollback markers. The coordinator
+`dsh-emacs--pending-user-echoes` and its rollback markers. The start marker
+moves with the row when history is inserted at its boundary. The coordinator
 identifies a rejected row by request ID. A live or snapshot `user/message`
 with that `source.rpcId` confirms the echo even when the host normalizes
 a mention. Rejection rolls back the specific

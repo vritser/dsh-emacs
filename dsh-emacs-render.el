@@ -2132,7 +2132,8 @@ REFERENCES resolves session mentions from the following recall record."
                        (concat "prompt-" request-id) text
                        (delq nil (mapcar #'dsh-emacs-attachment-preview
                                          attachments)))))
-    (push (list request-id (copy-marker (car region))
+    ;; A page prepended at this exact boundary belongs before the echo.
+    (push (list request-id (copy-marker (car region) t)
                 (save-excursion
                   (goto-char (cdr region))
                   (skip-chars-forward "\n")
