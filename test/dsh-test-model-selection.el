@@ -414,17 +414,10 @@
     (unwind-protect
         (with-current-buffer buf
           (setq dsh-emacs--current-session "sess-d")
-          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+          (cl-letf (((symbol-function 'dsh-emacs-list-sessions--fetch) #'ignore)
+                    ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
-                       ;; After a successful model switch the product follows with a
-                       ;; session/list
-                       ;; refresh (fetching the new model's contextPressure snapshot); it
-                       ;; does not go
-                       ;; into the calls used by the assertions, otherwise (car calls) would
-                       ;; no longer
-                       ;; point at selectModel.
-                       (unless (string= method "session/list")
-                         (push (list method params) calls))
+                       (push (list method params) calls)
                        (cond
                         ((string= method "session/modelCatalog")
                          (funcall
@@ -475,10 +468,10 @@
     (unwind-protect
         (with-current-buffer buf
           (setq dsh-emacs--current-session "sess-d2")
-          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+          (cl-letf (((symbol-function 'dsh-emacs-list-sessions--fetch) #'ignore)
+                    ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
-                       (unless (string= method "session/list")
-                         (push (list method params) calls))
+                       (push (list method params) calls)
                        (cond
                         ((string= method "session/modelCatalog")
                          (funcall
@@ -588,10 +581,10 @@
     (unwind-protect
         (with-current-buffer buf
           (setq dsh-emacs--current-session "sess-g")
-          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+          (cl-letf (((symbol-function 'dsh-emacs-list-sessions--fetch) #'ignore)
+                    ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
-                       (unless (string= method "session/list")
-                         (push (list method params) calls))
+                       (push (list method params) calls)
                        (cond
                         ((string= method "session/modelCatalog")
                          (funcall
@@ -777,23 +770,15 @@
     (unwind-protect
         (with-current-buffer buf
           (setq dsh-emacs--current-session "sess-t")
-          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+          (cl-letf (((symbol-function 'dsh-emacs-list-sessions--fetch) #'ignore)
+                    ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
-                       (unless (string= method "session/list")
-                         (push (list method params) calls)
-                         ;; After a successful model switch a session/list refresh follows
-                         ;; (fetching the
-                         ;; new model's contextPressure snapshot): it is outside this
-                         ;; test's assertions,
-                         ;; so it neither goes into calls nor invokes the callback (the
-                         ;; callback would
-                         ;; empty the session cache and pollute the global state of later
-                         ;; tests).
-                         (funcall cb t
-                                  (if (string= method "session/modelCatalog")
-                                      dir
-                                    '((selected . ((provider . "p1")
-                                                   (model . "m1"))))))))))
+                       (push (list method params) calls)
+                       (funcall cb t
+                                (if (string= method "session/modelCatalog")
+                                    dir
+                                  '((selected . ((provider . "p1")
+                                                 (model . "m1")))))))))
             (cl-letf (((symbol-function 'completing-read)
                        (lambda (&rest _)
                          (setq cr-n (1+ cr-n))
