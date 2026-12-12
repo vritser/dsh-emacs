@@ -1223,10 +1223,12 @@ is keyed by session id, and JSON decoding interns object keys as symbols,
 so `dsh-protocol-control-session--from-alist` normalizes each record key to a
 string before the chat-buffer and projection lookups — the same identity the
 incremental `sessionId` field and `session/list` rows carry. The mirror
-drives echo-area feedback by comparing successive snapshots. It also supplies
-the Composer Next Message row and the queued and steering counts in the
-`C-c C-q` manager. The mode line has no queue segment and queue-only
-updates do not request mode-line redraws.
+drives echo-area feedback by comparing successive snapshots. The comparison
+indexes placements by item ID for the duration of the diff. It emits running,
+steering and queued notices in that order, preserving snapshot order within
+each group. The mirror also supplies the Composer Next Message row and the
+queued and steering counts in the `C-c C-q` manager. The mode line has no
+queue segment and queue-only updates do not request mode-line redraws.
 
 `dsh-emacs-queue-next-item` prefers steering items, then queued items.
 Host-injected `context` items are excluded from previews, counts, menus

@@ -146,47 +146,39 @@ REMOVALS records local delete and steer operations by item ID.
 QUIET lists item IDs silent on both arrival and removal.  Each event is
 (KIND . TEXT) with KIND one of `running', `steering' or `queued' and
 TEXT a display preview."
-  (let ((events '()))
-    ;; Consumption: an item vanished without a local delete or steer.
-    (dolist (item old)
-      (let ((id (dsh-protocol-queue-item-id item)))
-        (when (and id
-                   (not (eq (dsh-protocol-queue-item-placement item) 'context))
-                   (not (assoc id removals))
-                   (not (member id quiet))
-                   (null (dsh-emacs-queue--find-id new id)))
-          (push (cons 'running
-                      (dsh-emacs-queue-preview
-                       (dsh-protocol-queue-item-text item)))
-                events))))
-    ;; Steering: a newly appearing next-step item, or one promoted from
-    ;; queued (a queue-jump started here or by the other dsh web client is
-    ;; announced this way).
-    (dolist (item new)
-      (let* ((id (dsh-protocol-queue-item-id item))
-             (prev (and id (dsh-emacs-queue--find-id old id))))
-        (when (and (eq (dsh-protocol-queue-item-placement item) 'steering)
-                   (not (member id quiet))
-                   (or (null prev)
-                       (not (eq (dsh-protocol-queue-item-placement prev)
-                                'steering))))
-          (push (cons 'steering
-                      (dsh-emacs-queue-preview
-                       (dsh-protocol-queue-item-text item)))
-                events))))
-    ;; Queued: a newly appearing next-turn item (parked here or by
-    ;; another client).
-    (dolist (item new)
-      (let ((id (dsh-protocol-queue-item-id item)))
-        (when (and (eq (dsh-protocol-queue-item-placement item) 'queued)
-                   id
-                   (not (member id quiet))
-                   (null (dsh-emacs-queue--find-id old id)))
-          (push (cons 'queued
-                      (dsh-emacs-queue-preview
-                       (dsh-protocol-queue-item-text item)))
-                events))))
-    (nreverse events)))
+  (cl-flet ((placements (items)
+              (cl-loop with table = (make-hash-table :test #'equal
+                                                     :size (length items))
+                       for item in items
+                       for id = (dsh-protocol-queue-item-id item)
+                       unless (gethash id table)
+                       do (puthash id (dsh-protocol-queue-item-placement item) table)
+                       finally return table))
+            (event (kind item)
+              (cons kind (dsh-emacs-queue-preview
+                          (dsh-protocol-queue-item-text item)))))
+    ;; Look up peers by ID, but emit in snapshot order within each group.
+    (let ((before (placements old))
+          (after (placements new)))
+      (nconc
+       (cl-loop for item in old
+                for id = (dsh-protocol-queue-item-id item)
+                unless (or (null id) (gethash id after)
+                           (eq (dsh-protocol-queue-item-placement item) 'context)
+                           (assoc id removals) (member id quiet))
+                collect (event 'running item))
+       (cl-loop for item in new
+                for id = (dsh-protocol-queue-item-id item)
+                when (and (eq (dsh-protocol-queue-item-placement item) 'steering)
+                          (not (eq (and id (gethash id before)) 'steering))
+                          (not (member id quiet)))
+                collect (event 'steering item))
+       (cl-loop for item in new
+                for id = (dsh-protocol-queue-item-id item)
+                when (and id (not (gethash id before))
+                          (eq (dsh-protocol-queue-item-placement item) 'queued)
+                          (not (member id quiet)))
+                collect (event 'queued item))))))
 
 (defun dsh-emacs-queue--announce (events)
   "Flash EVENTS without clearing a later message or minibuffer prompt."
