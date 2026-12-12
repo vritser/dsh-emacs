@@ -1795,7 +1795,9 @@ history, while a displayed window is not following, and when the input
 boundary cannot be located. With pagination, the opening user row carries
 the turn's `dsh-emacs-round-seq`. A cut keeps that row, moves the exclusive
 page cursor to its sequence and enables loading older rounds. Reconnect
-preserves the existing frontier. See [109](../postmortem/109-history-browsing.md) and
+preserves the existing frontier. After a cut, the UI drops invalid index
+markers and returns surviving fragment keys so the renderer can discard
+settled card data. See [109](../postmortem/109-history-browsing.md) and
 [194](../postmortem/194-reload-trimmed-rounds.md).
 
 `dsh-emacs--history-insert-marker` — a marker at the oldest transcript block,

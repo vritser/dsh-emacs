@@ -4,6 +4,40 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-render-trim-reclaims-only-retired-cards ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let* ((ns (dsh-emacs-render--make-namespace))
+           (dsh-emacs-max-buffer-size 400)
+           (dsh-emacs-show-commands t)
+           (dsh-emacs-show-tool-calls t))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event 1 "active" "read" "{}"))
+      (dsh-emacs-render-command
+       '((type . "command/run") (seq . 2) (data (commandId . "c") (name . "test"))))
+      (dsh-emacs-render-command
+       '((type . "command/done") (seq . 3) (data (commandId . "c") (kind . "success"))))
+      (dotimes (i 35)
+        (let ((id (format "card-%d" i)))
+          (dsh-emacs-render-tool-call
+           (dsh-emacs-test--tool-call-event (+ 4 (* i 2)) id "read" "{}"))
+          (dsh-emacs-render-tool-result
+           (dsh-emacs-test--tool-result-event
+            (+ 5 (* i 2)) id nil 0 (make-string 4096 ?x)))))
+      (let ((marker (car (gethash (cons ns "tool-card-0") dsh-emacs-ui--blocks))))
+        (should (marker-buffer marker))
+        (dsh-emacs-render--trim-buffer)
+        (should-not (marker-buffer marker)))
+      (should-not (gethash "card-0" dsh-emacs--tool-states))
+      (should-not (gethash "c" dsh-emacs--command-blocks))
+      (should (gethash "card-34" dsh-emacs--tool-states))
+      (should (dsh-emacs-ui-find-block ns "tool-card-34"))
+      (should (eq 'pending (plist-get (gethash "active" dsh-emacs--tool-states)
+                                      :state)))
+      (should (< (hash-table-count dsh-emacs--tool-states) 20))
+      (should (< (hash-table-count dsh-emacs-ui--blocks) 20)))))
+
 (ert-deftest dsh-emacs-test-render-footer-isolated-during-history-yield ()
   :tags '(dsh-unit)
   (with-temp-buffer

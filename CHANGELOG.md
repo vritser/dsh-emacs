@@ -66,6 +66,9 @@ minor) and stay undated until the release is cut.
   stays intact even if it exceeds the limit.
   (rationale: [postmortem/194](postmortem/194-reload-trimmed-rounds.md))
 
+- **Release old card data after trimming.** Long chats discard stale fragment
+  markers and settled tool results while keeping pending operations available.
+
 - **Protect drafts during service switches.** Opening or creating a chat
   is blocked until an explicit connection succeeds, so a failed connection
   cannot discard a newly opened draft.

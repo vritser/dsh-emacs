@@ -541,6 +541,30 @@ Text properties remain authoritative; invalid markers are never returned.")
              dsh-emacs-ui--blocks)
     (clrhash dsh-emacs-ui--blocks)))
 
+(defun dsh-emacs-ui--prune-index ()
+  "Detach stale markers after a prefix cut and return surviving block keys.
+The index can be cold after undo.  Scan authoritative properties once
+instead of doing a whole-buffer search for each evicted card."
+  (let ((live (make-hash-table :test 'equal))
+        (pos (point-min)))
+    (while (< pos (point-max))
+      (when-let* ((state (get-text-property pos 'dsh-emacs-ui-state)))
+        (puthash (cons (map-elt state :namespace-id) (map-elt state :block-id))
+                 t live))
+      (setq pos (next-single-property-change pos 'dsh-emacs-ui-state nil
+                                             (point-max))))
+    (when dsh-emacs-ui--blocks
+      (maphash
+       (lambda (key entry)
+         (let ((marker (car entry)))
+           (unless (and (marker-position marker)
+                        (eq (nth 1 entry)
+                            (get-text-property marker 'dsh-emacs-ui-state)))
+             (set-marker marker nil)
+             (remhash key dsh-emacs-ui--blocks))))
+       dsh-emacs-ui--blocks))
+    live))
+
 (cl-defun dsh-emacs-ui--remember-block (range &optional layout)
   "Cache RANGE after a successful write or lookup, with optional LAYOUT."
   (when (buffer-narrowed-p)

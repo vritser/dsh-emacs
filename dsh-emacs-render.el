@@ -1190,7 +1190,7 @@ opener fallback.")
   "Turn numbers changed during the current history batch.")
 
 (defvar-local dsh-emacs--command-blocks (make-hash-table :test 'equal)
-  "Map from node id -> (NS BLOCK-ID LABEL ICON) of rendered bash-command rows.
+  "Map from node id to (NS BLOCK-ID LABEL ICON [DONE]) for command rows.
 Serverside slash commands are keyed by their `command/run' commandId;
 client-side `!command' rows (see `dsh-emacs-render-shell-start') use
 their own monotonic `shell-N' ids so the two never collide.  Both share
@@ -2801,7 +2801,8 @@ transcript; they are removed with the buffer on a session reset/replay."
                                      'action #'dsh-emacs-render--open-plan
                                      'dsh-emacs-plan--call-id call-id 'dsh-emacs-plan--markdown text)
                  (buffer-string))))
-    (dsh-emacs-render--set-tool-state call-id :plan-text text)
+    (dsh-emacs-render--set-tool-state call-id :plan-text text :ns ns
+                                      :state (and status 'settled))
     (dsh-emacs-ui-update-fragment
      (dsh-emacs-ui-make-fragment
       :namespace-id ns :block-id (dsh-emacs-render--tool-call-block-id call-id)
@@ -5094,7 +5095,7 @@ Returns the event seq."
                  :create-new t :expanded nil
                  :insert-before (dsh-emacs-render--input-insert-point)))
             (when-let* ((entry (gethash command-id dsh-emacs--command-blocks)))
-              (pcase-let* ((`(,ns ,block-id ,label ,icon) entry)
+              (pcase-let* ((`(,ns ,block-id ,label ,icon . ,_) entry)
                            (ok (not (equal kind "error")))
                            (state (if ok 'success 'error))
                            (face (if ok 'dsh-emacs-tool-success-face
@@ -5120,7 +5121,9 @@ Returns the event seq."
                   ;; The body does not inherit a header accent; `simple'
                   ;; keeps the whole header neutral for the colored dot.
                   :header-face (dsh-emacs-render--row-chrome-face face))
-                 :create-new nil)))))))
+                 :create-new nil)
+                (puthash command-id (list ns block-id label icon t)
+                         dsh-emacs--command-blocks)))))))
     seq))
 
 ;; ---------------------------------------------------------------------------
@@ -5340,6 +5343,29 @@ render twice."
 
 (defvar dsh-emacs--history-loading)
 
+(defun dsh-emacs-render--prune-cards ()
+  "Release settled cards outside the retained transcript.
+Keep the state needed by running calls and late question answers."
+  (let ((live (dsh-emacs-ui--prune-index)))
+    (maphash
+     (lambda (id card)
+       (when (and (plist-get card :state)
+                  (not (eq (plist-get card :state) 'pending))
+                  (not (gethash (cons (plist-get card :ns)
+                                      (dsh-emacs-render--tool-call-block-id id))
+                                live))
+                  (not (and (equal (plist-get card :variant) "question")
+                            (dsh-protocol-ask-pending--from-alist
+                             (plist-get card :result)))))
+         (remhash id dsh-emacs--tool-states)))
+     dsh-emacs--tool-states)
+    (maphash
+     (lambda (id entry)
+       (when (and (nth 4 entry)
+                  (not (gethash (cons (car entry) (cadr entry)) live)))
+         (remhash id dsh-emacs--command-blocks)))
+     dsh-emacs--command-blocks)))
+
 (defun dsh-emacs-render--trim-buffer ()
   "Trim old transcript content when the buffer exceeds `dsh-emacs-max-buffer-size'.
 Defer while loading older history, while any displayed window is reading
@@ -5404,7 +5430,8 @@ draft.  The size limit is soft in all three cases."
                                   (point-min) (point-max) 'dsh-emacs-message-seq
                                   (plist-get state :reply-seq)))))
                (remhash turn dsh-emacs-render--reply-turns)))
-           dsh-emacs-render--reply-turns))))))
+           dsh-emacs-render--reply-turns))
+        (dsh-emacs-render--prune-cards)))))
 
 (defun dsh-emacs-render--note-history-window (entries has-more)
   "Record the pagination frontier of a freshly seeded history tail.
