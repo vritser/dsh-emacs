@@ -56,8 +56,8 @@ minor) and stay undated until the release is cut.
   removing the selected item.
 
 - **Keep newer queue updates visible.** Late edit and steer replies leave
-  newer server updates intact. Steering a refreshed message no longer
-  announces it as running during the move.
+  newer server updates intact. Steering a message no longer announces it
+  as running during the move, even when the queue update arrives first.
 
 - **Keep overlapping sends separate.** Identical messages can arrive out
   of order without clearing each other's previews. Your own sends to an

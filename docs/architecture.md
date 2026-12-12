@@ -1243,10 +1243,11 @@ The manager and inline controls validate the selected item against the
 current mirror by ID and value, including after minibuffer input. A changed
 selection stops the operation. On successful edit or steer, the client
 replaces the original struct for immediate feedback only if that exact
-object is still present. A newer projection takes precedence. If the
-steered ID is still queued, its temporary removal stays silent even after
-a refresh. The following steering event and eventual consumption still
-produce feedback. Delete removes the confirmed ID.
+object is still present. A newer projection takes precedence. The queue
+records a steer before dispatch so the temporary removal stays silent
+even when the projection precedes the RPC reply. The mark expires when
+the item leaves the queued list or the RPC fails. A later claim of the
+steering item produces normal feedback. Delete removes the confirmed ID.
 The manager uses RET or `C-c s` to send now,
 `C-c e` to edit, `C-c d` to delete, and `C-c x` to delete all after confirmation.
 
