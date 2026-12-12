@@ -4,6 +4,31 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-render-footer-isolated-during-history-yield ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((live (current-buffer))
+          (dsh-emacs-reply-footer-items '(copy)))
+      (dsh-emacs-render-event
+       '((type . "assistant/message") (seq . 12)
+         (data . ((turn . 7) (step . 1)
+                  (message . ((content . [((type . "text")
+                                           (text . "live reply"))])))))))
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (cl-letf (((symbol-function 'sit-for)
+                   (lambda (&rest _)
+                     (dsh-emacs-events--dispatch-event
+                      live '((type . "turn/end") (seq . 13)
+                             (data . ((turn . 7))))))))
+          (dsh-emacs-render-history-events
+           (cl-loop for seq from 1 to 5
+                    collect `((event (type . "plan/mode") (seq . ,seq))))))
+        (should-not (dsh-emacs-ui-find-block "sess-global" "reply-footer-7")))
+      (should (= 13 dsh-emacs--anchor-seq))
+      (should (dsh-emacs-ui-find-block "sess-global" "reply-footer-7")))))
+
 ;; --- Test 9: event renderer functions exist ---
 (ert-deftest dsh-emacs-test-render-render-event-function-exists ()
   :tags '(dsh-unit)

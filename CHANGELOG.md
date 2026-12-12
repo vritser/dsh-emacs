@@ -60,6 +60,9 @@ minor) and stay undated until the release is cut.
   unconfirmed echoes and waiting indicators and restores text and staged
   files if the user has not started another draft.
 
+- **Keep reply footers in the right chat.** Live replies can finish while
+  another buffer is loading history.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

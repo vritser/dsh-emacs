@@ -1185,7 +1185,7 @@ they run out, a later notice belongs to a later step and cannot use the
 opener fallback.")
 
 (defvar dsh-emacs-render--footer-batch nil
-  "Non-nil while collecting a bounded history batch before painting footers.")
+  "Buffer collecting deferred footers for the current history batch.")
 
 (defvar dsh-emacs-render--footer-dirty nil
   "Turn numbers changed during the current history batch.")
@@ -4360,7 +4360,7 @@ The earliest loaded event bounds visible work even without `turn/start'."
               (plist-get state :answer-seq)
               (and (dsh-protocol-reply-event-answer-p event) seq)))
       (puthash turn state dsh-emacs-render--reply-turns)
-      (if dsh-emacs-render--footer-batch
+      (if (eq dsh-emacs-render--footer-batch (current-buffer))
           (cl-pushnew turn dsh-emacs-render--footer-dirty)
         (progn
           (dsh-emacs-render--reply-footer turn state)
@@ -5434,7 +5434,7 @@ re-delivered and the running animation had no later event to stop it."
          ;; timers and socket input, but must not paint the unfolded batch.
          (inhibit-redisplay t)
          (entries (if (vectorp events) (append events nil) events))
-         (dsh-emacs-render--footer-batch t)
+         (dsh-emacs-render--footer-batch (current-buffer))
          (dsh-emacs-render--footer-dirty nil)
          (refs-map (and (null stream)
                         (dsh-emacs-render--recall-refs-by-message-seq entries)))
