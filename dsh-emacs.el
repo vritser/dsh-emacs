@@ -1992,9 +1992,18 @@ replaying it as text would drop them."
                                  (dsh-emacs--set-pending-attachments nil))
                                (dsh-emacs--submit-prompt text attachments mode))
                            ((error quit)
-                            (dsh-emacs--replace-input input)
-                            (when attachments
-                              (dsh-emacs--set-pending-attachments attachments))
+                            ;; A nested completion may already have restored
+                            ;; the generated caption, or the user may have
+                            ;; started another draft while START yielded.
+                            (let ((now (dsh-emacs--get-input))
+                                  (files (dsh-emacs-pending-attachments)))
+                              (cond
+                               ((and (equal now text) (equal files attachments))
+                                (unless (equal input text)
+                                  (dsh-emacs--replace-input input)))
+                               ((and (equal now input) (null files) attachments)
+                                (dsh-emacs--set-pending-attachments attachments))
+                               (t (dsh-emacs--restore-draft input attachments))))
                             (signal (car err) (cdr err))))
                          (funcall complete))
                        #'ignore)))
@@ -2044,36 +2053,31 @@ Steps remain registered while their callbacks run, so handing an upload
 or slash admission result to another request never exposes an idle gap.")
 
 (defun dsh-emacs--submit-track (start callback)
-  "Run START with a tracked completion callback in the originating buffer.
-START receives one callback accepting the arguments expected by CALLBACK.
-Register before START can consume input or yield.  Release only this step
-after CALLBACK finishes, including errors and quits; synchronous startup
-failures also release it and propagate.  Ignore repeated completions and
-completions whose originating buffer no longer owns the step."
+  "Give START a single-use completion owned by the originating buffer.
+Call CALLBACK with the completion arguments, or no arguments to roll back
+a synchronous startup failure before propagating it.  Keep the step live
+through rollback and continuation, even on nonlocal exit."
   (let ((origin (current-buffer))
         (step (list t))
-        (finished nil))
+        finished)
     (push step dsh-emacs--pending-submissions)
     (cl-labels
-        ((finish ()
-           (setq finished t)
-           (when (buffer-live-p origin)
-             (with-current-buffer origin
-               (setq dsh-emacs--pending-submissions
-                     (delq step dsh-emacs--pending-submissions))))))
+        ((complete (&rest args)
+           (unless finished
+             (setq finished t)
+             (unwind-protect
+                 (when (buffer-live-p origin)
+                   (with-current-buffer origin
+                     (when (memq step dsh-emacs--pending-submissions)
+                       (apply callback args))))
+               (when (buffer-live-p origin)
+                 (with-current-buffer origin
+                   (setq dsh-emacs--pending-submissions
+                         (delq step dsh-emacs--pending-submissions))))))))
       (condition-case err
-          (funcall start
-                   (lambda (&rest args)
-                     (unless finished
-                       (setq finished t)
-                       (unwind-protect
-                           (when (buffer-live-p origin)
-                             (with-current-buffer origin
-                               (when (memq step dsh-emacs--pending-submissions)
-                                 (apply callback args))))
-                         (finish)))))
+          (funcall start #'complete)
         ((error quit)
-         (finish)
+         (complete)
          (signal (car err) (cdr err)))))))
 
 (defun dsh-emacs--restore-draft (text attachments)
@@ -2131,7 +2135,7 @@ is not recorded for `M-p' recall: every submit path skips it."
            (dsh-emacs--clear-input)
            (dsh-emacs--upload-attachments
             (dsh-emacs--active-session-id) staged complete))
-         (lambda (ok parts err)
+         (lambda (&optional ok parts err)
            (if ok
                (dsh-emacs--submit-dispatch
                 message :parts parts :staged staged :mode mode
@@ -2197,7 +2201,7 @@ once every staged file has become a receipt."
                (dsh-emacs-render-command-optimistic message)))
            (dsh-emacs-command-execute
             session-id (string-trim message) parts complete))
-         (lambda (ok execution err)
+         (lambda (&optional ok execution err)
            ;; The callback may run inside a process filter: swallow C-g's quit.
            (condition-case nil
                (cond
@@ -2295,7 +2299,7 @@ against); genuinely parked items keep their feedback."
        (dsh-emacs--rpc-async (if dsh-emacs--buffer-subagent
                                  "subagents/prompt" "session/prompt") payload
                                  complete))
-     (lambda (ok value)
+     (lambda (&optional ok value)
        (if ok
            ;; Enqueue/steer feedback arrives via the
            ;; `inbox' projection frame diff — and the
@@ -2407,7 +2411,7 @@ its trimmed form."
          (with-current-buffer input-buffer
            (dsh-emacs--clear-input)))
        (dsh-emacs--rpc-async "session/prompt" payload complete))
-     (lambda (ok value)
+     (lambda (&optional ok value)
        (if ok
            (progn
              (unless (or history-recorded parts)

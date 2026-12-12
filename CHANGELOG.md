@@ -56,6 +56,10 @@ minor) and stay undated until the release is cut.
   releases the session identity so disconnect leaves that buffer alone.
   (rationale: [postmortem/193](postmortem/193-chat-ownership.md))
 
+- **Restore submissions when an RPC cannot start.** The composer removes
+  unconfirmed echoes and waiting indicators and restores text and staged
+  files if the user has not started another draft.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

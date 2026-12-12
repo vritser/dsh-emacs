@@ -97,10 +97,11 @@ or staging; completion stays registered through rollback or a follow-up
 request. Upload, slash-command fallback and final prompt steps overlap during
 handoff, so the chain does not temporarily appear idle. Each completion removes
 only its own identity; a closed origin or duplicate completion cannot mutate
-another chat or retire a newer step. Startup/callback errors and quits release
-the corresponding step without swallowing errors. The list describes local
-submission work, not whether the server is running a turn, and does not yet
-cover all service mutations needed by connection teardown. See
+another chat or retire a newer step. A synchronous startup error or quit
+invokes the same completion with no arguments to roll back the step before
+propagating the error. Callback failures also release the step. The list
+tracks local submissions independently of server turn activity. Disconnect
+also checks outstanding server writes. See
 [decision record 184](../postmortem/184-pending-submissions.md).
 
 ## New session drafts (`dsh-emacs.el`)
