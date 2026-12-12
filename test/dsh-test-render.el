@@ -565,12 +565,8 @@
           ('prepend
            (dsh-emacs-render-history-events (nthcdr 4 entries))
            (should (dsh-emacs-ui-find-block "sess-global" "work-details-7"))
-           (let* ((dsh-emacs--history-insert-marker
-                   (dsh-emacs-render--history-prepend-marker))
-                  (position (marker-position dsh-emacs--history-insert-marker)))
-             (dsh-emacs-render-history-events
-              (cl-subseq entries 0 4) nil 104 :insert-before position :follow-p nil)
-             (set-marker dsh-emacs--history-insert-marker nil))))
+           (dsh-emacs-render-history-events
+            (cl-subseq entries 0 4) 104)))
         (while dsh-emacs--markdown-pending
           (dsh-emacs-render--run-markdown (current-buffer)))
         (let* ((header (dsh-emacs-ui-find-block "sess-global" "work-details-7"))
@@ -706,12 +702,8 @@
                                   (point-min) (point-max)
                                   'dsh-emacs-message-seq 104)))
         (button-activate (button-at (car header)))
-        (let* ((dsh-emacs--history-insert-marker
-                (dsh-emacs-render--history-prepend-marker))
-               (position (marker-position dsh-emacs--history-insert-marker)))
-          (dsh-emacs-render-history-events
-           (cl-subseq entries 0 3) nil 103 :insert-before position :follow-p nil)
-          (set-marker dsh-emacs--history-insert-marker nil))
+        (dsh-emacs-render-history-events
+         (cl-subseq entries 0 3) 103)
         (should (eq overlay (plist-get (gethash 7 dsh-emacs-render--reply-turns)
                                        :work-overlay)))
         (should-not (overlay-get overlay 'invisible))
@@ -798,11 +790,8 @@
                                        :activity-overlays)))
            (should prior)
            (dsh-emacs-ui--set-work-details-expanded prior t)
-           (let* ((dsh-emacs--history-insert-marker (dsh-emacs-render--history-prepend-marker))
-                  (position (marker-position dsh-emacs--history-insert-marker)))
-             (dsh-emacs-render-history-events
-              (cl-subseq entries 0 6) nil 106 :insert-before position :follow-p nil)
-             (set-marker dsh-emacs--history-insert-marker nil))))
+           (dsh-emacs-render-history-events
+            (cl-subseq entries 0 6) 106)))
         (let* ((state (gethash 7 dsh-emacs-render--reply-turns))
                (groups (plist-get state :activity-overlays))
                (group (car groups))
@@ -912,12 +901,8 @@
             ('history (dsh-emacs-render-history-events entries))
             ('prepend
              (dsh-emacs-render-history-events (nthcdr 4 entries))
-             (let* ((dsh-emacs--history-insert-marker
-                     (dsh-emacs-render--history-prepend-marker))
-                    (position (marker-position dsh-emacs--history-insert-marker)))
-               (dsh-emacs-render-history-events
-                (cl-subseq entries 0 4) nil 104 :insert-before position :follow-p nil)
-               (set-marker dsh-emacs--history-insert-marker nil))))
+             (dsh-emacs-render-history-events
+              (cl-subseq entries 0 4) 104)))
           (ert-info ((format "reason=%s delivery=%s" reason delivery))
             (let* ((header (dsh-emacs-ui-find-block "sess-global" "work-details-7"))
                    (state (gethash 7 dsh-emacs-render--reply-turns))
@@ -1001,12 +986,8 @@
             ('history (dsh-emacs-render-history-events entries))
             ('prepend
              (dsh-emacs-render-history-events (nthcdr 4 entries))
-             (let* ((dsh-emacs--history-insert-marker
-                     (dsh-emacs-render--history-prepend-marker))
-                    (position (marker-position dsh-emacs--history-insert-marker)))
-               (dsh-emacs-render-history-events
-                (cl-subseq entries 0 4) nil 104 :insert-before position :follow-p nil)
-               (set-marker dsh-emacs--history-insert-marker nil))))
+             (dsh-emacs-render-history-events
+              (cl-subseq entries 0 4) 104)))
           (ert-info ((format "reason=%s delivery=%s" reason delivery))
             (let* ((state (gethash 7 dsh-emacs-render--reply-turns))
                    (groups (plist-get state :activity-overlays))
@@ -1370,13 +1351,8 @@ so the turn owns a foldable activity."
           ('prepend
            ;; Render the woken turn first, then page the earlier turn above it.
            (dsh-emacs-render-history-events (nthcdr (length early) entries))
-           (let* ((dsh-emacs--history-insert-marker
-                   (dsh-emacs-render--history-prepend-marker))
-                  (position (marker-position dsh-emacs--history-insert-marker)))
-             (dsh-emacs-render-history-events
-              (cl-subseq entries 0 (length early)) nil 10
-              :insert-before position :follow-p nil)
-             (set-marker dsh-emacs--history-insert-marker nil)))
+           (dsh-emacs-render-history-events
+            (cl-subseq entries 0 (length early)) 10))
           ('reconnect
            (dsh-emacs-render-history-events entries)
            (dsh-emacs-render-history-events entries)))
@@ -1490,16 +1466,10 @@ so the turn owns a foldable activity."
                       (cons 'time base)
                       (cons 'data (list (cons 'turn 2) (cons 'step 1))))))
         (dsh-emacs-render-event event))
-      (let* ((entries
-              (mapcar (lambda (event) (list (cons 'event event)))
-                      (dsh-emacs-test--human-turn-events 30 3 base)))
-             (dsh-emacs--history-insert-marker
-              (dsh-emacs-render--history-prepend-marker))
-             (position (marker-position dsh-emacs--history-insert-marker)))
-        (dsh-emacs-render-history-events entries nil 100
-                                         :insert-before position
-                                         :follow-p nil)
-        (set-marker dsh-emacs--history-insert-marker nil))
+      (dsh-emacs-render-history-events
+       (mapcar (lambda (event) (list (cons 'event event)))
+               (dsh-emacs-test--human-turn-events 30 3 base))
+       100)
       ;; The tail's turn bound and its claim slot survive the older page.
       (should (= (plist-get dsh-emacs-render--turn :start) 10))
       (should (= (plist-get dsh-emacs-render--turn :slots) 1))
@@ -1764,13 +1734,8 @@ so the turn owns a foldable activity."
           (unless (and (not human-input)
                        (equal (alist-get 'type event) "user/message"))
             (dsh-emacs-render-event event)))
-        (let* ((dsh-emacs--history-insert-marker
-                (dsh-emacs-render--history-prepend-marker))
-               (position (marker-position dsh-emacs--history-insert-marker)))
-          (dsh-emacs-render-history-events
-           (mapcar (lambda (event) (list (cons 'event event))) older)
-           nil 100 :insert-before position :follow-p nil)
-          (set-marker dsh-emacs--history-insert-marker nil))
+        (dsh-emacs-render-history-events
+         (mapcar (lambda (event) (list (cons 'event event))) older) 100)
         (dolist (event (nthcdr 4 dsh-emacs-test--work-events))
           (dsh-emacs-render-event event))
         (should (dsh-emacs-ui-find-block "sess-global" "work-details-7"))
@@ -1924,12 +1889,8 @@ so the turn owns a foldable activity."
         (dsh-emacs-render-history-events (nthcdr 2 events))
         (ert-info ((format "%s" "footer-partial-history-is-explicit"))
           (should (string-match-p "Tokens ≥10  ·  Time —" (buffer-string))))
-        (let* ((dsh-emacs--history-insert-marker
-                (dsh-emacs-render--history-prepend-marker))
-               (position (marker-position dsh-emacs--history-insert-marker)))
-          (dsh-emacs-render-history-events (cl-subseq events 0 2) nil 102
-                                           :insert-before position :follow-p nil)
-          (set-marker dsh-emacs--history-insert-marker nil))
+        (dsh-emacs-render-history-events
+         (cl-subseq events 0 2) 102)
         (ert-info ((format "%s" "footer-older-page-completes-stats-without-duplicates"))
           (should (string-match-p "Tokens 110  ·  Time 2.5s" (buffer-string)))
           (should (= (how-many "Tokens" (point-min) (point-max)) 1)))
@@ -1981,12 +1942,8 @@ so the turn owns a foldable activity."
             ('live (dolist (event events) (dsh-emacs-render-event event)))
             ('prepend
              (dsh-emacs-render-history-events (nthcdr 4 entries))
-             (let* ((dsh-emacs--history-insert-marker
-                     (dsh-emacs-render--history-prepend-marker))
-                    (position (marker-position dsh-emacs--history-insert-marker)))
-               (dsh-emacs-render-history-events
-                (cl-subseq entries 0 4) nil 5 :insert-before position :follow-p nil)
-               (set-marker dsh-emacs--history-insert-marker nil)))
+             (dsh-emacs-render-history-events
+              (cl-subseq entries 0 4) 5))
             (_ (dsh-emacs-render-history-events entries)
                (when (eq delivery 'reconnect)
                  (dsh-emacs-render-history-events entries))))
@@ -2098,17 +2055,13 @@ so the turn owns a foldable activity."
         (dsh-emacs-render-event event)
         (dsh-emacs-render--flush-stream)
         (dsh-emacs-render--flush-thinking))
-      (let* ((ns (dsh-emacs-render--make-namespace))
-             (dsh-emacs--history-insert-marker
-              (dsh-emacs-render--history-prepend-marker))
-             (position (marker-position dsh-emacs--history-insert-marker)))
+      (let ((ns (dsh-emacs-render--make-namespace)))
         (ert-info ((format "%s" "footer-split-reply-before-prepend"))
           (should (dsh-emacs-ui-find-block ns "reply-footer-1"))
           (should (dsh-emacs-ui-find-block ns "reply-footer-2")))
         (dsh-emacs-render-history-events
          '(((event . ((type . "turn/start") (seq . 1) (data . ((turn . 1)))))))
-         nil 2 :insert-before position :follow-p nil)
-        (set-marker dsh-emacs--history-insert-marker nil)
+         2)
         (ert-info ((format "%s" "footer-split-reply-prepend-preserves-both-groups"))
           (should (dsh-emacs-ui-find-block ns "reply-footer-1"))
           (should (dsh-emacs-ui-find-block ns "reply-footer-2"))
@@ -2254,12 +2207,8 @@ so the turn owns a foldable activity."
               ('nil (dolist (event events) (dsh-emacs-render-event event)))
               ('prepend
                (dsh-emacs-render-history-events (nthcdr 2 entries))
-               (let* ((dsh-emacs--history-insert-marker
-                       (dsh-emacs-render--history-prepend-marker))
-                      (position (marker-position dsh-emacs--history-insert-marker)))
-                 (dsh-emacs-render-history-events
-                  (cl-subseq entries 0 2) nil 3 :insert-before position :follow-p nil)
-                 (set-marker dsh-emacs--history-insert-marker nil)))
+               (dsh-emacs-render-history-events
+                (cl-subseq entries 0 2) 3))
               (_ (dsh-emacs-render-history-events entries)
                  (when (eq history 'reconnect)
                    (dsh-emacs-render-history-events entries)))))

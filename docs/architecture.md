@@ -1841,30 +1841,23 @@ markers and returns surviving fragment keys so the renderer can discard
 settled card data. See [109](../postmortem/109-history-browsing.md) and
 [194](../postmortem/194-reload-trimmed-rounds.md).
 
-`dsh-emacs--history-insert-marker` — a marker at the oldest transcript block,
-insertion type `t` — takes priority in
-`dsh-emacs-render--input-insert-point`, so every renderer lands there without a
-per-renderer insert argument, and the marker advances so the page stacks in
-order. `dsh-emacs-render-history-events` takes the page as `bound` (exclusive
-seq cap) plus `:insert-before` / `:follow-p`, renders events in ascending order
-so a tool call precedes its result, and skips the live path's `while-no-input`:
-a settled page must not be dropped on pending input. `dsh-emacs--anchor-seq` is
-deliberately NOT advanced — the page sits below the live frontier, so a
-reconnect snapshot cannot replay it.
+`dsh-emacs-render-history-events` accepts a batch and an optional exclusive
+sequence bound. A snapshot consumes new records above the live anchor.
+A bounded batch prepends older records in ascending order without advancing
+the anchor. Both finish before the caller publishes a new cursor. Snapshot
+rendering can yield between groups while deferring redisplay until the
+footer and work folds have settled.
 
-A page is identified by `dsh-emacs--history-page` (bound by
-`dsh-emacs--load-older-history-page`, read through
-`dsh-emacs-render--history-page-p`), never by the marker, which only positions
-and may be nil. Page state — stream, pending command, todo, deliverable —
-is scoped to the page, and a page cannot flush or divert a live
-reply, change model/usage or step/busy indicators, consume a pending
-notification, or animate a command. Its Markdown renders synchronously instead
-of joining the idle queue that formats a live streaming tail. Older prompts are
-appended behind newer `M-p` recall entries and trimmed from the oldest end.
-Message bodies and UI fragments both carry the `dsh-emacs-transcript-block`
-text property; a forward lookup finds its first occurrence, even at buffer start
-after trimming. See
-[044](../postmortem/044-load-older-history.md).
+The renderer binds `dsh-emacs--history-page` to the bound and creates a
+temporary `dsh-emacs--history-insert-marker` at the first transcript block
+when one exists. Each insertion advances that marker. Even without a
+visible block, the page has its own stream, turn, inbox claims, pending
+commands, todos and deliverables. It cannot confirm a live echo, change
+the mode line or consume a completion notification. Markdown renders
+synchronously. The history module preserves window positions and appends
+older prompts behind newer recall entries. See
+[044](../postmortem/044-load-older-history.md) and
+[198](../postmortem/198-transcript-replay.md).
 
 ## Tool card ownership
 

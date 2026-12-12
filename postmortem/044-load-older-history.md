@@ -1,5 +1,8 @@
 # 044 — Loading older history into an open transcript
 
+_Batch arguments and insertion marker ownership superseded by
+[198](198-transcript-replay.md)._
+
 _Loading interaction is superseded by [110](110-load-complete-rounds.md), and
 viewport/browsing policy by [109](109-history-browsing.md); the `session/page`
 cursors, the `-1` pitfall and the bounded page rendering below remain in use._

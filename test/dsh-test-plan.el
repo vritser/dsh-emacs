@@ -72,12 +72,11 @@
             ;; Plan is projection-owned, so a `plan/mode' record has no event
             ;; path into the badge; this is a tripwire for a future event-based
             ;; implementation, not the guard that keeps history from rewinding.
-            (let ((dsh-emacs--history-page t))
-              (dsh-emacs-render-history-events
-               (list `((type . "event")
-                       (event . ,(dsh-test--execution-event
-                                  "plan/mode" 1 '((active . :json-false))))))
-               nil 4 :follow-p nil))
+            (dsh-emacs-render-history-events
+             (list `((type . "event")
+                     (event . ,(dsh-test--execution-event
+                                "plan/mode" 1 '((active . :json-false))))))
+             4)
             (ert-info ((format "%s" "plan-history-does-not-rewind-projection"))
               (should (equal (string-trim (dsh-emacs-modeline--ml-indicator)) "Plan")))
             (dsh-emacs-events--follow-snapshot

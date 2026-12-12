@@ -1,5 +1,8 @@
 # 051 — Optimistic submit echo
 
+_Echo matching and marker ownership superseded by
+[196](196-prompt-turn-identity.md) and [198](198-transcript-replay.md)._
+
 ## Background
 
 `C-c C-c` cleared the input instantly but showed the message late.  The idle

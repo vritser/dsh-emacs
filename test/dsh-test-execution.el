@@ -153,15 +153,13 @@
       (ert-info ((format "%s" "execution-snapshot-folds-below-transcript-anchor"))
         (should (string-match-p "Compacting"
                                 (dsh-emacs-modeline--ml-indicator))))
-      (let ((dsh-emacs--history-page t))
-        ;; Drop the seq watermark so only the history-page guard can reject the
-        ;; replayed record: an older page must never rewind the live status.
-        (setq dsh-emacs--modeline-execution-seq nil)
-        (dsh-emacs-render-history-events
-         (list `((event . ,(dsh-test--execution-event
-                            "compaction/end" 1
-                            '((compactionId . "c") (turn . 1)))))) nil 10
-         :follow-p nil))
+      ;; Drop the watermark so only the page boundary protects live status.
+      (setq dsh-emacs--modeline-execution-seq nil)
+      (dsh-emacs-render-history-events
+       (list `((event . ,(dsh-test--execution-event
+                          "compaction/end" 1
+                          '((compactionId . "c") (turn . 1))))))
+       10)
       (ert-info ((format "%s" "execution-history-page-keeps-current-status"))
         (should (string-match-p "Compacting"
                                 (dsh-emacs-modeline--ml-indicator))))
@@ -410,12 +408,8 @@
             ('reverse (dolist (event (reverse events)) (dsh-emacs-render-event event)))
             ('prepend
              (dsh-emacs-render-history-events (nthcdr 2 entries))
-             (let* ((dsh-emacs--history-insert-marker
-                     (dsh-emacs-render--history-prepend-marker))
-                    (position (marker-position dsh-emacs--history-insert-marker)))
-               (dsh-emacs-render-history-events
-                (cl-subseq entries 0 2) nil 3 :insert-before position :follow-p nil)
-               (set-marker dsh-emacs--history-insert-marker nil)))
+             (dsh-emacs-render-history-events
+              (cl-subseq entries 0 2) 3))
             (_ (dsh-emacs-render-history-events entries)
                (dsh-emacs-render-history-events entries))))
         (let* ((ns (dsh-emacs-render--make-namespace))
@@ -512,12 +506,8 @@
           ('live (dolist (event events) (dsh-emacs-render-event event)))
           ('prepend
            (dsh-emacs-render-history-events (nthcdr 3 entries))
-           (let* ((dsh-emacs--history-insert-marker
-                   (dsh-emacs-render--history-prepend-marker))
-                  (position (marker-position dsh-emacs--history-insert-marker)))
-             (dsh-emacs-render-history-events
-              (cl-subseq entries 0 3) nil 4 :insert-before position :follow-p nil)
-             (set-marker dsh-emacs--history-insert-marker nil)))
+           (dsh-emacs-render-history-events
+            (cl-subseq entries 0 3) 4))
           (_ (dsh-emacs-render-history-events entries)))
         (dolist (id '("evt-1" "evt-4"))
           (let* ((block (dsh-emacs-ui-find-block
@@ -580,14 +570,10 @@
         (stream . []))))
     (dsh-emacs-render--trim-buffer)
     (should (gethash 1 dsh-emacs-render--attempt-turns))
-    (let* ((dsh-emacs--history-insert-marker (copy-marker (point-min) t))
-           (event (dsh-test--execution-event
-                   "assistant/attempt" 1
-                   '((turn . 1) (step . 1) (stream . [])))))
-      (dsh-emacs-render-history-events
-       (list (list (cons 'event event))) nil 6
-       :insert-before (point-min) :follow-p nil)
-      (set-marker dsh-emacs--history-insert-marker nil))
+    (let ((event (dsh-test--execution-event
+                  "assistant/attempt" 1
+                  '((turn . 1) (step . 1) (stream . [])))))
+      (dsh-emacs-render-history-events (list (list (cons 'event event))) 6))
     (should (string-match-p "Retried" (buffer-string)))
     (let ((state (gethash 1 dsh-emacs-render--attempt-turns)))
       (should (= (plist-get state :seq) 6))

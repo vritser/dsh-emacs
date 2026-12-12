@@ -10,6 +10,12 @@ minor) and stay undated until the release is cut.
 
 ### Breaking Changes
 
+- **Update direct calls to `dsh-emacs-render-history-events`.** Pass just
+  the records for a snapshot, or the records and an exclusive sequence
+  bound for an older page. The renderer manages insertion and following.
+  Send live chunks through `dsh-emacs-render-event`.
+  (rationale: [postmortem/198](postmortem/198-transcript-replay.md))
+
 - **Target dsh 0.2.2-rc.1**: upgrade the server alongside this client. Batched
   projection updates keep live state current, opening a chat explicitly requests
   activation, and image reads retain the complete reference for display and retry.
@@ -47,6 +53,11 @@ minor) and stay undated until the release is cut.
   intervening line once, reducing delays in long chats.
 
 ### Fixed
+
+- **Keep the active turn intact while loading older messages.** An older
+  page arriving before the first visible row could suppress the current
+  prompt's failure notification.
+  (rationale: [postmortem/198](postmortem/198-transcript-replay.md))
 
 - **Keep the next turn running after an interrupt.** A late stop response
   no longer clears a newer prompt's progress or completion notification.

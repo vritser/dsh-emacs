@@ -108,13 +108,6 @@ pagination frontier, and seeds `M-p' recall from the page's user messages."
              (rendered 0)
              (cursor (dsh-protocol-history-page-oldest page)))
         (when (and entries (integerp cursor))
-          ;; The prepend marker must exist before the first render: every
-          ;; renderer resolves its insertion position through it.  The page
-          ;; sits below the live frontier, and the renderer leaves
-          ;; `dsh-emacs--anchor-seq' alone for a prepend, so a live frame
-          ;; cannot replay the loaded page.
-          (setq dsh-emacs--history-insert-marker
-                (dsh-emacs-render--history-prepend-marker))
           (let ((saved-point (copy-marker (point) t))
                 (views (cl-loop
                         for window in (get-buffer-window-list buffer nil t)
@@ -124,18 +117,9 @@ pagination frontier, and seeds `M-p' recall from the page's user messages."
                                       (window-vscroll window t)
                                       (window-hscroll window)))))
             (unwind-protect
-                ;; Bind the page flag around the render: it is what tells the
-                ;; renderers this batch is settled history (the insertion
-                ;; marker is positional and may legitimately be nil).
-                (let ((dsh-emacs--history-page t)
-                      (dsh-emacs-ui--following-windows-function #'ignore))
-                  (setq rendered
-                        (dsh-emacs-render-history-events
-                         entries nil dsh-emacs--history-earliest-seq
-                         :insert-before
-                         (and dsh-emacs--history-insert-marker
-                              (marker-position dsh-emacs--history-insert-marker))
-                         :follow-p nil)))
+                (let ((dsh-emacs-ui--following-windows-function #'ignore))
+                  (setq rendered (dsh-emacs-render-history-events
+                                  entries dsh-emacs--history-earliest-seq)))
               ;; Insertion-type t keeps the old text even when a window starts
               ;; exactly at the prepend boundary.  Restore only views of this
               ;; buffer, without restoring the user's whole window layout.
@@ -149,10 +133,7 @@ pagination frontier, and seeds `M-p' recall from the page's user messages."
                   (set-window-vscroll window vscroll t)
                   (set-window-hscroll window hscroll))
                 (set-marker start nil)
-                (set-marker point nil))
-              (when (markerp dsh-emacs--history-insert-marker)
-                (set-marker dsh-emacs--history-insert-marker nil))
-              (setq dsh-emacs--history-insert-marker nil))))
+                (set-marker point nil)))))
         (if (and entries (integerp cursor))
             (progn
               (setq dsh-emacs--history-earliest-seq cursor)

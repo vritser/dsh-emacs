@@ -169,7 +169,8 @@ generation and a new clientId.")
 (declare-function dsh-emacs-render--discard-stream "dsh-emacs-render"
                   (&optional key))
 ;; Runtime dependencies defined in dsh-emacs-render.el.
-(declare-function dsh-emacs-render-history-events "dsh-emacs-render" (events &optional stream bound &key insert-before follow-p))
+(declare-function dsh-emacs-render-history-events "dsh-emacs-render"
+                  (events &optional before-seq))
 (declare-function dsh-emacs-render--note-history-window "dsh-emacs-render" (entries has-more))
 (declare-function dsh-emacs-render-event "dsh-emacs-render"
                   (event &optional references))
@@ -811,7 +812,7 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
         (when (integerp cursor)
           (setq dsh-emacs--history-cursor cursor))
         (when entries
-          (dsh-emacs-render-history-events entries nil)
+          (dsh-emacs-render-history-events entries)
           (dsh-emacs--seed-input-history entries session-id))
         (when (integerp cursor)
           (setq dsh-emacs--anchor-seq

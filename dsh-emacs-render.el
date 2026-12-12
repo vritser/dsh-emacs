@@ -5131,7 +5131,7 @@ REFERENCES supplies session links for a replayed user message."
                      (not (eq dsh-emacs-render--footer-batch (current-buffer))))
             (dsh-emacs-render--trim-buffer))
           (when (and (integerp seq)
-                     (boundp 'dsh-emacs--anchor-seq)
+                     (not (dsh-emacs-render--history-page-p))
                      (> seq (or dsh-emacs--anchor-seq 0)))
             (setq dsh-emacs--anchor-seq seq))
           seq)
@@ -5264,134 +5264,75 @@ need their payload decoded during this pass."
                           (dsh-protocol-message--from-alist event))))
         (puthash (1- seq) links refs)))))
 
-(cl-defun dsh-emacs-render-history-events (events &optional stream bound
-                                                  &key insert-before (follow-p t))
-  "Render EVENTS in seq order, optionally processing live STREAM chunks.
-EVENTS is a vector/sequence of {\"event\": alist} entries.  With STREAM nil
-only entries aligned to the live frontier — seq > `dsh-emacs--anchor-seq' —
-render; this is the follow snapshot reseed, where completed
-`assistant/message' snapshots are sufficient and replaying thousands of old
-deltas is avoided (STREAM is a legacy option retained for the shared
-renderer, not used by the follow path).
-
-For an older-history prepend, BOUND is the exclusive seq cap of a
-`session/page' batch.  Entries with seq < BOUND render in ascending order.
-The caller sets `dsh-emacs--history-insert-marker' at INSERT-BEFORE; it
-advances with each insertion above the existing transcript.  Stream,
-pending-command, todo and turn presentation state are scoped to the page;
-mode-line updates and notifications belong only to live events.  `dsh-emacs--anchor-seq' is
-left alone: the page sits below the live frontier, and advancing it would
-make live events replay.  FOLLOW-P nil leaves the caller's viewport alone —
-loading older history must not yank the view to the bottom.
-
-A reseeded user message that references another session arrives with its
-session mention collapsed to the readable `@label' (the id stripped), and
-the real id+label is delivered by the immediately-following `session-reference'
-recall context.  Before rendering, the batch is scanned once to key each
-citing message's seq to those references, so the message's `@label' renders
-as a real session chip.
-Every batch this renderer receives is settled and bounded (an older-history
-page or the opening follow snapshot), so it runs to completion; it yields
-between groups for timers and process input but defers redisplay until final
-footers and work-detail folds are reconciled.  The batch is never abandoned.
-Dropping records was the root cause of a wedged mode-line
-spinner: the snapshot caller advances `dsh-emacs--anchor-seq' to the snapshot
-cursor once the render returns, so a dropped trailing `turn/end' was never
-re-delivered and the running animation had no later event to stop it."
-  (let* (;; History reconciles its final folds below.  Yields may process
-         ;; timers and socket input, but must not paint the unfolded batch.
-         (inhibit-redisplay t)
+(defun dsh-emacs-render-history-events (events &optional before-seq)
+  "Apply durable EVENTS in order and return the number consumed.
+With BEFORE-SEQ, prepend the older records below that exclusive bound.
+Otherwise catch up from a follow snapshot above the live sequence anchor.
+Both batches must finish even when input arrives.  The caller advances the
+snapshot cursor on return and cannot recover a dropped tail."
+  (let* ((inhibit-redisplay t)
          (entries (if (vectorp events) (append events nil) events))
          (dsh-emacs-render--footer-batch (current-buffer))
          (dsh-emacs-render--footer-dirty nil)
-         (refs-map (and (null stream)
-                        (dsh-emacs-render--recall-refs-by-message-seq entries)))
-         (cap (and (integerp bound) bound))
-         (anchor (or dsh-emacs--anchor-seq 0))
-         (prepend-p (and cap (integerp insert-before)
-                         (markerp dsh-emacs--history-insert-marker)))
-         (rendered 0)
-         (counter 0))
-    (cl-flet ((consume-entry (entry)
-                "Render one history ENTRY; return non-nil when it painted."
-                (let* ((ev (dsh-protocol-record-event--from-alist entry))
-                       (seq (and ev (dsh-protocol-event-sequence--from-alist ev)))
-                       (refs (and (integerp seq)
-                                  (and refs-map (gethash seq refs-map))))
-                       (within (and ev
-                                    (if cap
-                                        (< (or seq 0) cap)
-                                      (> (or seq 0) anchor)))))
-                  (when (and within
-                             (or stream
-                                 (not (equal (dsh-protocol-event-kind--from-alist ev)
-                                             "assistant/chunk"))))
-                    (when (dsh-emacs-render-event ev refs)
-                      (cl-incf rendered))))))
-      ;; Both batches this renderer receives are settled and bounded: an older
-      ;; history page (PREPEND-P) and the opening follow snapshot.  Run either
-      ;; to completion.  The snapshot used to take `while-no-input's early
-      ;; exit, which dropped records whenever input was pending; the caller
-      ;; then advanced `dsh-emacs--anchor-seq' to the snapshot cursor, so the
-      ;; dropped tail was never re-delivered (a dropped `turn/end' wedged the
-      ;; mode-line running animation).
-      (if prepend-p
-          ;; Old pages share the transcript and its fragment index, but must
-          ;; not flush a live reply or consume pending turn/command state.
-          (let ((dsh-emacs--streaming-assistant nil)
-                (dsh-emacs--streaming-thinking nil)
-                (dsh-emacs--streamed-step nil)
-                (dsh-emacs--turn-awaiting nil)
-                (dsh-emacs-render--turn nil)
-                (dsh-emacs--pending-command nil)
-                (dsh-emacs--todo-list nil)
-                (dsh-emacs-render--turn-deliverables nil)
-                ;; This page's claims are older than the live tail's; scope
-                ;; them so the tail's inbox attribution survives the prepend.
-                (dsh-emacs-render--inbox-pending nil)
-                (dsh-emacs-render--inbox-claim nil)
-                (work-starts nil))
-            ;; Existing turns at the page boundary belong AFTER the page.
-            ;; New starts created by this batch still precede their own work.
-            (when dsh-emacs-render--reply-turns
-              (maphash
-               (lambda (_turn state)
-                 (when-let* ((marker (plist-get state :work-start))
-                             ((= marker insert-before)))
-                   (push marker work-starts)
-                   (set-marker-insertion-type marker t)))
-               dsh-emacs-render--reply-turns))
+         (dsh-emacs--history-page before-seq)
+         (refs-map (dsh-emacs-render--recall-refs-by-message-seq entries))
+         (rendered 0))
+    (cl-flet ((consume (entry)
+                (when-let* ((event (dsh-protocol-record-event--from-alist entry))
+                            (seq (dsh-protocol-event-sequence--from-alist event))
+                            ((if before-seq
+                                 (< seq before-seq)
+                               (> seq (or dsh-emacs--anchor-seq 0))))
+                            ;; A settled batch already has the final message.
+                            ((not (equal (dsh-protocol-event-kind--from-alist event)
+                                         "assistant/chunk"))))
+                  (when (dsh-emacs-render-event event (gethash seq refs-map))
+                    (cl-incf rendered)))))
+      (if before-seq
+          ;; Pages share settled fragments and work cards with the tail.
+          ;; Isolate live state even if no visible block exists yet.
+          (let* ((dsh-emacs--streaming-assistant nil)
+                 (dsh-emacs--streaming-thinking nil)
+                 (dsh-emacs--streamed-step nil)
+                 (dsh-emacs--turn-awaiting nil)
+                 (dsh-emacs--pending-command nil)
+                 (dsh-emacs--todo-list nil)
+                 (dsh-emacs-render--turn nil)
+                 (dsh-emacs-render--turn-deliverables nil)
+                 (dsh-emacs-render--inbox-pending nil)
+                 (dsh-emacs-render--inbox-claim nil)
+                 (dsh-emacs--history-insert-marker
+                  (dsh-emacs-render--history-prepend-marker))
+                 (work-starts nil))
             (unwind-protect
                 (progn
-                  (dolist (entry entries)
-                    (consume-entry entry))
+                  ;; Starts at the old boundary must move past the page.
+                  (when (and dsh-emacs--history-insert-marker
+                             dsh-emacs-render--reply-turns)
+                    (maphash
+                     (lambda (_turn state)
+                       (when-let* ((marker (plist-get state :work-start))
+                                   ((= marker dsh-emacs--history-insert-marker)))
+                         (push marker work-starts)
+                         (set-marker-insertion-type marker t)))
+                     dsh-emacs-render--reply-turns))
+                  (dolist (entry entries) (consume entry))
                   (dsh-emacs-render--flush-deliverables))
               (dolist (marker work-starts)
-                (set-marker-insertion-type marker nil))))
-        ;; A snapshot is anchor-gated, so records already processed (and
-        ;; their claims) are not replayed here; keep the attribution state
-        ;; they built.  The full reload path clears it instead.
-        (dolist (entry entries)
-          (consume-entry entry)
-          ;; Let timers and process input run between groups.  Redisplay is
-          ;; deferred until this batch's footer and fold reconciliation ends.
-          (cl-incf counter)
-          (when (>= counter 5)
-            (setq counter 0)
-            (sit-for 0)))))
-    ;; The message-aligned tail can end mid-turn, with a collected
-    ;; `deliverables/presented' whose `turn/end' is outside the window; the
-    ;; batch end is then the turn's tail, so nothing stays buffered.
-    (unless prepend-p
-      (dsh-emacs-render--flush-deliverables))
+                (set-marker-insertion-type marker nil))
+              (when dsh-emacs--history-insert-marker
+                (set-marker dsh-emacs--history-insert-marker nil))))
+        ;; Only snapshot catch-up yields to timers and socket input.
+        (cl-loop for entry in entries for n from 1
+                 do (consume entry)
+                 when (zerop (% n 5)) do (sit-for 0))
+        (dsh-emacs-render--flush-deliverables)))
     (dolist (turn dsh-emacs-render--footer-dirty)
       (let ((state (gethash turn dsh-emacs-render--reply-turns)))
         (dsh-emacs-render--reply-footer turn state)
         (dsh-emacs-render--work-details turn state)))
-    ;; A prepend is a settled history page: no viewport follow.
-    (when (and (> rendered 0) follow-p (not prepend-p))
-      (dsh-emacs-render--follow-stream))
-    (when (> rendered 0)
+    (when (and (> rendered 0) (not before-seq))
+      (dsh-emacs-render--follow-stream)
       (dsh-emacs-render--trim-buffer))
     rendered))
 

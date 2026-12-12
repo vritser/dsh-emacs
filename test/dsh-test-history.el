@@ -145,26 +145,20 @@ messages (e.g. `command/done')."
           (older (list (dsh-test--history-fixture "user/message" 1 "USER-1")
                        (dsh-test--history-fixture "assistant/message" 2 "ASSIST-1"))))
       (dsh-emacs-render-history-events newer)
-      (let ((marker (dsh-emacs-render--history-prepend-marker)))
-        (setq dsh-emacs--history-insert-marker marker)
-        (unwind-protect
-            (dsh-emacs-render-history-events
-             older nil 3 :insert-before (marker-position marker) :follow-p nil)
-          (set-marker marker nil)
-          (setq dsh-emacs--history-insert-marker nil))
-        (let ((text (buffer-substring-no-properties (point-min) (point-max)))
-              (p1 (dsh-test--history-text-pos "ASSIST-1"))
-              (p3 (dsh-test--history-text-pos "ASSIST-2"))
-              (p6 (dsh-test--history-text-pos "ASSIST-4")))
-          (ert-info ((format "%s" "history-prepend-orders-old-above-new"))
-            (should p1)
-            (should p3)
-            (should p6)
-            (should (< p1 p3 p6))
-            (should (string-match "USER-1" text))
-            (should (< (dsh-test--history-text-pos "USER-1") p1))))
-        (ert-info ((format "%s" "history-prepend-keeps-live-anchor"))
-          (should (= dsh-emacs--anchor-seq 6)))))))
+      (dsh-emacs-render-history-events older 3)
+      (let ((text (buffer-substring-no-properties (point-min) (point-max)))
+            (p1 (dsh-test--history-text-pos "ASSIST-1"))
+            (p3 (dsh-test--history-text-pos "ASSIST-2"))
+            (p6 (dsh-test--history-text-pos "ASSIST-4")))
+        (ert-info ((format "%s" "history-prepend-orders-old-above-new"))
+          (should p1)
+          (should p3)
+          (should p6)
+          (should (< p1 p3 p6))
+          (should (string-match "USER-1" text))
+          (should (< (dsh-test--history-text-pos "USER-1") p1))))
+      (ert-info ((format "%s" "history-prepend-keeps-live-anchor"))
+        (should (= dsh-emacs--anchor-seq 6))))))
 
 ;; 101: prepend does not render events above the cap (updates) in a batch.
 (ert-deftest dsh-emacs-test-history-history-prepend-respects-seq-cap ()
@@ -172,21 +166,15 @@ messages (e.g. `command/done')."
   (with-temp-buffer
     (dsh-emacs-mode)
     (dsh-emacs-modeline-setup)
-    (let ((marker (progn (insert "HEADER\n")
-                         (dsh-emacs-render-event
-                          (dsh-test--history-event "user/message" 1 "NEWER"))
-                         (copy-marker (point-min) nil))))
-      (setq dsh-emacs--history-insert-marker marker)
-      (unwind-protect
-          (dsh-emacs-render-history-events
-           (list (dsh-test--history-fixture "assistant/message" 0 "OLD")
-                 (dsh-test--history-fixture "assistant/message" 5 "BEYOND"))
-           nil 5 :insert-before (marker-position marker) :follow-p nil)
-        (set-marker marker nil)
-        (setq dsh-emacs--history-insert-marker nil))
-      (ert-info ((format "%s" "history-prepend-respects-seq-cap"))
-        (should (string-match "OLD" (buffer-string)))
-        (should (not (string-match "BEYOND" (buffer-string))))))))
+    (insert "HEADER\n")
+    (dsh-emacs-render-event (dsh-test--history-event "user/message" 1 "NEWER"))
+    (dsh-emacs-render-history-events
+     (list (dsh-test--history-fixture "assistant/message" 0 "OLD")
+           (dsh-test--history-fixture "assistant/message" 5 "BEYOND"))
+     5)
+    (should (string-match "OLD" (buffer-string)))
+    (should-not (string-match "BEYOND" (buffer-string)))
+    (should (= dsh-emacs--anchor-seq 1))))
 
 ;; 102: the prepend marker points above the oldest fragment (skipping the blank
 ;; line and welcome area above it).
@@ -324,6 +312,38 @@ messages (e.g. `command/done')."
                         (progn (dsh-emacs-load-older-history) nil)
                       (user-error t)))))
       (when (buffer-live-p other) (kill-buffer other)))))
+
+(ert-deftest dsh-emacs-test-history-page-before-first-visible-row ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "no-row")
+    (setq-local dsh-emacs--history-earliest-seq 10)
+    (setq-local dsh-emacs--turn-awaiting '("current"))
+    (let (notices)
+      (cl-letf (((symbol-function 'dsh-emacs-notify--post)
+                 (lambda (_session text) (push text notices))))
+        ;; The open turn has no visible block to insert above yet.
+        (dsh-emacs-events--dispatch-event
+         (current-buffer) '((type . "turn/start") (seq . 10)))
+        (should-not (dsh-emacs-render--history-prepend-marker))
+        (dsh-emacs--load-older-history-page
+         (current-buffer)
+         `((records . ,(vector
+                        (dsh-test--history-event-record "turn/start" 1 nil)
+                        (dsh-test--history-fixture "user/message" 2 "Older")
+                        (dsh-test--history-event-record "turn/end" 3 nil)))))
+        (should (dsh-test--history-text-pos "Older"))
+        (should dsh-emacs--ml-busy)
+        (should (= dsh-emacs--anchor-seq 10))
+        (should-not notices)
+        ;; The live turn fails before recording its own user message.
+        (dsh-emacs-events--dispatch-event
+         (current-buffer)
+         '((type . "turn/end") (seq . 11)
+           (data . ((reason . ((kind . "error") (error . "Live failure")))))))
+        (should (equal notices '("✗ Run failed — Live failure")))
+        (should-not dsh-emacs--turn-awaiting)))))
 
 ;; Older pages use real stateful renderers, but cannot change the live turn.
 (ert-deftest dsh-emacs-test-history-history-page-settles-tools-case ()
@@ -1290,8 +1310,7 @@ messages (e.g. `command/done')."
           (should (string-match-p "Checkpoint could not be applied" (buffer-string))))))
     (with-temp-buffer
       (dsh-emacs-mode)
-      (let ((dsh-emacs--history-page t))
-        (dsh-emacs-render-history-events (list (list (cons 'event event))) nil 20))
+      (dsh-emacs-render-history-events (list (list (cons 'event event))) 20)
       (ert-info ((format "%s" "compaction-summary-only-history-page-renders-without-status"))
         (should (string-match-p "Automatic compaction" (buffer-string)))
         (should (null dsh-emacs--modeline-compaction))
