@@ -2272,12 +2272,12 @@ list those parts were resolved from, kept for the failure branch's draft
 restore (a re-submit re-uploads a staged file).  The optimistic echo is
 built from STAGED, so a file attachment shows its name and size before
 the host's durable reference arrives.
-On acceptance the message is echoed into the transcript (when non-empty),
-the running spinner lights up while the run is still awaited (a fast run
+On submission, echo non-empty text and record text-only prompts for recall.
+On acceptance the spinner lights up while the run is still awaited (a fast run
 that already finished on the stream before the callback repeats must not
 re-light it), and the watchdog starts.  Non-nil
-HISTORY-RECORDED suppresses the input-history push: used by the slash-command
-fallback after the line was already recorded at submit time.
+HISTORY-RECORDED skips recording text already saved by a slash command or
+an idle queue send.
 INPUT-CONSUMED means the original draft was already cleared; leave any
 subsequent input alone.
 Submitting with an empty queue arms
@@ -2309,8 +2309,10 @@ summary for delivery and echo."
      (lambda (complete)
        ;; Register before starting HTTP.  The stream can deliver the echo
        ;; or even end the turn before the admission callback runs.
+       (unless (or history-recorded parts)
+         (dsh-emacs--push-input-history text))
        (when chat-p
-         (setq dsh-emacs--turn-awaiting t)
+         (push request-id dsh-emacs--turn-awaiting)
          (unless (string-empty-p text)
            (setq dsh-emacs--pending-user-messages
                  (append dsh-emacs--pending-user-messages (list text))
@@ -2322,16 +2324,14 @@ summary for delivery and echo."
      (lambda (&optional ok value)
        ;; submit-track delivers exactly once in the live originating buffer.
        (if ok
-           (progn
-             (unless (or history-recorded parts)
-               (dsh-emacs--push-input-history text))
-             (when chat-p
-               (when dsh-emacs--turn-awaiting
-                 (dsh-emacs--ml-busy-set t))
-               (dsh-emacs-render--follow-stream)
-               (dsh-emacs-events-ensure-follow)))
+           (when chat-p
+             (when (member request-id dsh-emacs--turn-awaiting)
+               (dsh-emacs--ml-busy-set t))
+             (dsh-emacs-render--follow-stream)
+             (dsh-emacs-events-ensure-follow))
          (when chat-p
-           (setq dsh-emacs--turn-awaiting nil)
+           (setq dsh-emacs--turn-awaiting
+                 (delete request-id dsh-emacs--turn-awaiting))
            ;; Remove only this exact echo.  A canonical user message may
            ;; have already retired it, including for repeated identical text.
            (when echo-entry

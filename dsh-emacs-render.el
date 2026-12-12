@@ -1131,7 +1131,7 @@ turn\" means the marker stays a positioning concern."
   "Map from toolCallId -> plist (:state :variant :title :summary :args :result).")
 
 (defvar-local dsh-emacs--turn-awaiting nil
-  "Non-nil while a run submitted by this buffer awaits `turn/end'.")
+  "Plain prompt request IDs awaiting `turn/end' in this buffer.")
 
 (defvar-local dsh-emacs-render--turn-deliverables nil
   "Alist of (TURN . FILES) collected from `deliverables/presented' events.

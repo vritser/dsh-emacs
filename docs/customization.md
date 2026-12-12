@@ -498,6 +498,9 @@ boundary and the rejected generic interception approach.
 Model-bound messages trim leading and trailing whitespace for the sent text,
 transcript echo and prompt history. A failed submit restores the original
 draft, including its whitespace, unless a newer draft has taken its place.
+Text-only prompts enter history when you send them. If a send fails after
+you start typing again, use `M-p` to recall the earlier text and `M-n` to
+return to your draft. Prompts with attachments stay out of text history.
 
 ## Goal actions
 

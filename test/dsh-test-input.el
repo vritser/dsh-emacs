@@ -1031,6 +1031,10 @@ input-area draft (which carries no such property) is not counted."
           (funcall cb nil '((error . "boom")))
           (ert-info ((format "%s" "plain-submit-failure-keeps-newer-draft"))
             (should (string= "newer draft" (dsh-emacs--get-input))))
+          (dsh-emacs-input-history-back)
+          (should (equal (dsh-emacs--get-input) "draft two"))
+          (dsh-emacs-input-history-forward)
+          (should (equal (dsh-emacs--get-input) "newer draft"))
           (ert-info ((format "%s" "plain-submit-failure-rolls-back-echo-two"))
             (should (= 0 (dsh-emacs-test--user-echo-count "draft two"))))
           ;; Scenario 3: the success path leaves the echo on screen (the
@@ -1049,6 +1053,33 @@ input-area draft (which carries no such property) is not counted."
             (should (= 1 (dsh-emacs-test--user-echo-count "draft three"))))
           (dsh-emacs--ml-busy-clear))
       (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest dsh-emacs-test-input-plain-submit-out-of-order ()
+  :tags '(dsh-unit)
+  (dolist (failed '(first second))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "overlap")
+      (let ((dsh-emacs--input-history nil)
+            (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
+            callbacks busy)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method _args callback) (push callback callbacks)))
+                  ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
+                  ((symbol-function 'dsh-emacs--ml-busy-set)
+                   (lambda (state) (setq busy state))))
+          (dsh-emacs--submit-plain "first")
+          (dsh-emacs--submit-plain "second")
+          ;; Equal IDs can survive a copy without preserving object identity.
+          (setq dsh-emacs--turn-awaiting
+                (mapcar #'copy-sequence dsh-emacs--turn-awaiting))
+          (when (eq failed 'first) (setq callbacks (nreverse callbacks)))
+          (funcall (car callbacks) nil "rejected")
+          (should (= 1 (length dsh-emacs--turn-awaiting)))
+          (funcall (cadr callbacks) t nil)
+          (should busy)
+          (should (equal (gethash "overlap" dsh-emacs--input-history-by-session)
+                         '("second" "first"))))))))
 
 ;; --- Test 98p2: a consumed echo is never rolled back by a later same-text
 ;; --- failure ---

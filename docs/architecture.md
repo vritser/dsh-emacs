@@ -1290,6 +1290,14 @@ This is the queue-frame complement of the anchor-gated replay dedup
 (rationale: postmortem/004): transcript frames are idempotent by seq,
 queue frames by submit context.
 
+Plain prompts appear immediately in the transcript. The canonical
+`user/message` retires the matching optimistic echo. Rejection rolls back
+the specific echo and restores the draft if the input and attachment
+staging are empty. Text-only prompts enter recall at submission, so later
+edits and out-of-order replies preserve the original submission order.
+The pending request IDs in `dsh-emacs--turn-awaiting` keep one failure
+from suppressing another accepted send's spinner.
+
 ## Background jobs (`job` namespace streams, `dsh-emacs-jobs.el`)
 
 Background work the model starts — a bash command it left running, a

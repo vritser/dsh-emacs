@@ -48,6 +48,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Recall rejected text with `M-p`.** Plain prompts stay in submission order
+  even when replies arrive out of order. A failed send leaves a newer draft
+  and the running indicator for another accepted send intact.
+
 - **Stop job output when leaving its mode.** Late output cannot write into a
   repurposed buffer, and reopening the job protects documents with the same name.
 
