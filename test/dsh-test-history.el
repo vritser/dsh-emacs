@@ -34,9 +34,8 @@
     (let ((index (dsh-emacs-imenu-create-user-index)))
       (ert-info ((format "%s" "imenu-user-index"))
         ;; Newest question first, so the menu opens on the latest input.
-        (should (and (= (length index) 2)
-                     (string-match-p "second" (car (car index)))
-                     (string-match-p "hello world" (car (cadr index)))))))))
+        (should (equal (mapcar #'car index)
+                       '("4: ❯ second message here" "3: ❯ hello world")))))))
 
 ;; A question at point-min belongs in the directory, and menu targets must
 ;; continue pointing at that question after a page is prepended.

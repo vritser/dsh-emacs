@@ -43,7 +43,8 @@ minor) and stay undated until the release is cut.
 - **Open `M-x imenu` on the newest question first**: the loaded-question
   directory now lists the latest user input at the top and earlier questions
   below it, so the menu opens where the conversation left off instead of
-  scrolling past the whole history.
+  scrolling past the whole history. Building the index now counts each
+  intervening line once, reducing delays in long chats.
 
 ### Fixed
 

@@ -30,18 +30,22 @@
 Targets are advancing markers so a menu opened before an older page lands
 still jumps to the original question.  Labels include line numbers to
 identify repeated questions."
-  (let (index)
+  (let ((line 1) (previous (point-min)) index)
     (save-excursion
       (goto-char (point-min))
       (while (< (point) (point-max))
         (when (get-text-property (point) 'dsh-emacs-user-message)
-          (let* ((content (buffer-substring-no-properties
-                           (point) (line-end-position)))
+          (let* ((start (line-beginning-position))
+                 (content (buffer-substring-no-properties
+                           (point) (min (+ (point) 61) (line-end-position))))
                  (preview (if (> (length content) 60)
                               (concat (substring content 0 57) "...")
                             content)))
+            ;; Count each intervening line once, even for very long chats.
+            (cl-incf line (count-lines previous start))
+            (setq previous start)
             ;; Forward scan plus `push' leaves the newest question first.
-            (push (cons (format "%d: %s" (line-number-at-pos) preview)
+            (push (cons (format "%d: %s" line preview)
                         (copy-marker (point) t))
                   index)))
         (goto-char (next-single-property-change
