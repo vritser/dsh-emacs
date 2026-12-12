@@ -1134,6 +1134,8 @@ Command/skill prefetch explicitly captures the origin buffer and owner before
 scheduling; it neither fetches in an unrelated current buffer nor adopts a
 new attempt when its timer fires. Each session's current catalog request is
 identified by its alist cell. Only that cell may publish a response.
+Catalog reads use `dsh-emacs--rpc-cache-read` to release
+shared state on startup failure, origin closure or major mode change.
 See [186](../postmortem/186-server-work-ownership.md) for the initial HTTP
 ownership step, extended by [187](../postmortem/187-single-service-lifecycle.md).
 

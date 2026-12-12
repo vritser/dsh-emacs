@@ -1071,6 +1071,29 @@ pending writes block disconnect.  Stop alone still settles expired responses."
           (setq response (url-retrieve url #'received nil t t))
         ((error quit) (release) (signal (car err) (cdr err)))))))
 
+(defun dsh-emacs--rpc-cache-read (method params callback)
+  "Settle a cache read even if its origin disappears or startup fails.
+CALLBACK receives OK, VALUE and an abandonment flag.  On abandonment,
+release shared state without notifying a dead UI.
+Normal HTTP callbacks only run in live origins."
+  (let ((origin (current-buffer)) started)
+    (cl-labels
+        ((abandon () (finish nil "Read cancelled" t))
+         (finish (ok value &optional abandoned)
+           (when callback
+             (let ((notify callback))
+               (setq callback nil)
+               (with-current-buffer origin
+                 (remove-hook 'kill-buffer-hook #'abandon t)
+                 (remove-hook 'change-major-mode-hook #'abandon t)
+                 (funcall notify ok value abandoned))))))
+      (add-hook 'kill-buffer-hook #'abandon nil t)
+      (add-hook 'change-major-mode-hook #'abandon nil t)
+      (unwind-protect
+          (prog1 (dsh-emacs--rpc-async method params #'finish)
+            (setq started t))
+        (unless started (abandon))))))
+
 (defun dsh-emacs--rpc-async (method params callback)
   "Asynchronous RPC request; CALLBACK receives (ok-p value-or-error).
 METHOD is the `namespace/method' endpoint, PARAMS the wire `args'

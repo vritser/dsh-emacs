@@ -233,9 +233,9 @@ overwriting the newer catalog."
     (let ((request (cons session-id 'async)))
       (setq dsh-emacs--command-fetch-inflight
             (cons request (assoc-delete-all session-id dsh-emacs--command-fetch-inflight)))
-      (dsh-emacs--rpc-async
+      (dsh-emacs--rpc-cache-read
        "commands/list" (dsh-protocol-commands-list-request session-id)
-       (lambda (ok value)
+       (lambda (ok value abandoned)
          (when (eq request (assoc session-id dsh-emacs--command-fetch-inflight))
            (setq dsh-emacs--command-fetch-inflight
                  (delq request dsh-emacs--command-fetch-inflight))
@@ -244,7 +244,7 @@ overwriting the newer catalog."
                                      (dsh-protocol--list value)))))
              (when items
                (dsh-emacs-command--cache-catalog session-id items))
-             (when (functionp callback)
+             (when (and (not abandoned) (functionp callback))
                (condition-case nil
                    (funcall callback items)
                  (quit nil))))))))))

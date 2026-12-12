@@ -48,6 +48,9 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Retry command and skill discovery.** Interrupted requests and closed chats
+  release their catalog lookups so the next completion can fetch again.
+
 - **Protect drafts during service switches.** Opening or creating a chat
   is blocked until an explicit connection succeeds, so a failed connection
   cannot discard a newly opened draft.

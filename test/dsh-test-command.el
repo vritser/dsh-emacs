@@ -4,6 +4,37 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-command-catalog-abandoned-reads-can-retry ()
+  :tags '(dsh-unit)
+  (dolist (fetch '(dsh-emacs-command-catalog-fetch dsh-emacs-skill-catalog-fetch))
+    (let ((dsh-emacs--command-fetch-inflight nil)
+          (dsh-emacs--skill-fetch-inflight nil)
+          (dsh-emacs--command-catalogs nil)
+          (dsh-emacs--skill-catalogs nil)
+          (calls 0) callbacks results)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (_method _params callback)
+                   (cl-incf calls)
+                   (if (= calls 1) (error "startup") (push callback callbacks)))))
+        ;; Temporary buffers suppress kill hooks.  Use a normal origin.
+        (let ((origin (generate-new-buffer " *catalog origin*")))
+          (unwind-protect
+              (with-current-buffer origin
+                (should-error (funcall fetch "s"))
+                (funcall fetch "s" (lambda (_) (push 'old results)))
+                (should (= calls 2)))
+            (kill-buffer origin)))
+        (with-temp-buffer
+          (funcall fetch "s" (lambda (_) (push 'new results)))
+          (should (= calls 3))
+          (funcall (cadr callbacks) nil nil)
+          (funcall fetch "s")
+          (should (= calls 3))
+          (funcall (car callbacks) t [])
+          (should (equal results '(new)))
+          (should-not dsh-emacs--command-fetch-inflight)
+          (should-not dsh-emacs--skill-fetch-inflight))))))
+
 (ert-deftest dsh-emacs-test-command-prefetch-keeps-origin-and-owner ()
   :tags '(dsh-unit)
   (dolist (change '(none stop endpoint closed))

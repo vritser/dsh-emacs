@@ -136,16 +136,16 @@ overwriting the newer catalog."
     (let ((request (cons session-id 'async)))
       (setq dsh-emacs--skill-fetch-inflight
             (cons request (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
-      (dsh-emacs--rpc-async
+      (dsh-emacs--rpc-cache-read
        "skills/list" (dsh-protocol-skills-list-request session-id)
-       (lambda (ok value)
+       (lambda (ok value abandoned)
          (when (eq request (assoc session-id dsh-emacs--skill-fetch-inflight))
            (setq dsh-emacs--skill-fetch-inflight
                  (delq request dsh-emacs--skill-fetch-inflight))
            (let ((items (and ok (dsh-emacs-skill--parse value))))
              (when ok
                (dsh-emacs-skill--cache-catalog session-id items))
-             (when (functionp callback)
+             (when (and (not abandoned) (functionp callback))
                ;; The callback may run inside a process filter: swallow the C-g quit.
                (condition-case nil
                    (funcall callback (and ok items))
