@@ -1297,11 +1297,17 @@ echo and restores the draft if the input and attachment staging are
 empty. Text-only prompts enter recall in submission order.
 
 The renderer records request IDs from inbox claims and canonical messages.
-At `turn/end` it retires only the matching IDs in `dsh-emacs--turn-awaiting`
-and sends at most one completion notification. When the turn ends before
-either event arrives, only a single request already pending at `turn/start`
-can qualify. Loading older history keeps this state separate from the
-live turn. See [decision 196](../postmortem/196-prompt-turn-identity.md).
+When a turn ends before either event arrives, only a single request already
+pending at `turn/start` can qualify. Loading older history keeps this evidence
+separate from the live turn. See [decision 196](../postmortem/196-prompt-turn-identity.md).
+
+On a live `turn/end`, the renderer passes the decoded execution event and
+the admitted IDs to `dsh-emacs--finish-turn` in the session coordinator.
+It clears the running indicator, retires only matching IDs from
+`dsh-emacs--turn-awaiting` and sends at most one completion notification.
+Stopped turns retire their prompts silently. The HTTP stop callback only
+reports errors because its acknowledgement can arrive during a later turn.
+See [decision 197](../postmortem/197-turn-completion.md).
 
 ## Background jobs (`job` namespace streams, `dsh-emacs-jobs.el`)
 
@@ -1371,11 +1377,12 @@ refresh (`C-c C-r`):
    advance the render anchor, while todo snapshots still apply and return
    their sequence. An absent or blank Plan document uses an ordinary card.
 5. **tool/result** → `dsh-emacs-render-tool-result`: updates the existing tool card (success/error state). `create_goal` / `get_goal` / `update_goal` settle into dsh web's goal card (`dsh-emacs-render--goal-card-body`): objective summary, State / Rounds, and the blocker message while blocked.
-6. **turn/start** / **turn/end** → `dsh-emacs-render-turn-start/end`: rendered as a divider
+6. **turn/start** / **turn/end** → `dsh-emacs-render-turn-start/end` track
+   the turn boundary. The end flushes deliverables and displays any model error.
 
 `dsh-emacs-protocol.el` decodes retry, compaction, turn-ending and
-`agent/inbox/spliced` facts.  The renderer replays the latter's queue/claim
-state only for turn-trigger attribution; it paints no row.
+`agent/inbox/spliced` facts. The renderer uses inbox claims for turn-trigger
+attribution and prompt admission. A splice paints no row.
 `dsh-emacs-modeline.el` owns only compaction state, its matching boundaries,
 and `dsh-emacs-describe-status` for compaction/Plan details. Compaction matches
 its own id and may run between turns. Retry has no mode-line state.

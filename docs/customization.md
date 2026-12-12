@@ -583,9 +583,9 @@ and leaves the raw reply visible. See
 ## Desktop notifications
 
 `dsh-emacs-enable-notifications` (default **t**) posts a desktop notification
-when a submitted run finishes, or when an ask-question or approval request
-arrives, and its chat is not visible on a focused frame. Replayed host frames
-do not notify again; set the option to **nil** to keep quiet.
+when a submitted run completes or fails, or when a question or approval
+request arrives, and its chat is not visible on a focused frame. Stopped
+turns and replayed events stay silent. Set the option to **nil** to keep quiet.
 
 Clicking the notification returns to that session when the backend supports an
 action:

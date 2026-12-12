@@ -48,6 +48,13 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep the next turn running after an interrupt.** A late stop response
+  no longer clears a newer prompt's progress or completion notification.
+  Emacs shows “Stop requested” and keeps the running indicator until the
+  host reports the turn ending.
+  Stopped turns no longer trigger a “Run finished” notification.
+  (rationale: [postmortem/197](postmortem/197-turn-completion.md))
+
 - **Keep identical messages separate in the transcript.** A late rejection
   removes only its own copy, even if another send or another client used
   the same text. (rationale: [postmortem/196](postmortem/196-prompt-turn-identity.md))

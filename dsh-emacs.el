@@ -212,6 +212,9 @@ NOT resolve their target from this variable alone — they read
 (defvar dsh-emacs--current-buffer nil
   "Current chat buffer.")
 
+(defvar-local dsh-emacs--turn-awaiting nil
+  "Plain prompt request IDs awaiting `turn/end' in this buffer.")
+
 (defvar-local dsh-emacs--pending-user-echoes nil
   "Oldest-first optimistic transcript entries awaiting confirmation.
 Each entry holds its request ID and rollback markers.")
@@ -1873,6 +1876,24 @@ path."
                   (session (dsh-emacs--chat-session-item session-id)))
         (dsh-protocol-session-running session))))
 
+(defun dsh-emacs--finish-turn (execution requests)
+  "Settle local REQUESTS admitted by the live turn ending in EXECUTION.
+An interrupted turn still retires its prompts without a completion notice."
+  (let ((finished (cl-intersection requests dsh-emacs--turn-awaiting
+                                   :test #'equal))
+        (reason (dsh-protocol-execution-event-reason execution)))
+    (dolist (id finished)
+      (setq dsh-emacs--turn-awaiting (delete id dsh-emacs--turn-awaiting)))
+    (dsh-emacs--ml-busy-set nil)
+    (when (and finished
+               (not (member reason '("aborted" "interrupted" "cancelled"))))
+      (dsh-emacs-notify--post
+       dsh-emacs--buffer-session
+       (if (equal reason "error")
+           (format "✗ Run failed — %s"
+                   (dsh-protocol-execution-event-message execution))
+         "✓ Run finished")))))
+
 (defun dsh-emacs-interrupt-turn ()
   "Interrupt the running turn via `session/cancel'.
 
@@ -1885,24 +1906,17 @@ until the next wake (see `dsh-emacs-list-queue')."
   (let ((session-id (dsh-emacs--active-session-id)))
     (when (null session-id)
       (user-error "No session is open"))
-    (dsh-emacs--rpc-async (if dsh-emacs--buffer-subagent
-                              "subagents/interruptByParent" "session/cancel")
-                          (if dsh-emacs--buffer-subagent
-                              (dsh-protocol-subagent-stop-request dsh-emacs--buffer-subagent)
-                            (dsh-protocol-session-cancel-request session-id))
-                          (lambda (ok value)
-                            (if ok
-                                (progn
-                                  ;; User-initiated stop: suppress the
-                                  ;; finished-run notification.
-                                  (setq dsh-emacs--turn-awaiting nil)
-                                  (unless dsh-emacs--buffer-subagent
-                                    (dsh-emacs--ml-busy-set nil))
-                                  (message (if dsh-emacs--buffer-subagent
-                                               "⏸ Stop requested"
-                                             "⏸ Turn interrupted")))
-                              (message "Failed to interrupt: %s"
-                                       (dsh-emacs-rpc-error-text value)))))))
+    ;; The reply only acknowledges the request.  The ordered turn/end
+    ;; event owns completion, even if the next turn has already started.
+    (message "⏸ Stop requested")
+    (dsh-emacs--rpc-async
+     (if dsh-emacs--buffer-subagent "subagents/interruptByParent" "session/cancel")
+     (if dsh-emacs--buffer-subagent
+         (dsh-protocol-subagent-stop-request dsh-emacs--buffer-subagent)
+       (dsh-protocol-session-cancel-request session-id))
+     (lambda (ok value)
+       (unless ok
+         (message "Failed to interrupt: %s" (dsh-emacs-rpc-error-text value)))))))
 
 (defun dsh-emacs-send-or-stop ()
   "Send the input as a message, or act on the running turn.

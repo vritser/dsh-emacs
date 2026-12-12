@@ -1584,10 +1584,13 @@ private.  Missing or invalid counts remain nil; an empty wire array is zero."
                          "assistant/message" "assistant/attempt"))
       (let* ((data (dsh-protocol--field 'data event))
              (reason (dsh-protocol--field 'reason data))
-             (failure (or (dsh-protocol--field 'failure data)
-                          (dsh-protocol--field 'error reason))))
+             (kind (dsh-protocol--field 'kind reason))
+             (terminal (and (equal type "turn/end") (equal kind "error")))
+             (failure (or (unless terminal (dsh-protocol--field 'failure data))
+                          (dsh-protocol--field 'error reason)))
+             (code (dsh-protocol--field 'code failure)))
         (dsh-protocol--make-execution-event
-         :reason (dsh-protocol--field 'kind reason)
+         :reason kind
          :type type :seq (dsh-protocol--field 'seq event)
          :turn (dsh-protocol--field 'turn data)
          :step (dsh-protocol--field 'step data)
@@ -1597,9 +1600,13 @@ private.  Missing or invalid counts remain nil; an empty wire array is zero."
          :limit (dsh-protocol--field 'maxRetries data)
          :delay (dsh-protocol--field 'delayMs data)
          :provider (dsh-protocol--field 'provider data)
-         :code (dsh-protocol--field 'code failure)
+         :code (if terminal (and (stringp code) (not (string-empty-p code)) code)
+                 code)
          :message (or (dsh-protocol--field 'message failure)
-                      (dsh-protocol--field 'error data))
+                      (cond ((not terminal) (dsh-protocol--field 'error data))
+                            ((stringp failure) failure)
+                            ((consp failure) (format "%S" failure))
+                            (t "Model run failed")))
          :command-id (dsh-protocol--field 'sourceCommandId data))))))
 
 ;;; ---------------------------------------------------------------------------
@@ -2399,29 +2406,6 @@ source filter, so without this check the same tool card is painted twice."
   (dsh-protocol--field 'index
                        (dsh-protocol--field 'chunk
                                             (dsh-protocol--field 'data event))))
-
-(defun dsh-protocol-turn--from-alist (event)
-  "Return the turn identity in EVENT without interpreting other payloads."
-  (dsh-protocol--field 'turn (dsh-protocol--field 'data event)))
-
-(defun dsh-protocol-turn-failure--from-alist (event)
-  "Return (MESSAGE . CODE) for EVENT's terminal turn failure, or nil.
-Mirrors dsh web's turn-error definition: a `turn/end' event whose
-DATA.REASON.KIND is \"error\" carries the provider failure in
-DATA.REASON.ERROR ({code, message, ...})."
-  (let* ((data (dsh-protocol--field 'data event))
-         (reason (dsh-protocol--field "reason" data))
-         (kind (dsh-protocol--field "kind" reason))
-         (error (dsh-protocol--field "error" reason)))
-    (when (equal kind "error")
-      (cond
-       ((stringp error) (cons error nil))
-       ((listp error)
-        (cons (or (dsh-protocol--field "message" error)
-                  (format "%S" error))
-              (let ((code (dsh-protocol--field "code" error)))
-                (and (stringp code) (not (string-empty-p code)) code))))
-       (t (cons "Model run failed" nil))))))
 
 (cl-defstruct (dsh-protocol-content-block
                (:constructor dsh-protocol-content-block--from-alist

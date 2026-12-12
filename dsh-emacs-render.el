@@ -78,6 +78,8 @@
 ;; from the inline-image attachment path (placeholder fill / RET open).
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (defvar dsh-emacs--pending-user-echoes)
+(defvar dsh-emacs--turn-awaiting)
+(declare-function dsh-emacs--finish-turn "dsh-emacs" (execution requests))
 (declare-function dsh-emacs--retire-user-message-echo "dsh-emacs"
                   (entry &optional discard))
 (declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
@@ -145,9 +147,9 @@ rendered rows; reopen a session to restyle an existing transcript."
   :group 'dsh-emacs-render)
 
 (defcustom dsh-emacs-enable-notifications t
-  "Notify when a submitted run finishes or an interaction needs attention.
-Posts a desktop notification when a run ends, and when an ask-question or
-approval request arrives while its chat is not visible."
+  "Notify on completion, failure or an interaction that needs attention.
+Stopped runs stay silent.  Notifications appear only while the chat is
+not visible on a focused frame."
   :type 'boolean
   :group 'dsh-emacs-render)
 
@@ -1131,9 +1133,6 @@ turn\" means the marker stays a positioning concern."
 
 (defvar-local dsh-emacs--tool-states (make-hash-table :test 'equal)
   "Map from toolCallId -> plist (:state :variant :title :summary :args :result).")
-
-(defvar-local dsh-emacs--turn-awaiting nil
-  "Plain prompt request IDs awaiting `turn/end' in this buffer.")
 
 (defvar-local dsh-emacs-render--turn-candidate nil
   "Sole request pending at turn start, for a turn ending before admission.")
@@ -4506,49 +4505,32 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
                         (error-message-string err)))))))
 
 (defun dsh-emacs-render-turn-end (event)
-  "Record a `turn/end' event; surface a failed model run.
-A terminal `turn/end' whose DATA.REASON.KIND is \"error\" (dsh web's
-turn-error node — the provider rejected the run: quota, rate, ...)
-renders as a visible error row; anything else just clears the running
-spinner."
+  "Close the transcript for a turn ending in EVENT and show any failure."
   (dsh-emacs-render--flush-stream nil t)
-  ;; A turn's declared deliverables close the transcript after its final
-  ;; message (web's turnTail), so they are rendered here, not at their own
-  ;; event position.
-  (let ((turn (dsh-protocol-turn--from-alist event)))
+  (let* ((execution (dsh-protocol--struct
+                     #'dsh-protocol-execution-event-p
+                     #'dsh-protocol-execution-event--from-alist event))
+         (turn (and execution (dsh-protocol-execution-event-turn execution)))
+         ;; Before any claim or message, only the sole request already
+         ;; pending at turn start can be the opener.
+         (requests (or dsh-emacs-render--turn-requests
+                       (list dsh-emacs-render--turn-candidate))))
     (when (integerp turn)
-      (dsh-emacs-render--flush-deliverables turn)))
-  ;; The turn finished: stop the mode-line running spinner and drop the
-  ;; attribution bounds (no message can belong to a closed turn).
-  (setq dsh-emacs-render--turn-start-seq nil
-        dsh-emacs-render--turn-step nil
-        dsh-emacs-render--turn-opener-painted nil
-        dsh-emacs-render--turn-claim-slots nil)
-  (unless (dsh-emacs-render--history-page-p)
-    (dsh-emacs--ml-busy-set nil))
-  ;; A failed run must not be silently swallowed: dsh signals it as
-  ;; `turn/end' + data.reason.kind = \"error\", mirroring dsh web's
-  ;; turn-error node.
-  (let ((failure (dsh-protocol-turn-failure--from-alist event)))
-    (when failure
-      (dsh-emacs-render-info
-       "Model error" (car failure) nil (cdr failure)))
-    ;; An early failure can end a turn without a claim or user message.
-    ;; A prompt submitted after turn/start cannot be its opener.
-    (let* ((ids (or dsh-emacs-render--turn-requests
-                    (list dsh-emacs-render--turn-candidate)))
-           (finished (cl-intersection ids dsh-emacs--turn-awaiting :test #'equal)))
-      (setq dsh-emacs-render--turn-requests nil
-            dsh-emacs-render--turn-candidate nil)
-      (when finished
-        (dolist (id finished)
-          (setq dsh-emacs--turn-awaiting (delete id dsh-emacs--turn-awaiting)))
-        (dsh-emacs-notify--post
-         (and (boundp 'dsh-emacs--buffer-session)
-              dsh-emacs--buffer-session)
-         (if failure (format "✗ Run failed — %s" (car failure))
-           "✓ Run finished")))))
-  (dsh-protocol-event-sequence--from-alist event))
+      (dsh-emacs-render--flush-deliverables turn))
+    (setq dsh-emacs-render--turn-start-seq nil
+          dsh-emacs-render--turn-step nil
+          dsh-emacs-render--turn-opener-painted nil
+          dsh-emacs-render--turn-claim-slots nil
+          dsh-emacs-render--turn-requests nil
+          dsh-emacs-render--turn-candidate nil)
+    (when execution
+      (unless (dsh-emacs-render--history-page-p)
+        (dsh-emacs--finish-turn execution requests))
+      (when (equal (dsh-protocol-execution-event-reason execution) "error")
+        (dsh-emacs-render-info
+         "Model error" (dsh-protocol-execution-event-message execution)
+         nil (dsh-protocol-execution-event-code execution)))
+      (dsh-protocol-execution-event-seq execution))))
 
 (defun dsh-emacs-render-info (label text &optional block-id detail)
   "Render a compact event row with LABEL, TEXT and optional muted DETAIL.
@@ -5293,7 +5275,7 @@ row is settled."
             ("command/run" (setq seq (dsh-emacs-render-command event)))
             ("command/done" (setq seq (dsh-emacs-render-command event)))
             ("turn/start" (setq seq (dsh-emacs-render-turn-start event)))
-            ("turn/end" (setq seq (dsh-emacs-render-turn-end event)))
+            ("turn/end" (setq seq (dsh-emacs-render-turn-end execution)))
             ((or "step/start" "step/end")
              (when (equal type "step/start")
                (setq dsh-emacs-render--turn-step
