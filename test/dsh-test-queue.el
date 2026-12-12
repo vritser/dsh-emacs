@@ -1421,6 +1421,13 @@
         (should-error (dsh-emacs-queue--edit-item item) :type 'user-error)
         (should-not calls)))))
 
+(ert-deftest dsh-emacs-test-queue-context-removal-stays-silent ()
+  :tags '(dsh-unit)
+  (let ((context (dsh-emacs-test--queue-item "ctx" "context" "internal" "plugin"))
+        (user (dsh-emacs-test--queue-item "q" "queued" "visible")))
+    (should (equal (dsh-emacs-queue--diff-events (list context user) nil nil)
+                   '((running . "visible"))))))
+
 (ert-deftest dsh-emacs-test-queue-stale-reply-preserves-new-projection ()
   :tags '(dsh-unit)
   (dolist (action '(edit steer))

@@ -156,6 +156,7 @@ of `running', `steering' or `queued'; TEXT is a display preview."
     (dolist (item old)
       (let ((id (dsh-protocol-queue-item-id item)))
         (when (and id
+                   (not (eq (dsh-protocol-queue-item-placement item) 'context))
                    (not (member id deleted))
                    (not (member id quiet))
                    (null (dsh-emacs-queue--find-id new id)))

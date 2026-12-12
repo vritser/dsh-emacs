@@ -48,6 +48,9 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep hidden context out of queue alerts.** Consuming internal messages
+  no longer displays their text in the echo area.
+
 - **Reject outdated queue selections.** If a message changes or disappears
   while you choose an action, the client stops before sending, editing or
   removing the selected item.

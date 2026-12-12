@@ -1230,7 +1230,8 @@ mode line has no queue segment and queue-only updates do not request
 mode-line redraws.
 
 `dsh-emacs-queue-next-item` prefers steering items, then queued items.
-Host-injected `context` items are excluded from previews, counts and menus.
+Host-injected `context` items are excluded from previews, counts, menus
+and consumption announcements.
 When the mirror has no visible item, Composer shows the newest pending
 preview from `dsh-emacs-queue--submits`. A preview has a request ID and
 no host item ID. The matching inbox entry, rejection or timeout retires
