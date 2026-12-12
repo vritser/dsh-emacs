@@ -73,28 +73,34 @@ the queued list.  Each request owns its mark until then or until failure.")
 
 (defvar-local dsh-emacs-queue--submits nil
   "Newest-first pending prompts, each with its own preview and timeout.
-An empty-inbox submit stays quiet through its claim.  An earlier queue
-makes the new arrival worth announcing, so only its preview is tracked.")
+For an empty inbox, :suppress is `echo' during a turn and `echo-and-row'
+while idle.  With an earlier item, only the preview needs tracking.")
 
-(defun dsh-emacs-queue--retire-submit (&optional request-id)
-  "Retire REQUEST-ID, or all pending prompts on teardown."
-  (dolist (entry dsh-emacs-queue--submits)
-    (when (or (null request-id) (equal request-id (plist-get entry :id)))
-      (let ((timer (plist-get entry :timer)))
-        (when (timerp timer) (cancel-timer timer)))
-      (setq dsh-emacs-queue--submits (delq entry dsh-emacs-queue--submits))
-      (dsh-emacs-queue--schedule-paint))))
+(defun dsh-emacs-queue--discard-submit (entry)
+  "Cancel ENTRY's timeout and remove it from the pending prompts."
+  (let ((timer (plist-get entry :timer)))
+    (when (timerp timer) (cancel-timer timer)))
+  (setq dsh-emacs-queue--submits (delq entry dsh-emacs-queue--submits)))
+
+(defun dsh-emacs-queue--retire-submit (request-id)
+  "Drop a rejected or expired REQUEST-ID and refresh its preview."
+  (when-let* ((entry (cl-find request-id dsh-emacs-queue--submits
+                              :key (lambda (it) (plist-get it :id))
+                              :test #'equal)))
+    (dsh-emacs-queue--discard-submit entry)
+    (dsh-emacs-queue--schedule-paint)))
 
 (defun dsh-emacs-queue--track-submit (request-id &optional text)
   "Track REQUEST-ID through its inbox splice and optionally preview TEXT.
 Capture the busy state before the submit can light its own spinner."
   (let* ((buf (current-buffer))
-         (quiet (null dsh-emacs--queue-items))
+         (suppress (unless dsh-emacs--queue-items
+                     (if (dsh-emacs--busy-p) 'echo 'echo-and-row)))
          (preview (when (and text (not (string-empty-p text)))
                     (make-dsh-protocol-queue-item
                      :request-id request-id :placement 'queued
                      :text text :kind "user"))))
-    (when (or quiet preview)
+    (when (or suppress preview)
       (let ((timer (run-at-time
                     2 nil
                     (lambda ()
@@ -102,7 +108,7 @@ Capture the busy state before the submit can light its own spinner."
                         (with-current-buffer buf
                           (dsh-emacs-queue--retire-submit request-id)))))))
         (push (list :id request-id :item-id nil :preview preview :timer timer
-                    :quiet quiet :parked (dsh-emacs--busy-p))
+                    :suppress suppress)
               dsh-emacs-queue--submits))
       (when preview (dsh-emacs-queue--refresh-ui)))))
 
@@ -197,10 +203,9 @@ Only an echoed request ID can confirm a preview.  Once confirmed, follow
 the host item ID through edits and include its removal in the quiet diff."
   (let (quiet)
     (dolist (entry dsh-emacs-queue--submits)
-      (let* ((request (plist-get entry :id))
-             (id (plist-get entry :item-id))
+      (let* ((id (plist-get entry :item-id))
              (match (unless id
-                      (cl-find request items :test #'equal
+                      (cl-find (plist-get entry :id) items :test #'equal
                                :key #'dsh-protocol-queue-item-request-id)))
              (host-id (and match
                            (not (eq (dsh-protocol-queue-item-placement match)
@@ -210,12 +215,12 @@ the host item ID through edits and include its removal in the quiet diff."
          (id
           (push id quiet)
           (unless (dsh-emacs-queue--find-id items id)
-            (dsh-emacs-queue--retire-submit request)))
-         ((and host-id (plist-get entry :quiet))
+            (dsh-emacs-queue--discard-submit entry)))
+         ((and host-id (plist-get entry :suppress))
           (push host-id quiet)
           (setf (plist-get entry :item-id) host-id
                 (plist-get entry :preview) nil))
-         (host-id (dsh-emacs-queue--retire-submit request)))))
+         (host-id (dsh-emacs-queue--discard-submit entry)))))
     quiet))
 
 (defun dsh-emacs-queue-apply (chat process items)
@@ -258,30 +263,28 @@ Other clients' items in the same frame retain their normal feedback."
   "Return the next pending message to display in this buffer, or nil.
 Steering precedes queued input.  Hide only the transient host rows of
 idle submits.  Fall back to the newest unconfirmed local preview."
-  (let* ((hidden (cl-loop for entry in dsh-emacs-queue--submits
-                          for id = (plist-get entry :item-id)
-                          when (and id (not (plist-get entry :parked)))
-                          collect id))
-         (items (if hidden
-                    (cl-remove-if
-                     (lambda (item)
-                       (member (dsh-protocol-queue-item-id item) hidden))
-                     dsh-emacs--queue-items)
-                  dsh-emacs--queue-items)))
-    (or (cl-find 'steering items :key #'dsh-protocol-queue-item-placement)
-        (cl-find 'queued items :key #'dsh-protocol-queue-item-placement)
-        (cl-loop for entry in dsh-emacs-queue--submits
-                 thereis (plist-get entry :preview)))))
+  (let (hidden preview queued)
+    (dolist (entry dsh-emacs-queue--submits)
+      (unless preview (setq preview (plist-get entry :preview)))
+      (when-let* ((id (plist-get entry :item-id))
+                  ((eq (plist-get entry :suppress) 'echo-and-row)))
+        (push id hidden)))
+    (cl-loop for item in dsh-emacs--queue-items
+             unless (member (dsh-protocol-queue-item-id item) hidden)
+             do (pcase (dsh-protocol-queue-item-placement item)
+                  ('steering (cl-return item))
+                  ('queued (unless queued (setq queued item))))
+             finally return (or queued preview))))
 
-(defun dsh-emacs-queue--paint-after-burst ()
-  "Repaint Composer from the settled queue mirror."
+(defun dsh-emacs-queue--refresh-ui ()
+  "Paint Composer now, replacing any pending repaint for this burst."
+  (when (timerp dsh-emacs-queue--paint-timer)
+    (cancel-timer dsh-emacs-queue--paint-timer))
   (setq dsh-emacs-queue--paint-timer nil)
   (dsh-emacs-composer-render))
 
 (defun dsh-emacs-queue--schedule-paint ()
-  "Schedule one Composer repaint for the current frame burst.
-Further frames arriving before the timer fires (same burst) are folded
-into the same repaint — see `dsh-emacs-queue--paint-timer'."
+  "Schedule one Composer repaint for the current frame burst."
   (unless dsh-emacs-queue--paint-timer
     (let ((buf (current-buffer)))
       (setq dsh-emacs-queue--paint-timer
@@ -290,15 +293,7 @@ into the same repaint — see `dsh-emacs-queue--paint-timer'."
              (lambda ()
                (when (buffer-live-p buf)
                  (with-current-buffer buf
-                   (dsh-emacs-queue--paint-after-burst)))))))))
-
-(defun dsh-emacs-queue--refresh-ui ()
-  "Recompute Composer rows from the queue mirror.
-Optimistic path (steer/delete/edit RPC success): paint right away and
-drop any pending burst repaint, so our own actions stay instantaneous."
-  (when (timerp dsh-emacs-queue--paint-timer)
-    (cancel-timer dsh-emacs-queue--paint-timer))
-  (dsh-emacs-queue--paint-after-burst))
+                   (dsh-emacs-queue--refresh-ui)))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; RPC: session/updateQueue (edit / remove / steer)
@@ -471,7 +466,8 @@ filter the list; C-g cancels.  Host-injected `context' items are hidden."
 
 (defun dsh-emacs-queue--disconnect ()
   "Cancel this buffer's pending queue presentation work."
-  (dsh-emacs-queue--retire-submit)
+  (dolist (entry dsh-emacs-queue--submits)
+    (dsh-emacs-queue--discard-submit entry))
   (when (timerp dsh-emacs-queue--paint-timer)
     (cancel-timer dsh-emacs-queue--paint-timer))
   (setq dsh-emacs-queue--paint-timer nil dsh-emacs--queue-items nil

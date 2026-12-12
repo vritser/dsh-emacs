@@ -268,7 +268,7 @@
           (dsh-emacs-composer-render)
           (ert-info ((format "%s" "queue-submit-suppress-gates-next-row"))
             (should (null (dsh-test-composer-next-row))))
-          (dsh-emacs-queue--retire-submit)
+          (dsh-emacs-queue--retire-submit "fixture")
           (dsh-emacs-composer-render)
           (ert-info ((format "%s" "queue-submit-suppress-ungates-next-row"))
             (should (dsh-test-composer-next-row))))
@@ -295,9 +295,9 @@
             (dsh-emacs-composer-render)
             (ert-info ((format "%s" "queue-submit-suppress-holds-row-hidden"))
               (should (null (dsh-test-composer-next-row))))
-            (dsh-emacs-queue--paint-after-burst)
+            (dsh-emacs-queue--refresh-ui)
             (setq paints nil)
-            (dsh-emacs-queue--retire-submit)
+            (dsh-emacs-queue--retire-submit "fixture")
             (ert-info ((format "%s" "queue-submit-suppress-clear-schedules-repaint"))
               (should (consp paints)))
             (dolist (fn paints) (funcall fn))
@@ -326,8 +326,8 @@
           (ert-info ((format "%s" "queue-submit-suppress-busy-reveals-parked"))
             (should (dsh-test-composer-next-row))
             (should dsh-emacs-queue--submits)
-            (should (plist-get (car dsh-emacs-queue--submits) :parked)))
-          (dsh-emacs-queue--retire-submit))
+            (should (equal "pb" (dsh-protocol-queue-item-id
+                                 (dsh-emacs-queue-next-item))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (ert-deftest dsh-emacs-test-queue-request-id-isolates-foreign-splices ()
@@ -506,7 +506,9 @@
                                 dsh-emacs-queue--submits)))
             (should (= (length timers) 2))
             (should (cl-every (lambda (timer) (memq timer timer-list)) timers))
-            (text-mode)
+            (cl-letf (((symbol-function 'dsh-emacs-queue--schedule-paint)
+                       (lambda () (ert-fail "Queued a repaint during teardown"))))
+              (text-mode))
             (should-not (cl-intersection timers timer-list :test #'eq))))
       (kill-buffer (current-buffer)))))
 
@@ -636,8 +638,7 @@
           (dsh-emacs-composer-render)
           (ert-info ((format "%s" "queue-idle-submit-splice-does-not-flash-next-row"))
             (should (null (dsh-test-composer-next-row)))
-            (should dsh-emacs-queue--submits))
-          (dsh-emacs-queue--retire-submit))
+            (should dsh-emacs-queue--submits)))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 ;; A fresh session's queue mirror is seeded by the connection's FIRST frame,
@@ -687,86 +688,72 @@
             (ert-info ((format "%s" "queue-empty-seed-claim-disarms"))
               (should (null dsh-emacs-queue--submits))
               (should (null dsh-emacs--queue-items))
-              (should (null announced))))
-          (dsh-emacs-queue--retire-submit))
+              (should (null announced)))))
       (when (buffer-live-p buf) (kill-buffer buf))
       (delete-process proc))))
 
-;; Submit-path arming/disarming: armed whenever the mirror is EMPTY at
-;; submit time — idle (plain path) or behind a running turn (deferred
-;; path) — with the defensive disarm timer; parked items keep the flag
-;; off (genuine queue/steer feedback must survive); the failure branch
-;; disarms (no settling frame will ever arrive).
-(ert-deftest dsh-emacs-test-queue-submit-plain-arms-suppress ()
+(ert-deftest dsh-emacs-test-queue-submit-feedback ()
   :tags '(dsh-unit)
-  (let ((buf (get-buffer-create " *t-queue-suppress-arm*"))
-        (cbs nil))
-    (unwind-protect
-        (with-current-buffer buf
+  (dolist (busy '(nil t))
+    (dolist (occupied '(nil t))
+      (ert-info ((format "busy=%s occupied=%s" busy occupied))
+        (with-temp-buffer
           (dsh-emacs-mode)
-          (setq-local dsh-emacs--buffer-session "sess-arm")
-          (setq dsh-emacs--current-session "sess-arm")
-          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
-                     (lambda (_method _params cb) (push cb cbs))))
-            ;; Plain path, idle + empty mirror → armed (with the timer)
-            (dsh-emacs--ml-busy-clear)
-            (dsh-emacs--submit-plain "hello idle")
-            (ert-info ((format "%s" "submit-plain-arms-suppress"))
-              (should dsh-emacs-queue--submits)
-              (should (timerp (plist-get (car dsh-emacs-queue--submits) :timer))))
-            (ert-info ((format "%s" "submit-plain-idle-submit-is-not-parked"))
-              (should (null (plist-get (car dsh-emacs-queue--submits) :parked))))
-            (dsh-emacs-queue--retire-submit)
-            ;; Plain path, items parked → not armed: "queued:" is genuine
-            (setq dsh-emacs--queue-items
-                  (list (dsh-emacs-test--queue-item "p" "queued" "parked")))
-            (dsh-emacs--submit-plain "hello parked")
-            (ert-info ((format "%s" "submit-plain-parked-keeps-announce"))
-              (should (null dsh-emacs-queue--submits)))
-            (setq dsh-emacs--queue-items nil)
-            ;; Deferred path (busy), empty mirror → armed: the running
-            ;; turn's submit must not flash "queued:"/"running:" either
-            (dsh-emacs--ml-busy-set t)
-            (dsh-emacs--submit-deferred "hello busy")
-            (ert-info ((format "%s" "submit-deferred-arms-when-empty"))
-              (should dsh-emacs-queue--submits)
-              (should (timerp (plist-get (car dsh-emacs-queue--submits) :timer))))
-            (ert-info ((format "%s" "submit-deferred-busy-submit-is-parked"))
-              (should (plist-get (car dsh-emacs-queue--submits) :parked)))
-            (dsh-emacs-queue--retire-submit)
-            ;; Deferred path, items parked → not armed
-            (setq dsh-emacs--queue-items
-                  (list (dsh-emacs-test--queue-item "q" "queued" "parked2")))
-            (dsh-emacs--submit-deferred "hello parked busy")
-            (ert-info ((format "%s" "submit-deferred-parked-keeps-announce"))
-              (should (plist-get (car dsh-emacs-queue--submits) :preview))
-              (should-not (plist-get (car dsh-emacs-queue--submits) :quiet)))
-            (dsh-emacs-queue--retire-submit)
-            (setq dsh-emacs--queue-items nil)
-            (dsh-emacs--ml-busy-clear)
-            ;; Failure branch (plain): no splice/claim frames will ever
-            ;; settle the transient, so the submit path disarms directly
-            (dsh-emacs--submit-plain "hello fail")
-            (ert-info ((format "%s" "submit-plain-failure-arms"))
-              (should dsh-emacs-queue--submits))
-            (let ((timer (plist-get (car dsh-emacs-queue--submits) :timer)))
-              (should (timerp timer))
-              (funcall (car cbs) nil '((code . "down")))
-              (should-not (memq timer timer-list)))
-            (ert-info ((format "%s" "submit-plain-failure-clears-suppress"))
-              (should (null dsh-emacs-queue--submits)))
-            ;; Failure branch (deferred): same disarm
-            (dsh-emacs--ml-busy-set t)
-            (dsh-emacs--submit-deferred "hello fail busy")
-            (ert-info ((format "%s" "submit-deferred-failure-arms"))
-              (should dsh-emacs-queue--submits))
-            (let ((timer (plist-get (car dsh-emacs-queue--submits) :timer)))
-              (should (timerp timer))
-              (funcall (car cbs) nil '((code . "down")))
-              (should-not (memq timer timer-list)))
-            (ert-info ((format "%s" "submit-deferred-failure-clears-suppress"))
-              (should (null dsh-emacs-queue--submits)))))
-      (when (buffer-live-p buf) (kill-buffer buf)))))
+          (setq-local dsh-emacs--buffer-session "feedback"
+                      dsh-emacs--ml-busy busy)
+          (let ((dsh-emacs--input-history nil)
+                (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
+                (prior (when occupied
+                         (dsh-emacs-test--queue-item "p" "queued" "prior")))
+                request events)
+            (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                       (lambda (_method args callback)
+                         (setq request
+                               (alist-get 'requestId (alist-get 'request args)))
+                         (funcall callback t nil)))
+                      ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
+                      ((symbol-function 'dsh-emacs-queue--announce)
+                       (lambda (diff) (setq events (append events diff)))))
+              (dsh-emacs-queue-apply (current-buffer) 'host (and prior (list prior)))
+              (if busy
+                  (dsh-emacs--submit-deferred "mine")
+                (dsh-emacs--submit-plain "mine"))
+              (should (stringp request))
+              (when occupied
+                (should (eq prior (dsh-emacs-queue-next-item)))
+                ;; The earlier item can leave before our own splice.
+                (dsh-emacs-queue-apply (current-buffer) 'host nil)
+                (should (equal events '((running . "prior"))))
+                (setq events nil))
+              (should (equal (and busy request)
+                             (when-let* ((item (dsh-emacs-queue-next-item)))
+                               (dsh-protocol-queue-item-request-id item))))
+              (let ((own (dsh-emacs-test--prompt-item "q" "mine" request)))
+                (dsh-emacs-queue-apply (current-buffer) 'host (list own))
+                (should (eq (dsh-emacs-queue-next-item)
+                            (and (or busy occupied) own))))
+              (dsh-emacs-queue-apply (current-buffer) 'host nil)
+              (should (equal events (when occupied
+                                      '((queued . "mine") (running . "mine")))))
+              (should-not dsh-emacs-queue--submits))))))))
+
+(ert-deftest dsh-emacs-test-queue-rejected-submit-cancels-timeout ()
+  :tags '(dsh-unit)
+  (dolist (submit '(dsh-emacs--submit-plain dsh-emacs--submit-deferred))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "rejected")
+      (let ((dsh-emacs--input-history nil)
+            (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
+            reply)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method _args callback) (setq reply callback))))
+          (funcall submit "rejected")
+          (let ((timer (plist-get (car dsh-emacs-queue--submits) :timer)))
+            (should (memq timer timer-list))
+            (funcall reply nil '((code . "down")))
+            (should-not (memq timer timer-list))
+            (should-not dsh-emacs-queue--submits)))))))
 
 ;; Multi-session concurrency: the suppression flag, mirror, and timer are
 ;; isolated per chat buffer — A's transient silence never mutes B's

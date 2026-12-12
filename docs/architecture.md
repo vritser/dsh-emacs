@@ -1260,11 +1260,14 @@ The manager uses RET or `C-c s` to send now,
 ### Empty-queue feedback
 
 An idle prompt also passes through the inbox. The host can add it and
-claim it within milliseconds. `dsh-emacs-queue--track-submit` records
-whether the inbox was empty and whether a turn was running at submission.
-Only prompts submitted to an empty inbox skip the queue announcements.
-A prompt parked behind a running turn remains visible. A spinner that
-starts later cannot reveal an idle submission's transient row.
+claim it within milliseconds. `dsh-emacs-queue--track-submit` decides
+what to suppress at submission time, before the spinner can change.
+
+| Inbox at submission | Queue announcements | Confirmed Next Message row |
+|---|---|---|
+| Empty, idle | Silent | Hidden until claim or timeout |
+| Empty, turn running | Silent | Visible |
+| Already occupied | Normal | Follows queue order |
 
 The host echoes the prompt's `request.requestId` in `message.source.rpcId`.
 The protocol decoder exposes it as `dsh-protocol-queue-item-request-id`.
