@@ -58,6 +58,9 @@ minor) and stay undated until the release is cut.
   pending row, even when several commands have the same name or replies
   arrive out of order.
 
+- **Restore blank attachment captions.** Failed uploads and sends preserve
+  the original input, including whitespace, without inserting file names.
+
 - **Protect drafts during service switches.** Opening or creating a chat
   is blocked until an explicit connection succeeds, so a failed connection
   cannot discard a newly opened draft.

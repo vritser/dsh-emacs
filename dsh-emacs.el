@@ -1955,10 +1955,7 @@ replaying it as text would drop them."
       (let* ((busy (dsh-emacs--busy-p))
              (steer-p (consp current-prefix-arg))
              (blank-p (string-empty-p (string-trim input)))
-             (empty-p (and blank-p (null attachments)))
-             (text (if (and attachments blank-p)
-                       (dsh-emacs--attachments-summary attachments)
-                     input)))
+             (empty-p (and blank-p (null attachments))))
         ;; Consume staging before submitting so even a synchronous failure
         ;; can restore this draft.  The submit path owns clearing the input:
         ;; after the echo for ordinary messages, before uploading for files.
@@ -1970,20 +1967,15 @@ replaying it as text would drop them."
                              (progn
                                (when (dsh-emacs-pending-attachments)
                                  (dsh-emacs--set-pending-attachments nil))
-                               (dsh-emacs--submit-prompt text attachments mode))
+                               (dsh-emacs--submit-prompt input attachments mode))
                            ((error quit)
-                            ;; A nested completion may already have restored
-                            ;; the generated caption, or the user may have
-                            ;; started another draft while START yielded.
-                            (let ((now (dsh-emacs--get-input))
-                                  (files (dsh-emacs-pending-attachments)))
-                              (cond
-                               ((and (equal now text) (equal files attachments))
-                                (unless (equal input text)
-                                  (dsh-emacs--replace-input input)))
-                               ((and (equal now input) (null files) attachments)
-                                (dsh-emacs--set-pending-attachments attachments))
-                               (t (dsh-emacs--restore-draft input attachments))))
+                            ;; A failure before input consumption may have
+                            ;; removed staging alone.  Respect later edits.
+                            (if (and attachments
+                                     (equal input (dsh-emacs--get-input))
+                                     (null (dsh-emacs-pending-attachments)))
+                                (dsh-emacs--set-pending-attachments attachments)
+                              (dsh-emacs--restore-draft input attachments))
                             (signal (car err) (cdr err))))
                          (funcall complete))
                        #'ignore)))
@@ -2188,6 +2180,13 @@ once every staged file has become a receipt."
          message :parts parts :staged staged
          :input-consumed input-consumed)))))
 
+(defun dsh-emacs--prompt-text (message staged)
+  "Build the outgoing caption without changing the draft used for rollback."
+  (let ((text (string-trim message)))
+    (if (and staged (string-empty-p text))
+        (dsh-emacs--attachments-summary staged)
+      text)))
+
 (cl-defun dsh-emacs--submit-deferred
     (message &key parts mode staged input-consumed)
   "Submit MESSAGE into the running turn's inbox as MODE.
@@ -2206,8 +2205,8 @@ uploading; the host admits images by the session's current model at claim
 time.  Slash lines are NOT routed to `commands.execute' here — busy input
 is queued as literal text, the same semantics as dsh web's busyEnter.  A
 prompt carrying attachments is not recorded for `M-p' recall.
-MESSAGE stays unchanged for failure recovery; outgoing text and history use
-its trimmed form.
+MESSAGE stays unchanged for recovery.  A blank caption uses the attachment
+summary for delivery.
 With nothing already pending in the mirror, the submit arms
 `dsh-emacs-queue--mark-submit-suppress': the splice+claim transient of
 this own message gets no `queued:' / `running:' echo (nothing to order
@@ -2216,7 +2215,7 @@ against); genuinely parked items keep their feedback."
   (dsh-emacs-subagent-require 'send)
   (when (and dsh-emacs--buffer-subagent parts)
     (user-error "Attachments are unavailable in subagent conversations"))
-  (let* ((text (string-trim message))
+  (let* ((text (dsh-emacs--prompt-text message staged))
          (mode (pcase mode
                  ((or "queue" "steer") mode)
                  ((or 'queue 'steer) (symbol-name mode))
@@ -2309,11 +2308,11 @@ as the command and deferred paths — so a second submit keypress during
 the RPC round-trip reads an empty input instead of sending the message
 twice; on a transport failure the draft is restored only when both the
 input and staged attachments are empty (a newer draft is left alone).
-MESSAGE stays unchanged for recovery; outgoing text, echo and history use
-its trimmed form."
+MESSAGE stays unchanged for recovery.  A blank caption uses the attachment
+summary for delivery and echo."
 
   (dsh-emacs-subagent-require 'mutate)
-  (let* ((text (string-trim message))
+  (let* ((text (dsh-emacs--prompt-text message staged))
          (session-id (dsh-emacs--active-session-id))
          (chat-buffer (and (boundp 'dsh-emacs--buffer-session)
                            dsh-emacs--buffer-session

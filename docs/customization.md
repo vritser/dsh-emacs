@@ -271,7 +271,9 @@ their existing behavior and feed the same list.
 
 Lisp callers use `(dsh-emacs-attach-file file)`; the caption argument has been
 removed. Put the message in the chat input and use `C-c C-c` to submit it with
-all staged attachments; blank input uses the staged file names. Each file's
+all staged attachments. Blank input uses file names for delivery. If sending
+fails and the composer is still empty, the original caption and attachments
+return, including an empty or whitespace-only caption. Each file's
 `✕` on the row drops just that file, and `C-c C-d` clears the entire staged
 list. File uploads happen only at submission; the media-type and size options
 above still control how files are accepted.

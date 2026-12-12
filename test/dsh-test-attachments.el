@@ -7,6 +7,36 @@
 ;; Terminal-only Emacs builds omit this graphical capability variable.
 (defvar image-types)
 
+(ert-deftest dsh-emacs-test-attachments-blank-caption-survives-failure ()
+  :tags '(dsh-unit)
+  (dolist (route '(upload plain steer))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "caption")
+      (let ((staged '(((file . "/tmp/a.pdf") (name . "a.pdf") (bytes . 7))))
+            (current-prefix-arg (and (eq route 'steer) '(4)))
+            (input (if (eq route 'plain) "  " ""))
+            upload prompt)
+        (dsh-emacs--replace-input input)
+        (dsh-emacs--set-pending-attachments staged)
+        (cl-letf (((symbol-function 'dsh-emacs-server-ensure) #'ignore)
+                  ((symbol-function 'dsh-emacs--upload-file)
+                   (lambda (_id _file cb) (setq upload cb)))
+                  ((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (_method params cb)
+                     (let* ((request (alist-get 'request params))
+                            (parts (alist-get 'content request)))
+                       (should (equal "a.pdf" (alist-get 'text (aref parts 0)))))
+                     (setq prompt cb))))
+          (dsh-emacs-send-or-stop)
+          (if (eq route 'upload)
+              (funcall upload nil nil "rejected")
+            (funcall upload t (dsh-protocol-file-receipt--from-alist
+                               '((receiptId . "sent"))) nil)
+            (funcall prompt nil "rejected"))
+          (should (equal input (dsh-emacs--get-input)))
+          (should (equal staged (dsh-emacs-pending-attachments))))))))
+
 (ert-deftest dsh-emacs-test-attachments-startup-preserves-newer-draft ()
   :tags '(dsh-unit)
   (with-temp-buffer
