@@ -1272,11 +1272,15 @@ a submit. Each request has a two-second timeout. Chat exit cancels all
 timers and discards the previews.
 See [decision 195](../postmortem/195-overlapping-inbox-claims.md).
 
-Plain prompts appear immediately in the transcript. The canonical
-`user/message` retires the matching optimistic echo. Rejection rolls back
-the specific echo and restores the draft if the input and attachment
-staging are empty. Text-only prompts enter recall at submission, so later
-edits and out-of-order replies preserve the original submission order.
+### Transcript confirmation and completion
+
+Plain prompts appear immediately in the transcript. Each entry in
+`dsh-emacs--pending-user-echoes` holds a request ID and rollback markers.
+Only a `user/message` with that `source.rpcId` confirms the echo, even
+when the host normalizes a mention. Rejection rolls back the specific
+echo and restores the draft if the input and attachment staging are
+empty. Text-only prompts enter recall in submission order.
+
 The pending request IDs in `dsh-emacs--turn-awaiting` keep one failure
 from suppressing another accepted send's spinner.
 

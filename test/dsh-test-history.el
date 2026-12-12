@@ -634,7 +634,10 @@ messages (e.g. `command/done')."
                                                    (make-string 600 ?x))
                         (dsh-test--history-event-record "turn/end" 4 '((turn . 1)))))
              (new (list (dsh-test--history-event-record "turn/start" 5 '((turn . 2)))
-                        (dsh-test--history-fixture "user/message" 6 "NEW-QUESTION")
+                        (dsh-test--history-event-record
+                         "user/message" 6
+                         '((source . ((kind . "user") (rpcId . "new")))
+                           (content . [((type . "text") (text . "NEW-QUESTION"))])))
                         (dsh-test--history-fixture "assistant/message" 7 "NEW-ANSWER")
                         (dsh-test--history-event-record "turn/end" 8 '((turn . 2)))))
              (all (vconcat old new))
@@ -647,8 +650,7 @@ messages (e.g. `command/done')."
            (current-buffer) `((cursor . 4) (records . ,(vconcat old))))
           (should (dsh-test--history-text-pos "OLD-QUESTION"))
           (when (eq route 'optimistic)
-            (setq dsh-emacs--pending-user-messages '("NEW-QUESTION"))
-            (dsh-emacs--render-user-message-optimistic "NEW-QUESTION" nil))
+            (dsh-emacs--render-user-message-optimistic "new" "NEW-QUESTION" nil))
           (dolist (record new)
             (dsh-emacs-events--dispatch-event
              (current-buffer) (dsh-protocol-record-event--from-alist record))))

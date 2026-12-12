@@ -852,7 +852,7 @@ DSH_E2E_PRESET selects the preset; existing chats and connections are preserved.
                     (dsh-e2e--check
                      "send-message-confirmed"
                      (dsh-e2e--wait-until
-                      (lambda () (null dsh-emacs--pending-user-messages))
+                      (lambda () (null dsh-emacs--pending-user-echoes))
                       10)
                      "server did not confirm the optimistic user message")
                     (dsh-e2e--check "send-message-rendered"

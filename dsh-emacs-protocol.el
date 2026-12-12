@@ -2449,6 +2449,7 @@ DATA.REASON.ERROR ({code, message, ...})."
                                     (source (dsh-protocol--field 'source data))
                                     (id (dsh-protocol--field 'id data))
                                     (source-kind (dsh-protocol--field 'kind source))
+                                    (request-id (dsh-protocol--field 'rpcId source))
                                     (source-name (dsh-protocol--field 'name source))
                                     (source-provider
                                      (dsh-protocol--field 'provider source))
@@ -2471,10 +2472,11 @@ DATA.REASON.ERROR ({code, message, ...})."
                                                   (stringp label))
                                         collect (cons label id)))))))
   "Content and source evidence of a user or assistant message.
-ID is the durable message identity an inbox claim names; SOURCE-PROVIDER is
+ID identifies the durable message.  REQUEST-ID is the optional ID of the
+prompt that created it.  SOURCE-PROVIDER is
 the recorded provider for webhook triggers.  Source-less optimistic user
 echoes use the same content boundary and leave both nil."
-  id content source-kind source-name source-provider references)
+  id content source-kind source-name source-provider references request-id)
 
 (defun dsh-protocol-attachment-data--from-alist (value)
   "Return the encoded bytes in a session/attachment response VALUE."

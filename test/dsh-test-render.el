@@ -2133,7 +2133,8 @@ so the turn owns a foldable activity."
                     (message . ((content . [((type . "text") (text . "Answer"))])))))))
         (dsh-emacs-render-event
          '((type . "turn/end") (seq . 3) (data . ((turn . 1)))))
-        (let ((echo (dsh-emacs--render-user-message-optimistic "Rejected question" nil)))
+        (let ((echo (dsh-emacs--render-user-message-optimistic
+                     "rejected" "Rejected question" nil)))
           (dsh-emacs-render-event
            '((type . "assistant/message") (seq . 4)
              (data . ((turn . 2) (step . 1)
@@ -2144,7 +2145,7 @@ so the turn owns a foldable activity."
           (ert-info ((format "%s" (format "footer-before-rollback-%s" completed)))
             (should (dsh-emacs-ui-find-block ns "reply-footer-1"))
             (should (= (how-many "Tokens" (point-min) (point-max)) (if completed 2 1))))
-          (dsh-emacs--discard-user-message-echo echo)
+          (dsh-emacs--retire-user-message-echo echo t)
           (ert-info ((format "%s" (format "footer-rollback-reconciles-merged-group-%s" completed)))
             (should (not (string-match-p "Rejected question" (buffer-string))))
             (should (string-match-p "Answer" (buffer-string)))

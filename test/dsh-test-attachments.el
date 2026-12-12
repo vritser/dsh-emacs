@@ -88,7 +88,6 @@
                         (when admission (funcall admission t nil))))))
             (should (equal (error-message-string err) "RPC could not start"))))
         (should-not dsh-emacs--pending-submissions)
-        (should-not dsh-emacs--pending-user-messages)
         (should-not dsh-emacs--pending-user-echoes)
         (should-not dsh-emacs--pending-command)
         (should-not dsh-emacs-queue--submits)
@@ -432,7 +431,7 @@
           (dsh-emacs-modeline-setup)
           (setq dsh-emacs--buffer-session "sess-opt")
           (dsh-emacs--render-user-message-optimistic
-           "the pixel"
+           "image-request" "the pixel"
            (list (list (cons 'mediaType "image/png")
                        (cons 'data png-b64)
                        (cons 'name "pixel.png"))))

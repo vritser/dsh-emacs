@@ -1824,17 +1824,17 @@
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (setq dsh-emacs--current-session "sess-race")
-          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
-                     (lambda (_method _params cb)
-                       ;; Simulate the mux stream delivering the same user/message before
-                       ;; the
-                       ;; HTTP response callback
-                       (dsh-emacs-events--dispatch-event
-                        (current-buffer)
-                        '((type . "user/message") (seq . 42)
-                          (data . ((content . [((type . "text")
-                                                (text . "race-msg"))])))))
+          (setq-local dsh-emacs--buffer-session "sess-race")
+          (cl-letf (((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
+                    ((symbol-function 'dsh-emacs--rpc-async)
+                     (lambda (_method params cb)
+                       (let ((id (alist-get 'requestId (alist-get 'request params))))
+                         (dsh-emacs-events--dispatch-event
+                          (current-buffer)
+                          `((type . "user/message") (seq . 42)
+                            (data . ((source . ((kind . "user") (rpcId . ,id)))
+                                     (content . [((type . "text")
+                                                  (text . "race-msg"))]))))))
                        (funcall cb t '((ok . t))))))
             (dsh-emacs--submit-plain "race-msg" :history-recorded t))
           (let ((n (1- (length (split-string
@@ -1844,7 +1844,7 @@
             (ert-info ((format "%s" "user-echo-no-duplicate-when-stream-wins"))
               (should (= 1 n))))
           (ert-info ((format "%s" "user-pending-consumed-by-stream-event"))
-            (should (null dsh-emacs--pending-user-messages)))
+            (should (null dsh-emacs--pending-user-echoes)))
           (dsh-emacs--ml-busy-clear)
           (dsh-emacs-events--watchdog-stop))
       (kill-buffer buf))))
@@ -2065,12 +2065,14 @@
   :tags '(dsh-unit)
   (let ((canon "@[实现dsh web的@指令](dsh-session:InNlc3Npb24tYWU0NGZlYTUtYmY2Ny00YmE5LWIzZGEtNTk5OTAzODMyOTMzIg)")
         (echo "@实现dsh web的@指令 summary"))
-    (let ((dsh-emacs--pending-user-messages (list (concat canon " summary"))))
-      (ert-info ((format "%s" "consume-pending-matches-normalized-session-echo"))
-        (should (and (dsh-emacs-render--consume-pending-user-message
-                      `((type . "user/message")
-                        (data . ((content . [((type . "text") (text . ,echo))])))))
-                     (null dsh-emacs--pending-user-messages)))))))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (dsh-emacs--render-user-message-optimistic "ref" (concat canon " summary") nil)
+      (should (dsh-emacs-render--consume-pending-user-message
+               `((type . "user/message")
+                 (data . ((source . ((kind . "user") (rpcId . "ref")))
+                          (content . [((type . "text") (text . ,echo))]))))))
+      (should-not dsh-emacs--pending-user-echoes))))
 
 ;; --- Test 98n: a socket-creation error on reconnect must not leave the
 ;; session permanently deaf ---

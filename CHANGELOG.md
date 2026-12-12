@@ -48,6 +48,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep identical messages separate in the transcript.** A late rejection
+  removes only its own copy, even if another send or another client used
+  the same text. (rationale: [postmortem/196](postmortem/196-prompt-turn-identity.md))
+
 - **Keep hidden context out of queue alerts.** Consuming internal messages
   no longer displays their text in the echo area.
 

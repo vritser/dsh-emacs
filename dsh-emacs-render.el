@@ -77,7 +77,9 @@
 ;; Defined in dsh-emacs.el, which loads after this module.  Called at runtime
 ;; from the inline-image attachment path (placeholder fill / RET open).
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
-(declare-function dsh-emacs--forget-user-message-echo "dsh-emacs" (message))
+(defvar dsh-emacs--pending-user-echoes)
+(declare-function dsh-emacs--retire-user-message-echo "dsh-emacs"
+                  (entry &optional discard))
 (declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
 (defvar dsh-emacs--buffer-session)
 (defvar dsh-emacs--buffer-subagent)
@@ -5308,38 +5310,20 @@ row is settled."
         (set-marker start-marker nil)))))
 
 (defun dsh-emacs-render--consume-pending-user-message (event)
-  "Consume one optimistic user message matching EVENT, if present.
-The optimistic entry is the exact text dsh-emacs submitted (session references
-kept in their canonical `@[label](dsh-session:…)' form), but the host echoes
-that user message with references already normalized to their readable `@label'
-(no id).  So an entry also matches when its display form (`dsh-emacs-reference-fontify'
-collapsing canonical mentions to `@label') equals the echoed text — otherwise
-the optimistic copy would survive next to the echoed one and the message would
-render twice."
-  (when (and (boundp 'dsh-emacs--pending-user-messages)
+  "Confirm EVENT's local echo by prompt ID.
+Text can change during normalization or coincide with another client's
+message.  An uncorrelated event must render normally."
+  (when (and (bound-and-true-p dsh-emacs--pending-user-echoes)
              (equal (dsh-protocol-event-kind--from-alist event) "user/message"))
     (let* ((message (dsh-protocol-message--from-alist event))
-           (text (dsh-emacs-render--text-from-content
-                  (dsh-protocol-message-content message)))
-           (pending dsh-emacs--pending-user-messages)
-           (matched nil)
-           remaining)
-      (dolist (message pending)
-        (if (and (not matched)
-                 (or (equal message text)
-                     (equal (substring-no-properties
-                             (dsh-emacs-reference-fontify message))
-                            text)))
-            (setq matched message)
-          (push message remaining)))
-      (when matched
-        (setq dsh-emacs--pending-user-messages (nreverse remaining))
-        ;; The canonical message now owns this echo: its optimistic rollback
-        ;; record must go, or a later re-send of the same text that fails
-        ;; could delete this accepted block instead.
+           (id (dsh-protocol-message-request-id message)))
+      (when-let* (((stringp id))
+                  (entry (cl-find id dsh-emacs--pending-user-echoes
+                                  :key (lambda (echo) (plist-get echo :id))
+                                  :test #'equal)))
         (dsh-emacs-render--mark-round
-         (dsh-emacs--forget-user-message-echo matched)))
-      matched)))
+         (dsh-emacs--retire-user-message-echo entry))
+        t))))
 
 (defvar dsh-emacs--history-loading)
 

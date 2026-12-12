@@ -212,16 +212,9 @@ NOT resolve their target from this variable alone — they read
 (defvar dsh-emacs--current-buffer nil
   "Current chat buffer.")
 
-(defvar-local dsh-emacs--pending-user-messages nil
-  "Text of messages the user sent but that are not yet rendered in the transcript.")
-
 (defvar-local dsh-emacs--pending-user-echoes nil
-  "Optimistic transcript echoes awaiting their submit's acceptance.
-An alist of (TEXT START-MARKER . END-MARKER) recorded by
-`dsh-emacs--render-user-message-optimistic'.  An entry is dropped when the
-canonical `user/message' consumes the pending text (the echo stays on
-screen), or deleted from the buffer when the submit's RPC fails, so a
-rejected prompt never lingers as a phantom message.")
+  "Oldest-first optimistic transcript entries awaiting confirmation.
+Each entry holds its request ID and rollback markers.")
 
 (defvar-local dsh-emacs--buffer-subagent nil
   "Durable direct-parent address, or nil for an ordinary conversation.")
@@ -1829,8 +1822,7 @@ after every text or property edit; session statistics refresh separately."
   (add-hook 'kill-buffer-query-functions #'dsh-emacs--chat-buffer-clear-modified nil t)
   (add-hook 'after-change-functions #'dsh-emacs--chat-buffer-keep-clean nil t)
   (dsh-emacs-input-setup-editing)
-  (setq dsh-emacs--pending-user-messages nil
-        dsh-emacs--event-ready nil)
+  (setq dsh-emacs--event-ready nil)
   (dsh-emacs-events--watchdog-stop)
   (dsh-emacs-events--health-stop)
   (setq dsh-emacs--ws-last-event-time nil
@@ -2307,9 +2299,8 @@ summary for delivery and echo."
        (when chat-p
          (push request-id dsh-emacs--turn-awaiting)
          (unless (string-empty-p text)
-           (setq dsh-emacs--pending-user-messages
-                 (append dsh-emacs--pending-user-messages (list text))
-                 echo-entry (dsh-emacs--render-user-message-optimistic text staged)))
+           (setq echo-entry
+                 (dsh-emacs--render-user-message-optimistic request-id text staged)))
          (dsh-emacs-queue--track-submit request-id))
        (unless input-consumed (dsh-emacs--clear-input))
        (dsh-emacs--rpc-async "session/prompt" payload complete))
@@ -2327,9 +2318,7 @@ summary for delivery and echo."
            ;; Remove only this exact echo.  A canonical user message may
            ;; have already retired it, including for repeated identical text.
            (when echo-entry
-             (dsh-emacs--discard-user-message-echo echo-entry))
-           (setq dsh-emacs--pending-user-messages
-                 (delq text dsh-emacs--pending-user-messages))
+             (dsh-emacs--retire-user-message-echo echo-entry t))
            (dsh-emacs-queue--retire-submit request-id))
          (dsh-emacs--restore-draft message staged)
          (message "Failed to send: %s" (dsh-emacs-rpc-error-text value)))))))
@@ -2407,8 +2396,8 @@ inside the async RPC callback (a process filter), so a C-g during
                                   "Permission not changed")))))))))))
     (quit (message "Permission selection cancelled"))))
 
-(defun dsh-emacs--render-user-message-optimistic (message attachments)
-  "Render MESSAGE's transcript echo immediately, before its RPC settles.
+(defun dsh-emacs--render-user-message-optimistic (request-id message attachments)
+  "Render MESSAGE immediately and track its echo by REQUEST-ID.
 ATTACHMENTS is a list of staged attachment entries.  An image becomes a
 `{type: \"image\"}' block carrying its already-local base64, so the
 renderer shows it inline with no `session/attachment' round trip.  A
@@ -2416,7 +2405,7 @@ staged file becomes the `{type: \"file\", attachment}'-shaped block the
 host will persist, using its uploaded name and size when available.
 The chip is display-only (the durable reference carries no local path).
 The inserted region is recorded in `dsh-emacs--pending-user-echoes' so
-`dsh-emacs--discard-user-message-echo' can roll it back when the submit is
+`dsh-emacs--retire-user-message-echo' can roll it back when the submit is
 rejected."
   (let* ((blocks (delq nil (mapcar
                             (lambda (attachment)
@@ -2437,47 +2426,29 @@ rejected."
                                         message blocks))))))
          (region (dsh-emacs-render--insert-user-block event nil)))
     (when region
-      (let ((entry (cons message
-                         (cons (copy-marker (car region))
-                               (copy-marker
-                                (save-excursion
-                                  (goto-char (cdr region))
-                                  (skip-chars-forward "\n")
-                                  (point)))))))
+      (let ((entry (list :id request-id
+                         :start (copy-marker (car region))
+                         :end (save-excursion
+                                (goto-char (cdr region))
+                                (skip-chars-forward "\n")
+                                (point-marker)))))
         (setq dsh-emacs--pending-user-echoes
               (append dsh-emacs--pending-user-echoes (list entry)))
         entry))))
 
-(defun dsh-emacs--forget-user-message-echo (message)
-  "Drop MESSAGE's rollback entry, leaving its optimistic echo on screen.
-Called when the canonical `user/message' consumes the pending text: the echo
-is now the accepted message and must never be rolled back.  Return its start."
-  (let ((entry (assoc message dsh-emacs--pending-user-echoes)))
-    (when entry
-      (setq dsh-emacs--pending-user-echoes
-            (delete entry dsh-emacs--pending-user-echoes))
-      (prog1 (and (markerp (cadr entry)) (marker-position (cadr entry)))
-        (when (markerp (cadr entry)) (set-marker (cadr entry) nil))
-        (when (markerp (cddr entry)) (set-marker (cddr entry) nil))))))
-
-(defun dsh-emacs--discard-user-message-echo (entry)
-  "Delete optimistic echo ENTRY and drop its rollback record.
-ENTRY is one `dsh-emacs--pending-user-echoes' item as returned by
-`dsh-emacs--render-user-message-optimistic'.  Deleting by ENTRY keeps the
-rollback tied to the submit that owns it: two in-flight submits of the same
-text are only distinguishable by their entries, not by their text.  No-op when
-the entry was already consumed by its canonical `user/message' — `forget' then
-removed it from the list and cleared its markers."
-  (setq dsh-emacs--pending-user-echoes
-        (delq entry dsh-emacs--pending-user-echoes))
-  (let ((start (car (cdr entry)))
-        (end (cdr (cdr entry))))
-    (when (and (markerp start) (markerp end)
-               (marker-buffer start) (marker-buffer end))
-      (with-current-buffer (marker-buffer start)
-        (dsh-emacs-render-delete-user-message start end)))
-    (when (markerp start) (set-marker start nil))
-    (when (markerp end) (set-marker end nil))))
+(defun dsh-emacs--retire-user-message-echo (entry &optional discard)
+  "Release ENTRY and return the start of its confirmed transcript block.
+If DISCARD is set, roll back only an echo that is still pending."
+  (when (memq entry dsh-emacs--pending-user-echoes)
+    (setq dsh-emacs--pending-user-echoes
+          (delq entry dsh-emacs--pending-user-echoes))
+    (let ((start (plist-get entry :start))
+          (end (plist-get entry :end)))
+      (prog1 (if discard
+                 (dsh-emacs-render-delete-user-message start end)
+               (marker-position start))
+        (set-marker start nil)
+        (set-marker end nil)))))
 
 (defun dsh-emacs-refresh ()
   "Refresh the current chat buffer's event stream.

@@ -1016,8 +1016,6 @@ input-area draft (which carries no such property) is not counted."
             (should (string= "draft one" (dsh-emacs--get-input))))
           (ert-info ((format "%s" "plain-submit-failure-rolls-back-echo"))
             (should (= 0 (dsh-emacs-test--user-echo-count "draft one"))))
-          (ert-info ((format "%s" "plain-submit-failure-drops-pending"))
-            (should (null dsh-emacs--pending-user-messages)))
           (ert-info ((format "%s" "plain-submit-failure-drops-echo-entry"))
             (should (null dsh-emacs--pending-user-echoes)))
           ;; Scenario 2: failure must not overwrite a draft typed during the round
@@ -1053,6 +1051,61 @@ input-area draft (which carries no such property) is not counted."
             (should (= 1 (dsh-emacs-test--user-echo-count "draft three"))))
           (dsh-emacs--ml-busy-clear))
       (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest dsh-emacs-test-input-echo-confirms-only-its-request ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "echo-race")
+    (let (calls)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (_method args callback)
+                   (push (cons (alist-get 'requestId (alist-get 'request args))
+                               callback)
+                         calls)))
+                ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore))
+        (dotimes (_ 2)
+          (dsh-emacs--submit-plain "same" :history-recorded t))
+        (funcall (cdar calls) t nil)
+        (dsh-emacs-events--dispatch-event
+         (current-buffer)
+         `((type . "user/message") (seq . 1)
+           (data . ((source . ((kind . "user")
+                               (rpcId . ,(copy-sequence (caar calls)))))
+                    (content . [((type . "text") (text . "same"))])))))
+        (funcall (cdadr calls) nil "rejected")
+        (should (= 1 (dsh-emacs-test--user-echo-count "same")))
+        (should-not dsh-emacs--pending-user-echoes)))))
+
+(ert-deftest dsh-emacs-test-input-foreign-echo-cannot-confirm-local-text ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "foreign-echo")
+    (let (request)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (_method args _callback)
+                   (setq request (alist-get 'requestId (alist-get 'request args))))))
+        (dsh-emacs--submit-plain "same" :history-recorded t)
+        (dsh-emacs-events--dispatch-event
+         (current-buffer)
+         '((type . "user/message") (seq . 1)
+           (data . ((source . ((kind . "user") (rpcId . "foreign")))
+                    (content . [((type . "text") (text . "same"))])))))
+        (should (= 2 (dsh-emacs-test--user-echo-count "same")))
+        (should-not
+         (dsh-emacs-render--consume-pending-user-message
+          '((type . "user/message")
+            (data . ((source . ((kind . "user")))
+                     (content . [((type . "text") (text . "same"))]))))))
+        (should (= 1 (length dsh-emacs--pending-user-echoes)))
+        (dsh-emacs-events--dispatch-event
+         (current-buffer)
+         `((type . "user/message") (seq . 2)
+           (data . ((source . ((kind . "user") (rpcId . ,request)))
+                    (content . [((type . "text") (text . "normalized"))])))))
+        (should-not dsh-emacs--pending-user-echoes)
+        (should (zerop (dsh-emacs-test--user-echo-count "normalized")))))))
 
 (ert-deftest dsh-emacs-test-input-plain-submit-out-of-order ()
   :tags '(dsh-unit)
@@ -1108,10 +1161,11 @@ input-area draft (which carries no such property) is not counted."
           ;; The canonical event takes over: pending + rollback record retire,
           ;; the block stays on screen.
           (dsh-emacs-events--dispatch-event
-           buf '((type . "user/message") (seq . 1)
-                 (data . ((content . [((type . "text") (text . "dup"))])))))
+           buf `((type . "user/message") (seq . 1)
+                 (data . ((source . ((kind . "user")
+                                     (rpcId . ,(car dsh-emacs--turn-awaiting))))
+                          (content . [((type . "text") (text . "dup"))])))))
           (ert-info ((format "%s" "echo-consume-drops-rollback-record"))
-            (should (null dsh-emacs--pending-user-messages))
             (should (null dsh-emacs--pending-user-echoes))
             (should (= 1 (dsh-emacs-test--user-echo-count "dup"))))
           ;; Re-send the same text under its OWN callback capture — the first
@@ -1126,17 +1180,13 @@ input-area draft (which carries no such property) is not counted."
           (funcall (car cbs) nil '((error . "boom")))
           (ert-info ((format "%s" "echo-consume-failure-deletes-own-echo-only"))
             (should (= 1 (dsh-emacs-test--user-echo-count "dup")))
-            (should (null dsh-emacs--pending-user-echoes))
-            (should (null dsh-emacs--pending-user-messages)))
+            (should (null dsh-emacs--pending-user-echoes)))
           (dsh-emacs--ml-busy-clear))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 ;; --- Test 98p2b: a failed duplicate submit rolls back its OWN echo ---
-;; Two in-flight submits of the same text are only distinguishable by the
-;; rollback entries they own: the pending list matches by identity while the
-;; echo list was looked up by text (`assoc'/`equal'), so when the NEWER submit
-;; failed first the older block was deleted and the newer rollback record was
-;; left pointing at a live block.
+;; A failed send can only roll back its own entry.  Looking up the first
+;; matching text would delete the older block when the newer send fails.
 (ert-deftest dsh-emacs-test-input-echo-identity-setup ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--input-history nil)

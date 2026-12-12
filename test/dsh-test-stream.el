@@ -13,7 +13,7 @@
         (goto-char dsh-emacs--input-marker)
         (insert "KEEP DRAFT")
         (if (eq role 'user)
-            (dsh-emacs--render-user-message-optimistic "Question" nil)
+            (dsh-emacs--render-user-message-optimistic "question" "Question" nil)
           (dsh-emacs-render--insert-chat-message
            "Question" 'dsh-emacs-assistant-body-face nil "preceding" 'assistant))
         (goto-char (point-min))
