@@ -2968,7 +2968,6 @@ Interactive calls set RECONNECT.  The service must already be running."
   "Retire recorded buffers and clear state owned by each service module."
   ;; Stop transport before feature hooks can deliver more events or hand off work.
   (dsh-emacs-events--disconnect-state)
-  (dsh-emacs--waterfall-generation-retired)
   (while dsh-emacs--connection-retiring
     (let ((buffer (car dsh-emacs--connection-retiring)))
       (when (buffer-live-p buffer)

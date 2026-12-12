@@ -148,7 +148,6 @@ generation and a new clientId.")
 (declare-function dsh-emacs--chat-buffer-sync "dsh-emacs" (session-id))
 (declare-function dsh-emacs--chat-buffer-model-sync "dsh-emacs"
                   (session-id buf &optional selection))
-(declare-function dsh-emacs-plan--cancel "dsh-emacs-plan" (&optional event-id))
 (declare-function dsh-emacs-session--render "dsh-emacs-session" ())
 (declare-function dsh-emacs--normalize-archived "dsh-emacs" (archived))
 (declare-function dsh-emacs-modeline-set-context-snapshot "dsh-emacs-modeline" (pressure window))
@@ -1902,7 +1901,7 @@ a chat needs the stream."
       (when (memq dsh-emacs--connection-status '(initial connected))
         (setq dsh-emacs--connection-session-status 'stale))
       (dsh-emacs-subagent-host-reset)
-      (dsh-emacs-plan--cancel))
+      (dsh-emacs--waterfall-generation-retired))
     (when (and (not (dsh-emacs-events-host-connected-p))
                (dsh-emacs-events--host-needed-p))
       (dsh-emacs-events--host-schedule-reconnect))
@@ -2145,7 +2144,7 @@ the retired process handle so another call can finish cleanup."
     (when (eq process dsh-emacs-events--host-process)
       (setq dsh-emacs-events--host-process nil))
     (when process (dsh-emacs-subagent-host-reset))
-    (dsh-emacs-plan--cancel)))
+    (dsh-emacs--waterfall-generation-retired)))
 
 (defvar dsh-emacs-events--retiring-processes nil
   "Transport handles retained across failed connection cleanup.")

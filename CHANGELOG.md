@@ -63,6 +63,9 @@ minor) and stay undated until the release is cut.
 - **Keep reply footers in the right chat.** Live replies can finish while
   another buffer is loading history.
 
+- **Discard expired interaction requests on stream loss.** Queued questions
+  and approvals expire immediately and active replies cannot cross connections.
+
 - **Retire reset WebSocket streams quietly on write failure**: handshake, pong,
   stream open/close, and follow/workspace rebaseline writes that discover a
   reset peer before its sentinel runs now take the disconnect/reconnect path

@@ -4,6 +4,31 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-events-loss-retires-waterfalls-before-ready ()
+  :tags '(dsh-unit)
+  (let* ((proc (dsh-test--event-process :name "core-loss" :noquery t))
+         (dsh-emacs-events--host-process proc)
+         (dsh-emacs-events--host-ready t)
+         (dsh-emacs-events--client-id "old")
+         (dsh-emacs--connection-session-status 'ready)
+         (dsh-emacs--question-queue '((nil "q" "s")))
+         (dsh-emacs--approval-queue '((nil "a" "s")))
+         (dsh-emacs--interaction-active '(question . "active"))
+         (dsh-emacs--waterfall-cancelled-event-id nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'dsh-emacs-events--host-needed-p) #'ignore)
+                  ((symbol-function 'dsh-emacs-subagent-host-reset) #'ignore)
+                  ((symbol-function 'dsh-emacs-plan--cancel) #'ignore))
+          (dsh-emacs-events--host-lost proc)
+          (should-not dsh-emacs-events--client-id)
+          (dsh-emacs-events--host-item
+           'new '((type . "ready") (clientId . "new")))
+          (should (equal dsh-emacs-events--client-id "new"))
+          (should-not dsh-emacs--question-queue)
+          (should-not dsh-emacs--approval-queue)
+          (should (dsh-emacs--waterfall-cancelled-p)))
+      (when (process-live-p proc) (delete-process proc)))))
+
 (ert-deftest dsh-emacs-test-events-intentional-core-disconnect-stays-closed ()
   :tags '(dsh-unit)
   (with-temp-buffer

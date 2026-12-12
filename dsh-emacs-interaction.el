@@ -945,8 +945,8 @@ of that call.  Reports instead of prompting when nothing is waiting."
   "Retire all pending question/approval waterfalls of a dead generation.
 Each `$events' reconnect hands out a NEW client-id; answering the old
 generation's still-queued frames with it would be a no-op, so the pending
-frames are dropped (a waterfall currently being prompted cannot be
-aborted from here — its stale answer is likewise a no-op).
+frames are dropped.  Mark an active reader cancelled without unwinding
+socket cleanup through a recursive minibuffer exit.
 
 Silent when nothing was pending: a reconnect mints a new generation as a
 matter of course, and \"retiring 0 queued question(s) and 0 approval(s)\"
@@ -958,9 +958,12 @@ know about."
     (when (or (> questions 0) (> approvals 0))
       (message "dsh: new $events generation — retiring %d queued question(s) and %d approval(s)"
                questions approvals)))
-  (dsh-emacs-plan--cancel)
+  (when (memq (car-safe dsh-emacs--interaction-active) '(question approval))
+    (setq dsh-emacs--waterfall-cancelled-event-id
+          (cdr dsh-emacs--interaction-active)))
   (setq dsh-emacs--question-queue nil
-        dsh-emacs--approval-queue nil))
+        dsh-emacs--approval-queue nil)
+  (dsh-emacs-plan--cancel))
 
 ;; ---------------------------------------------------------------------------
 ;;  User approval (approval/request) responses
