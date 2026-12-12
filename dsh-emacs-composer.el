@@ -57,7 +57,6 @@
 (declare-function dsh-emacs-queue--edit-item "dsh-emacs-queue" (item))
 (declare-function dsh-emacs-queue--delete "dsh-emacs-queue" (item &optional after-delete))
 (defvar dsh-emacs--input-marker)
-(defvar dsh-emacs-queue--optimistic-submit)
 (defvar-local dsh-emacs--composer-goal-pending nil
   "Identity token of this buffer's in-flight `goals.*' mutation, or nil.")
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
@@ -549,7 +548,7 @@ above nothing; the row's identity is its tinted glyph and muted text instead."
          (prefix-cols (string-width prefix))
          ;; The local preview has no host item ID yet.  Keep it visible, but
          ;; wait for the inbox projection before offering queue mutations.
-         (cells (unless (eq item dsh-emacs-queue--optimistic-submit)
+         (cells (when (dsh-protocol-queue-item-id item)
                   (dsh-emacs-composer--next-cells item prefix-cols available)))
          (cluster (and cells (concat " " (mapconcat #'identity cells " "))))
          (body (propertize

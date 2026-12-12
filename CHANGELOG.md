@@ -56,6 +56,14 @@ minor) and stay undated until the release is cut.
   newer server updates intact. Steering a refreshed message no longer
   announces it as running during the move.
 
+- **Keep overlapping sends separate.** Identical messages can arrive out
+  of order without clearing each other's previews. Your own sends to an
+  empty queue stay quiet while other clients' messages keep their alerts.
+  (rationale: [postmortem/195](postmortem/195-overlapping-inbox-claims.md))
+
+- **Restore pending previews after a rejection.** If the newest queued send
+  fails, the previous unconfirmed message becomes visible again.
+
 - **Recall rejected text with `M-p`.** Plain prompts stay in submission order
   even when replies arrive out of order. A failed send leaves a newer draft
   and the running indicator for another accepted send intact.

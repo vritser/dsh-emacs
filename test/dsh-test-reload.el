@@ -71,10 +71,10 @@
                                         dsh-emacs--pending-attachments
                                         '(((name . "draft.txt"))))
                             (setq dsh-emacs--queue-items
-                                  (list (dsh-protocol-queue-item--from-message
+                                  (list (dsh-protocol-queue-item--from-alist
                                          '((id . "q")
                                            (content . [((type . "text") (text . "Next"))]))
-                                         'queued)))
+                                         'next-turn)))
                             (set-process-filter proc t)
                             (goto-char dsh-emacs--input-marker)
                             (insert "Keep my draft")

@@ -1807,6 +1807,8 @@ after every text or property edit; session statistics refresh separately."
   (add-hook 'change-major-mode-hook #'dsh-emacs-render--cancel-markdown nil t)
   (add-hook 'kill-buffer-hook #'dsh-emacs-events-disconnect nil t)
   (add-hook 'change-major-mode-hook #'dsh-emacs-events-disconnect nil t)
+  (add-hook 'kill-buffer-hook #'dsh-emacs-queue--disconnect nil t)
+  (add-hook 'change-major-mode-hook #'dsh-emacs-queue--disconnect nil t)
   ;; Job views follow the chat socket and share its lifetime.
   (add-hook 'kill-buffer-hook #'dsh-emacs-jobs--chat-closed nil t)
   (add-hook 'change-major-mode-hook #'dsh-emacs-jobs--chat-closed nil t)
@@ -2208,7 +2210,7 @@ prompt carrying attachments is not recorded for `M-p' recall.
 MESSAGE stays unchanged for recovery.  A blank caption uses the attachment
 summary for delivery.
 With nothing already pending in the mirror, the submit arms
-`dsh-emacs-queue--mark-submit-suppress': the splice+claim transient of
+`dsh-emacs-queue--track-submit': the splice+claim transient of
 this own message gets no `queued:' / `running:' echo (nothing to order
 against); genuinely parked items keep their feedback."
 
@@ -2238,24 +2240,15 @@ against); genuinely parked items keep their feedback."
        (unless parts
          (dsh-emacs--push-input-history text))
        (unless input-consumed (dsh-emacs--clear-input))
-       ;; Queue-empty submit (busy or idle): the host still splices the message
-       ;; into the inbox and claims it at the turn start; with nothing already
-       ;; parked those frames do not carry any ordering information, so their
-       ;; `queued:' / `running:' echoes are noise the submit path's own render
-       ;; already covers (see `dsh-emacs-queue--mark-submit-suppress').
-       (when (null (dsh-emacs-queue-items))
-         (dsh-emacs-queue--mark-submit-suppress request-id))
-       ;; A queued message is real but its host `inbox' projection frame is still a
-       ;; round trip away; show it in the Next Message row now so the send does
-       ;; not feel sticky.  The host's frame or the failure branch clears it.
-       (dsh-emacs-queue--optimistic-submit-show text request-id)
+       ;; Show the local preview before either the HTTP reply or the splice.
+       (dsh-emacs-queue--track-submit request-id text)
        (dsh-emacs--rpc-async (if dsh-emacs--buffer-subagent
                                  "subagents/prompt" "session/prompt") payload
                                  complete))
      (lambda (&optional ok value)
        ;; On success the inbox projection replaces the optimistic row.
        (unless ok
-         (dsh-emacs-queue--submit-suppress-clear request-id)
+         (dsh-emacs-queue--retire-submit request-id)
          (dsh-emacs--restore-draft message staged)
          (message "Failed to submit: %s" (dsh-emacs-rpc-error-text value)))))))
 
@@ -2281,7 +2274,7 @@ an idle queue send.
 INPUT-CONSUMED means the original draft was already cleared; leave any
 subsequent input alone.
 Submitting with an empty queue arms
-`dsh-emacs-queue--mark-submit-suppress': the host's append+claim splice of
+`dsh-emacs-queue--track-submit': the host's append+claim splice of
 this prompt (the wire has no direct mode) is rendered directly and
 silently, without the `queued:' / `running:' flashes.
 The draft leaves the input area at submit time — the same web-style feel
@@ -2317,8 +2310,7 @@ summary for delivery and echo."
            (setq dsh-emacs--pending-user-messages
                  (append dsh-emacs--pending-user-messages (list text))
                  echo-entry (dsh-emacs--render-user-message-optimistic text staged)))
-         (unless (dsh-emacs-queue-items)
-           (dsh-emacs-queue--mark-submit-suppress request-id)))
+         (dsh-emacs-queue--track-submit request-id))
        (unless input-consumed (dsh-emacs--clear-input))
        (dsh-emacs--rpc-async "session/prompt" payload complete))
      (lambda (&optional ok value)
@@ -2338,7 +2330,7 @@ summary for delivery and echo."
              (dsh-emacs--discard-user-message-echo echo-entry))
            (setq dsh-emacs--pending-user-messages
                  (delq text dsh-emacs--pending-user-messages))
-           (dsh-emacs-queue--submit-suppress-clear request-id))
+           (dsh-emacs-queue--retire-submit request-id))
          (dsh-emacs--restore-draft message staged)
          (message "Failed to send: %s" (dsh-emacs-rpc-error-text value)))))))
 

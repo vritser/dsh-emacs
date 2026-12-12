@@ -1133,10 +1133,17 @@ renderer; the wire field names stay in this module."
 ;; been published unchanged since before 0.1.5.
 
 (cl-defstruct (dsh-protocol-queue-item
-               (:constructor dsh-protocol-queue-item--from-message
-                             (message placement
+               (:constructor dsh-protocol-queue-item--from-alist
+                             (message target
                               &aux
-                              (id (cdr (assq 'id message)))
+                              (id (alist-get 'id message))
+                              (source (alist-get 'source message))
+                              (kind (alist-get 'kind source))
+                              (request-id (alist-get 'rpcId source))
+                              (placement
+                               (cond ((eq target 'next-turn) 'queued)
+                                     ((equal kind "user") 'steering)
+                                     (t 'context)))
                               (text
                                (mapconcat
                                 (lambda (block)
@@ -1147,9 +1154,6 @@ renderer; the wire field names stay in this module."
                                 (dsh-protocol--list
                                  (cdr (assq 'content message)))
                                 ""))
-                              (kind
-                               (let ((s (cdr (assq 'source message))))
-                                 (and s (cdr (assq 'kind s)))))
                               (text-only
                                (cl-every
                                 (lambda (block)
@@ -1161,8 +1165,10 @@ renderer; the wire field names stay in this module."
 TEXT the message's text blocks concatenated, KIND the message's source
 kind (`user' for real user input); TEXT-ONLY whether every content block is
 text, so a client edit (which sends text blocks back) cannot flatten an
-image or file attachment."
+image or file attachment.  REQUEST-ID is the optional prompt identity
+echoed by the host.  ID identifies the queue item for mutations."
   id
+  request-id
   placement
   text
   kind
@@ -1175,20 +1181,11 @@ VALUE is `((next-turn . [...]) (next-step . [...]))' with one JSON-safe
 items; a `next-step' entry with a `user' source becomes `steering', any
 other `context' — the same placement the host applied before 0.1.7, and
 in the same next-turn-then-next-step order."
-  (append
-   (mapcar (lambda (message)
-             (dsh-protocol-queue-item--from-message message 'queued))
-           (dsh-protocol--objects
-            (and (listp value) (cdr (assq 'next-turn value)))))
-   (mapcar (lambda (message)
-             (dsh-protocol-queue-item--from-message
-              message
-              (let ((source (cdr (assq 'source message))))
-                (if (equal "user" (and source (cdr (assq 'kind source))))
-                    'steering
-                  'context))))
-           (dsh-protocol--objects
-            (and (listp value) (cdr (assq 'next-step value)))))))
+  (cl-loop for target in '(next-turn next-step)
+           append (mapcar (lambda (message)
+                            (dsh-protocol-queue-item--from-alist message target))
+                          (dsh-protocol--objects
+                           (and (listp value) (alist-get target value))))))
 
 ;; ---------------------------------------------------------------------------
 ;; @ reference candidates (typert remotes used by dsh-emacs-reference.el)

@@ -512,9 +512,8 @@ rejects idle send-now for non-text items before any removal RPC. For text,
 it records input history before removal and tracks the queue update through
 `dsh-emacs--submit-track`. Only the originating session can continue with
 the literal prompt after the server confirms removal. Composer
-withholds every action for the optimistic submit object, whose local ID is
-not a host queue ID, and includes placement in its signature so replacement
-queue structs cannot leave buttons referring to the previous placement.
+withholds actions until the host supplies a queue item ID. Placement
+is part of the render signature so a change between queued and steering refreshes the buttons.
 So the read-only
 row can act on the queue without leaving Composer; a window that cannot keep
 eight preview columns drops cells from the tail — delete, then edit, then the
@@ -1229,12 +1228,15 @@ the previous mirror, with locally-deleted ids suppressed), the Composer Next
 Message row, and the `C-c C-q` manager with its queued/steering counts. The
 mode line has no queue segment and queue-only updates do not request
 mode-line redraws.
-`dsh-emacs-queue-next-item` determines the visible next message from delivery
-order and the transient gate: steering (next-step) takes priority over queued
-(next-turn), and a locally-submitted queued message not yet in the mirror is
-the fallback (`dsh-emacs-queue--optimistic-submit') so the row appears with
-the keystroke, not one round trip later. Composer owns its queue glyph, width
-fitting and buffer geometry.
+
+`dsh-emacs-queue-next-item` prefers steering items, then queued items.
+Host-injected `context` items are excluded from previews, counts and menus.
+When the mirror has no visible item, Composer shows the newest pending
+preview from `dsh-emacs-queue--submits`. A preview has a request ID and
+no host item ID. The matching inbox entry, rejection or timeout retires
+only that preview. An unrelated snapshot leaves the preview pending,
+including when the submit joined an existing queue. Composer coalesces
+repaints during a burst of frames.
 
 The manager and inline controls validate the selected item against the
 current mirror by ID and value, including after minibuffer input. A changed
@@ -1246,53 +1248,27 @@ a refresh. The following steering event and eventual consumption still
 produce feedback. Delete removes the confirmed ID.
 The manager uses RET or `C-c s` to send now,
 `C-c e` to edit, `C-c d` to delete, and `C-c x` to delete all after confirmation.
-`context` items (host-injected next-step content) are mirrored but never
-counted, previewed, or listed; `steering` items count and list, and — as the
-next thing the host injects — head the preview.
 
-The echo feedback is silenced for the client's OWN empty-queue submit:
-the wire accepts only `queue`/`steer` prompt modes, so every send —
-idle, or queued behind a running turn with nothing else pending — is
-appended to the inbox and claimed when the turn starts, two
-`inbox` projection frames within milliseconds.  With an empty mirror those
-frames carry no ordering information, so the transient splice/claim
-gets no `queued:` / `running:` echo and no Next Message preview paint
-(the row would otherwise flash as the item is inserted and claimed) — `dsh-emacs-queue--mark-submit-suppress`
-arms `dsh-emacs--queue-submit-suppress` when the mirror is empty at
-submit time, on both the plain and the deferred path; it clears at the
-CLAIM — the empty frame that follows the submit's own splice (which is
-why an empty frame seen before the splice, such as a fresh session's
-connection seed, is ignored rather than taken for the claim) — in the
-submit failure branch, or by a transport-hygiene timer (a dead transport
-would otherwise leave the echo gate stuck until the next submit — the
-timer paces no preview).
-The Next Message preview is gated by the same flag, with one exception:
-a submit that was already PARKED when it was made — a turn was running
-then, recorded by `dsh-emacs-queue--mark-submit-suppress' in
-`dsh-emacs-queue--submit-parked-p' — shows its preview at once, because
-such an item can only be claimed at the turn end and is genuinely
-parked.  The deferred path does not wait for the host's confirming frame
-to do so: `dsh-emacs-queue--optimistic-submit-show' records the
-just-submitted text as a local queue item and repaints. The prompt's request
-ID identifies the local preview and any suppression timer it armed. Failures,
-timeouts and claim cleanup release only the state owned by that request.
-A nonempty `inbox` projection replaces the local preview.
-An IDLE submit is not parked (the host claims it at the turn
-START), so its queue transient stays hidden even after the send path lights
-the optimistic spinner; keying this on the live spinner instead painted
-and cleared the row within milliseconds (the `C-c C-c' flash), and
-taking a fresh session's empty seed for the claim did the same on the
-first send of a newly opened session.  The idle path echoes the message
-into the transcript at submit time
-(`dsh-emacs--render-user-message-optimistic') instead, so the message
-appears the instant the input clears rather than one HTTP round trip later;
-the pending entry dedups the host's canonical `user/message', and a
-rejected prompt deletes the echo and restores the draft.
-Genuine queueing — items already parked — keeps its feedback and preview;
-the manager retains queued/steering counts.
-This is the queue-frame complement of the anchor-gated replay dedup
-(rationale: postmortem/004): transcript frames are idempotent by seq,
-queue frames by submit context.
+### Empty-queue feedback
+
+An idle prompt also passes through the inbox. The host can add it and
+claim it within milliseconds. `dsh-emacs-queue--track-submit` records
+whether the inbox was empty and whether a turn was running at submission.
+Only prompts submitted to an empty inbox skip the queue announcements.
+A prompt parked behind a running turn remains visible. A spinner that
+starts later cannot reveal an idle submission's transient row.
+
+The host echoes the prompt's `request.requestId` in `message.source.rpcId`.
+The protocol decoder exposes it as `dsh-protocol-queue-item-request-id`.
+The queue matches each pending request by value, then follows the host's
+`message.id` through edits until the item disappears. The diff suppresses
+only that item's feedback, including on removal. Other clients' messages
+in the same frame keep their announcements and previews.
+
+An empty baseline or an item without a matching request ID cannot confirm
+a submit. Each request has a two-second timeout. Chat exit cancels all
+timers and discards the previews.
+See [decision 195](../postmortem/195-overlapping-inbox-claims.md).
 
 Plain prompts appear immediately in the transcript. The canonical
 `user/message` retires the matching optimistic echo. Rejection rolls back
