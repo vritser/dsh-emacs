@@ -95,8 +95,6 @@
         (dsh-emacs--agent-presets nil) (dsh-emacs--archived-sessions nil)
         (dsh-emacs--current-session nil) (dsh-emacs--current-buffer nil)
         (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
-        (dsh-emacs--tool-calls (make-hash-table :test 'equal))
-        (dsh-emacs--activity-groups (make-hash-table :test 'equal))
         (dsh-emacs--subagent-catalogs (make-hash-table :test 'equal))
         (dsh-emacs--subagent-generation 0)
         (dsh-emacs--subagent-host-live nil)

@@ -212,12 +212,6 @@ NOT resolve their target from this variable alone — they read
 (defvar dsh-emacs--current-buffer nil
   "Current chat buffer.")
 
-(defvar dsh-emacs--tool-calls (make-hash-table :test 'equal)
-  "Tool-call state table.")
-
-(defvar dsh-emacs--activity-groups (make-hash-table :test 'equal)
-  "Activity-group state table.")
-
 (defvar-local dsh-emacs--pending-user-messages nil
   "Text of messages the user sent but that are not yet rendered in the transcript.")
 
@@ -1833,8 +1827,6 @@ after every text or property edit; session statistics refresh separately."
   (add-hook 'kill-buffer-query-functions #'dsh-emacs--chat-buffer-clear-modified nil t)
   (add-hook 'after-change-functions #'dsh-emacs--chat-buffer-keep-clean nil t)
   (dsh-emacs-input-setup-editing)
-  (setq dsh-emacs--tool-calls (make-hash-table :test 'equal))
-  (setq dsh-emacs--activity-groups (make-hash-table :test 'equal))
   (setq dsh-emacs--pending-user-messages nil
         dsh-emacs--event-ready nil)
   (dsh-emacs-events--watchdog-stop)
@@ -2979,9 +2971,7 @@ Interactive calls set RECONNECT.  The service must already be running."
   (setq dsh-emacs--sessions nil dsh-emacs--workspaces nil
         dsh-emacs--agent-presets nil dsh-emacs--archived-sessions nil
         dsh-emacs--current-session nil dsh-emacs--current-buffer nil)
-  (clrhash dsh-emacs--chat-buffers)
-  (clrhash dsh-emacs--tool-calls)
-  (clrhash dsh-emacs--activity-groups))
+  (clrhash dsh-emacs--chat-buffers))
 
 (defun dsh-emacs--connection-initialize (callback)
   "Install a cold session snapshot and core baselines, then call CALLBACK."

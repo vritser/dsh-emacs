@@ -121,7 +121,7 @@ window's own point behind, which the session list now preserves per window."
                     (pos (point))
                     (tick (buffer-chars-modified-tick))
                     (input-marker dsh-emacs--input-marker)
-                    (tool-calls dsh-emacs--tool-calls))
+                    (tool-states dsh-emacs--tool-states))
                 (setq dsh-emacs--current-session "another-session"
                       dsh-emacs--current-buffer nil)
                 (with-temp-buffer
@@ -137,7 +137,7 @@ window's own point behind, which the session list now preserves per window."
                 (should (= (point) pos))
                 (should (= (buffer-chars-modified-tick) tick))
                 (should (eq dsh-emacs--input-marker input-marker))
-                (should (eq dsh-emacs--tool-calls tool-calls))
+                (should (eq dsh-emacs--tool-states tool-states))
                 (should (= dsh-emacs--anchor-seq 42))
                 (should (= ready-count 1))
                 (should (= connect-count 1)))))
