@@ -567,7 +567,7 @@ Host clears them. The list remains usable if the reading stream is unavailable.
 ## Continuing a failed generation
 
 When the server marks a failed turn as recoverable, **继续生成** appears
-on its own line below the **Model error** details. Folding the details
+on its own line below the **This turn failed** details. Folding the details
 keeps the button visible. The `simple` style shows just the label. In
 `full`, graphical frames with SVG support add a circular retry arrow.
 Press `RET` on the button, click it, or run

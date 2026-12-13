@@ -919,8 +919,10 @@
               (should-not (invisible-p (text-property-any (point-min) (point-max)
                                                           'dsh-emacs-message-seq 102)))
               (let ((attempt (dsh-emacs-ui-find-block "sess-global" "evt-104")))
-                (should attempt)
-                (should-not (invisible-p (car attempt)))
+                (if (equal reason "error")
+                    (should-not attempt)
+                  (should attempt)
+                  (should-not (invisible-p (car attempt))))
                 (should (invisible-p (car (dsh-emacs-ui-find-block "sess-global" "tool-work-tool")))))
               (goto-char (point-min))
               (search-forward "Task question")
@@ -2181,7 +2183,7 @@ so the turn owns a foldable activity."
                  (data . ((turn . 1) (step . 2)
                           (message . ((content . [((type . "reasoning")
                                                    (text . "unfinished reasoning"))])))))))
-               ("error" "Model error")))
+               ("error" "This turn failed")))
       (with-temp-buffer
         (dsh-emacs-mode)
         (pcase-let* ((`(,name ,label . ,tail) case)
@@ -2233,14 +2235,16 @@ so the turn owns a foldable activity."
     (dsh-emacs-mode)
     (dsh-emacs--replace-input "unsent")
     (setq-local dsh-emacs-render-style 'simple)
-    (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 24))
+    (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 40))
               ((symbol-function 'dsh-emacs-composer--action-image)
                (lambda (&rest _) (ert-fail "Retry icon in simple style"))))
-      (dsh-emacs-render-info "Model error" "Timed out" "failure-7" "TIMEOUT")
+      (dsh-emacs-render-info "This turn failed" "Timed out" "failure-7" "TIMEOUT")
       (dsh-emacs-render-continuation 7)
       (goto-char (point-min))
-      (search-forward "Model error")
-      (should (looking-at "[^\n]*TIMEOUT\nTimed out\n继续生成\n"))
+      (search-forward "TIMEOUT\n")
+      (should (looking-at "Timed out\n继续生成\n"))
+      (goto-char (point-min))
+      (search-forward "This turn")
       (dsh-emacs-ui-toggle-fragment)
       (should-not (string-match-p "Timed out" (buffer-string)))
       (goto-char (point-min))
@@ -2251,6 +2255,93 @@ so the turn owns a foldable activity."
       (dsh-emacs-render-continuation nil)
       (should-not (string-match-p "继续生成\\|Timed out" (buffer-string)))
       (should (equal "unsent" (dsh-emacs--get-input))))))
+
+(ert-deftest dsh-emacs-test-render-error-row-layout ()
+  :tags '(dsh-unit)
+  (let ((msg "400 data: {\"error\":{\"code\":\"data_inspection_failed\",\"message\":\"Input text data may contain inappropriate content.\"}}"))
+    ;; Full style: red error title, muted code after it, explanation expanded.
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs-render-style 'full)
+      (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 100)))
+        (dsh-emacs-render-info "This turn failed" msg "failure-1" "INVALID_REQUEST")
+        (goto-char (point-min))
+        (search-forward "This turn failed")
+        (let* ((title-pos (match-beginning 0))
+               (title-face (get-text-property title-pos 'face))
+               (header-line (buffer-substring-no-properties
+                             (line-beginning-position) (line-end-position)))
+               (code-pos (string-match "INVALID_REQUEST" header-line)))
+          (should (memq 'dsh-emacs-tool-error-face
+                        (if (listp title-face) title-face (list title-face))))
+          (should (string-prefix-p "● This turn failed · INVALID_REQUEST"
+                                   header-line))
+          (should code-pos)
+          (should (eq (get-text-property (+ (line-beginning-position) code-pos)
+                                         'face)
+                      'dsh-emacs-reply-meta-face))
+          (forward-line 1)
+          (should (looking-at "400 data:"))
+          (should (memq 'dsh-emacs-assistant-body-face
+                        (let ((face (get-text-property (point) 'face)))
+                          (if (listp face) face (list face)))))
+          (goto-char (point-min))
+          (search-forward "This turn")
+          (dsh-emacs-ui-toggle-fragment)
+          (should-not (string-match-p "400 data" (buffer-string))))))
+    ;; Simple style reserves color for the leading dot.
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs-render-style 'simple)
+      (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 80)))
+        (dsh-emacs-render-info "This turn failed" "Timed out" "failure-2" "TIMEOUT")
+        (goto-char (point-min))
+        (search-forward "This turn failed")
+        (let* ((title-face (get-text-property (match-beginning 0) 'face))
+               (line (buffer-substring-no-properties
+                      (line-beginning-position) (line-end-position))))
+          (should (memq 'dsh-emacs-event-row-face
+                        (if (listp title-face) title-face (list title-face))))
+          (should (string-match-p "● This turn failed · TIMEOUT$" line)))))
+    ;; A turn that fails immediately drops the redundant Failed reply card
+    ;; but keeps the Failed activity header, which carries the error code.
+    (let* ((events
+            `(((type . "turn/start") (seq . 1) (data . ((turn . 6))))
+              ((type . "user/message") (seq . 2)
+               (data . ((content . [((type . "text") (text . "hi"))]))))
+              ((type . "assistant/attempt") (seq . 3)
+               (data . ((turn . 6) (step . 1) (stream . []))))
+              ((type . "turn/end") (seq . 4)
+               (data . ((turn . 6)
+                        (reason . ((kind . "error")
+                                   (error . ((code . "INVALID_REQUEST")
+                                             (message . ,msg))))))))))
+           (entries (mapcar (lambda (event) (list (cons 'event event))) events)))
+      (dolist (delivery '(live history))
+        (with-temp-buffer
+          (dsh-emacs-mode)
+          (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 120)))
+            (if (eq delivery 'live)
+                (dolist (event events) (dsh-emacs-render-event event))
+              (dsh-emacs-render-history-events entries)))
+          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+            (should (string-match-p
+                     "Failed · INVALID_REQUEST\n● This turn failed\n" text))
+            (should (string-match-p "400 data:" text))
+            (should-not (string-match-p "Failed reply" text))
+            (should-not (dsh-emacs-ui-find-block "sess-global" "evt-3"))
+            (should (dsh-emacs-ui-find-block "sess-global" "work-details-6")))))
+      ;; Without activity headers the code stays on the error row.
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (let ((dsh-emacs-fold-work-details nil))
+          (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 120)))
+            (dolist (event events) (dsh-emacs-render-event event)))
+          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+            (should (string-match-p
+                     "● This turn failed · INVALID_REQUEST" text))
+            (should-not (dsh-emacs-ui-find-block
+                         "sess-global" "work-details-6"))))))))
 
 ;; A live completed reply may still be waiting for idle Markdown. The footer
 ;; must survive that replacement and must not become part of the message.

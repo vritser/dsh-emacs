@@ -4079,6 +4079,7 @@ process.  Their final answer, if any, remains outside that outer fold."
          (origin (plist-get state :work-start))
          (end (plist-get state :work-end))
          (reason (plist-get state :end-reason))
+         (code (and (equal reason "error") (plist-get state :end-code)))
          (settled (and dsh-emacs-fold-work-details
                        (member reason '("completed" "error" "aborted" "interrupted"))
                        (markerp origin) (marker-buffer origin)
@@ -4139,11 +4140,14 @@ process.  Their final answer, if any, remains outside that outer fold."
             (goto-char (next-single-property-change
                         (point) 'dsh-emacs-ui-state nil end)))
           (unwind-protect
-              (if (and (equal reason "completed") (not interleaved)
-                       (< start boundary))
-                  (setf (plist-get state :work-overlay)
-                        (dsh-emacs-ui-fold-region
-                         namespace id start boundary overlay caption))
+              (cond
+               ((and (equal reason "completed") (not interleaved)
+                     (< start boundary))
+                (setf (plist-get state :work-overlay)
+                      (dsh-emacs-ui-fold-region
+                       namespace id start boundary overlay caption)
+                      (plist-get state :work-header) (cons namespace id)))
+               (t
                 (when overlay
                   (dsh-emacs-ui-delete-work-details overlay)
                   (setf (plist-get state :work-overlay) nil))
@@ -4151,10 +4155,12 @@ process.  Their final answer, if any, remains outside that outer fold."
                  (dsh-emacs-ui-make-fragment
                   :namespace-id namespace :block-id id
                   :label-left (propertize caption 'face 'dsh-emacs-reply-meta-face)
+                  :label-right (when code
+                                 (propertize code 'face 'dsh-emacs-reply-meta-face))
                   :style 'minimal :status 'work-details :non-foldable t)
-                 :insert-before start))
-            (set-marker start nil))
-          (setf (plist-get state :work-header) (cons namespace id)))))))
+                 :insert-before start)
+                (setf (plist-get state :work-header) (cons namespace id))))
+            (set-marker start nil)))))))
 
 (defun dsh-emacs-render--release-work-details (state)
   "Release STATE's task header, activity groups and boundary markers."
@@ -4185,7 +4191,8 @@ The earliest loaded event bounds visible work even without `turn/start'."
                       (list :start-seq nil :start-time nil :end-seq nil
                             :end-time nil :reply-seq nil :text nil :messages nil
                             :work-overlay nil :work-header nil
-                            :activity-overlays nil :tool-names nil))))
+                            :activity-overlays nil :tool-names nil
+                            :end-code nil))))
       (when (and start (not (equal type "turn/end"))
                  (< seq (or (plist-get state :work-start-seq)
                             most-positive-fixnum)))
@@ -4371,10 +4378,15 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
       (unless (dsh-emacs-render--history-page-p)
         (dsh-emacs--finish-turn execution requests))
       (when (equal (dsh-protocol-execution-event-reason execution) "error")
-        (dsh-emacs-render-info
-         "Model error" (dsh-protocol-execution-event-message execution)
-         (format "failure-%s" (dsh-protocol-execution-event-seq execution))
-         (dsh-protocol-execution-event-code execution))
+        (let* ((code (dsh-protocol-execution-event-code execution))
+               (state (and (integerp turn) dsh-emacs-render--reply-turns
+                           (gethash turn dsh-emacs-render--reply-turns))))
+          (when (and state code)
+            (setf (plist-get state :end-code) code))
+          (dsh-emacs-render-info
+           "This turn failed" (dsh-protocol-execution-event-message execution)
+           (format "failure-%s" (dsh-protocol-execution-event-seq execution))
+           (unless (and dsh-emacs-fold-work-details state) code)))
         ;; Control can qualify a failure before its transcript row arrives.
         (dsh-emacs--refresh-continuation))
       (dsh-protocol-execution-event-seq execution))))
@@ -4435,11 +4447,11 @@ BLOCK-ID identifies the fragment.  Keep the explanation expanded initially."
       :label-left (concat (dsh-emacs-render--event-icon 'error) " "
                           (propertize label
                                       'face (dsh-emacs-render--row-label-face
-                                             'dsh-emacs-tool-title-face)))
+                                             'dsh-emacs-tool-error-face)))
       :label-right (when detail
-                     (propertize detail 'face 'dsh-emacs-timestamp-face))
+                     (propertize detail 'face 'dsh-emacs-reply-meta-face))
       :body text
-      :body-face 'dsh-emacs-thinking-body-face
+      :body-face 'dsh-emacs-assistant-body-face
       :style 'minimal
       :status 'info)
      :create-new t :expanded t
@@ -4689,38 +4701,42 @@ settles the last unresolved attempt; it never relabels earlier started retries."
                        (dsh-emacs-render--make-namespace)
                        (format "evt-%s" (dsh-protocol-execution-event-seq attempt)))))
           ;; Trimming may have removed this card.  Never recreate it at the tail.
+          ;; Final turn errors render directly via `This turn failed', so drop
+          ;; the redundant Failed reply attempt card.
           (when block
-            (let ((model (copy-tree (get-text-property
-                                     (car block) 'dsh-emacs-ui-state))))
-              (when retry
-                (setq label
-                      (format "Retry %s%s · %s"
-                              (dsh-protocol-execution-event-attempt cause)
-                              (if-let* ((limit (dsh-protocol-execution-event-limit cause)))
-                                  (format "/%s" limit) "")
-                              label)))
-              (setf (map-elt model :label-left)
-                    (concat (dsh-emacs-render--event-icon
-                             (cond ((or retry recovered) 'retry)
-                                   ((and cause
-                                         (equal (dsh-protocol-execution-event-reason cause)
-                                                "error"))
-                                    'error)
-                                   (t 'idle)))
-                            " " (propertize label
-                                            'face (dsh-emacs-render--row-label-face
-                                                   'dsh-emacs-tool-title-face)
-                                            'help-echo (or detail "Outcome not available")))
-                    (map-elt model :label-right)
-                    (propertize
-                     (concat (format "turn %s · step %s" turn
-                                     (dsh-protocol-execution-event-step attempt))
-                             (when (and retry (numberp (dsh-protocol-execution-event-delay cause)))
-                               (format " · wait %gs"
-                                       (/ (dsh-protocol-execution-event-delay cause) 1000.0))))
-                     'face 'dsh-emacs-timestamp-face 'help-echo detail))
-              (dsh-emacs-ui-update-fragment
-               (assq-delete-all :collapsed model))))))
+            (if (and cause
+                     (equal (dsh-protocol-execution-event-type cause) "turn/end")
+                     (equal (dsh-protocol-execution-event-reason cause) "error"))
+                (dsh-emacs-ui-delete-fragment
+                 (dsh-emacs-render--make-namespace)
+                 (format "evt-%s" (dsh-protocol-execution-event-seq attempt)))
+              (let ((model (copy-tree (get-text-property
+                                       (car block) 'dsh-emacs-ui-state))))
+                (when retry
+                  (setq label
+                        (format "Retry %s%s · %s"
+                                (dsh-protocol-execution-event-attempt cause)
+                                (if-let* ((limit (dsh-protocol-execution-event-limit cause)))
+                                    (format "/%s" limit) "")
+                                label)))
+                (setf (map-elt model :label-left)
+                      (concat (dsh-emacs-render--event-icon
+                               (cond ((or retry recovered) 'retry)
+                                     (t 'idle)))
+                              " " (propertize label
+                                              'face (dsh-emacs-render--row-label-face
+                                                     'dsh-emacs-tool-title-face)
+                                              'help-echo (or detail "Outcome not available")))
+                      (map-elt model :label-right)
+                      (propertize
+                       (concat (format "turn %s · step %s" turn
+                                       (dsh-protocol-execution-event-step attempt))
+                               (when (and retry (numberp (dsh-protocol-execution-event-delay cause)))
+                                 (format " · wait %gs"
+                                         (/ (dsh-protocol-execution-event-delay cause) 1000.0))))
+                       'face 'dsh-emacs-timestamp-face 'help-echo detail))
+                (dsh-emacs-ui-update-fragment
+                 (assq-delete-all :collapsed model)))))))
       ;; Older pages must not move the retained frontier back to an old card.
       ;; Leave the marker before subsequent turns inserted at this boundary.
       (when (or (null (plist-get state :seq))
@@ -5370,15 +5386,16 @@ snapshot cursor on return and cannot recover a dropped tail."
                  (work-starts nil))
             (unwind-protect
                 (progn
-                  ;; Starts at the old boundary must move past the page.
+                  ;; Boundaries at the old top must move past the prepended page.
                   (when (and dsh-emacs--history-insert-marker
                              dsh-emacs-render--reply-turns)
                     (maphash
                      (lambda (_turn state)
-                       (when-let* ((marker (plist-get state :work-start))
-                                   ((= marker dsh-emacs--history-insert-marker)))
-                         (push marker work-starts)
-                         (set-marker-insertion-type marker t)))
+                       (dolist (key '(:work-start :work-end))
+                         (when-let* ((marker (plist-get state key))
+                                     ((= marker dsh-emacs--history-insert-marker)))
+                           (push marker work-starts)
+                           (set-marker-insertion-type marker t))))
                      dsh-emacs-render--reply-turns))
                   (dolist (entry entries) (consume entry))
                   (dsh-emacs-render--flush-deliverables))

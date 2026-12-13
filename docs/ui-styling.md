@@ -28,17 +28,22 @@ pi-mono):
   read rows into a line-numbered file card, write/edit/apply_patch rows into a diff card,
   `ask_user_question` rows into their question/answer record, and every other
   variant into an IN/OUT section
-- **Execution events**: retry/failed/cancelled reply cards, `Model error` and
-  automatic compaction failures share a small status dot, inspired by dsh
+- **Execution events**: retry/cancelled reply cards, `This turn failed`
+  and automatic compaction failures share a small status dot, inspired by dsh
   web's `StateDot`. Retry uses the running face (orange), failure the error
   face (red), and cancellation/unknown the timestamp face (grey). Explicit titles
-  distinguish outcomes even without color. Headers keep the bold title face
-  (the muted event-row face in `simple`) and compact spacing; metadata uses the
-  muted timestamp face. `Model error` places its error code on the right
-  and keeps the reason expanded initially. For recoverable errors, the
-  `继续生成` link stays on its own line even when the reason is folded.
-  In `full`, graphical frames with SVG support show a clockwise retry
-  arrow in the link color before the label. In `simple`, the link is text only.
+  distinguish outcomes even without color. Attempt headers keep the bold title
+  face (the muted event-row face in `simple`) and compact spacing; metadata uses
+  the muted timestamp face. Unresolved attempts settled by a turn-end error are
+  replaced by `This turn failed` instead of showing a separate `Failed reply`
+  row; the turn's `Failed` activity header remains above it. `This turn failed`
+  and compaction error rows render the title in bold red
+  (`dsh-emacs-tool-error-face` in `full`, muted bold in `simple`) and expand
+  the readable message below; a model failure's muted error code rides on the
+  turn's `Failed` activity header. For recoverable errors, the `继续生成` link
+  stays on its own line even when the explanation is folded. In `full`,
+  graphical frames with SVG support show a clockwise retry arrow in the link
+  color before the label. In `simple`, the link is text only.
   Normal automatic compaction summaries retain their terminal-style icon in
   `full` style.
 - **Mode-line stats**: a compact status section spliced into the mode line (model, effort, preset,
@@ -302,10 +307,12 @@ Within a settled turn, the summary joins adjacent thinking/tool cards in one
 activity group rather than splitting them. Expand the activity first to see
 its compaction row; compaction itself contributes no tool category count.
 
-Standalone model and automatic compaction errors use the same compact spacing
-as attempt cards, with a red status dot and no extra blank padding. Their
-explanations start expanded; model error codes appear as muted metadata.
-The reply footer supplies its own spacing after an error row.
+Standalone `This turn failed` and automatic compaction errors use the same
+compact spacing as attempt cards, with a red status dot and no extra blank
+padding. Their title uses bold red in `full` style (muted bold in `simple`),
+the readable message expands below, and a model failure's muted error code
+rides on the `Failed` activity header (or follows the title when task headers
+are disabled). The reply footer supplies its own spacing after an error row.
 See [record 121](../postmortem/121-single-attempt-feedback.md).
 
 Summary key precedence matches dsh web's `SUMMARY_KEYS`, keyed by tool name

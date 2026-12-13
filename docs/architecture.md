@@ -1467,9 +1467,11 @@ the marker boundary. This keeps the correlation rules directly testable as
 data while preserving the rendering and trimming lifecycle. See
 [177](../postmortem/177-attempt-card-classification.md).
 
-Model errors and automatic compaction failures use `dsh-emacs-render-info`:
-the same status dot, title face and compact spacing, with muted
-metadata and an initially expanded explanation.
+Model errors (`This turn failed`) and automatic compaction failures use
+`dsh-emacs-render-info`: a red status dot, bold red title in `full` style
+(muted bold in `simple`), and the readable explanation expanded below. A model
+failure's error code rides on the turn's `Failed` activity header, or follows
+the title when activity headers are disabled.
 `dsh-emacs-render.el` routes those facts. Automatic summaries get a folded
 `Automatic compaction` row containing the generated summary, covered-item
 count and approximate old-context token count. It leaves the original

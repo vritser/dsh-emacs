@@ -240,16 +240,17 @@ The mode line has no separate retry label. The transcript's attempt card uses
 - **Retry n/m · scheduled** → **Retry n/m · started** when the wait finishes.
   Policies without a fixed limit omit `/m`; the metadata shows the scheduled
   wait, not a countdown. Hover for provider, failure code and message.
-- **Failed reply** or **Cancelled reply** when the unresolved attempt ends.
+- **Cancelled reply** when cancellation ends the unresolved attempt.
 - **Retry cancelled** when cancellation interrupts the scheduled wait.
 - **Incomplete reply** while the outcome is unknown or absent from history.
 
 Cards use a shared status dot (orange retry, red failure, grey cancelled or
 unknown), the tool title face, and muted turn/step metadata. They open expanded when replacing live output and folded
 in history; empty output has no disclosure. State updates preserve folding
-and partial text. Final model failures retain a separate `Model error` row
-with the same icon and compact styling, muted error-code metadata, and an
-initially expanded explanation.
+and partial text. Final model failures drop the redundant `Failed reply`
+attempt card while keeping the turn's `Failed` activity header above the
+`This turn failed` row, which uses the same status dot, compact spacing, and an
+expanded explanation below; the header carries the muted error code.
 
 During context compaction, teal `Compacting · 12s` replaces `Deep diving` in
 the existing whale-tail slot, with the same gentle text sweep. Its clock

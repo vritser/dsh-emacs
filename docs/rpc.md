@@ -2454,13 +2454,15 @@ not rendered.
 correlates `llm/retry` with the preceding unresolved attempt in the same turn
 and step, then matches `llm/retry-started` by retry id and number. The same card
 shows `Retry n/m · scheduled` or `Retry n/m · started`, with scheduled wait
-metadata and provider/failure hover details. `turn/end.reason.kind` marks the
-remaining unresolved attempt `Failed reply` (`error`) or `Cancelled reply`
-(`aborted`); cancellation before retry starts shows `Retry cancelled`. Earlier
+metadata and provider/failure hover details. `turn/end.reason.kind` drops the
+redundant unresolved attempt on `error` (leaving the turn's `Failed` activity
+header above `This turn failed`) and marks it `Cancelled reply` on `aborted`;
+cancellation before retry starts shows `Retry cancelled`. Earlier
 started retries keep their labels even if the turn eventually fails. Facts
 merge by sequence across older pages and reconnects. Missing outcome evidence
-keeps `Incomplete reply`; final failures retain their separate `Model error`
-row with the shared status dot, muted error code and expanded explanation.
+keeps `Incomplete reply`; final failures render as `This turn failed` with the
+shared status dot and the explanation expanded below, while the `Failed`
+activity header carries the muted error code.
 Status dots are orange for retry, red for error, and grey for cancellation
 or unknown outcomes; titles remain explicit.
 No retry mode-line label or additional retry row is created.

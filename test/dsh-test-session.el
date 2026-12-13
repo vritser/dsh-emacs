@@ -72,7 +72,7 @@
                   ((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (method args _callback) (push (cons method args) sent)))
                   ((symbol-function 'dsh-emacs--schedule-reading) #'ignore))
-          (dsh-emacs-render-info "Model error" "Timed out")
+          (dsh-emacs-render-info "This turn failed" "Timed out")
           (setq dsh-emacs--completed-turn 6 focused t visible t)
           (dsh-emacs--acknowledge-visible)
           (dsh-emacs-render-event

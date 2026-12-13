@@ -77,6 +77,12 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **`This turn failed` error row styling.** Turn-end model failures now
+  render with a bold red title in `full` style (muted bold in `simple`) and the
+  readable message expanded below. The turn's `Failed` activity header stays
+  above the row and carries the muted error code (`Failed · <code>`); when
+  activity headers are disabled the code follows the title instead. Redundant
+  `Failed reply` attempt cards are omitted when a turn ends in an error.
 - **Load earlier rounds through `session/events`.** Ordinary chats and
   subagents now use the current history endpoint. `C-c C-o` retains its
   round count and cancellation behavior.

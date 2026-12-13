@@ -417,8 +417,9 @@
                (last (dsh-emacs-ui-find-block ns "evt-4")))
           (should (string-match-p "Retry 1/3 · started"
                                   (buffer-substring (car first) (cdr first))))
-          (should (string-match-p "Failed reply"
-                                  (buffer-substring (car last) (cdr last))))
+          (should-not last)
+          (should-not (string-match-p "Failed reply" (buffer-string)))
+          (should (string-match-p "This turn failed" (buffer-string)))
           (should-not (string-match-p "Incomplete reply" (buffer-string))))))))
 
 (ert-deftest dsh-emacs-test-execution-attempt-cancellation ()
