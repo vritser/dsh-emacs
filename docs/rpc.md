@@ -1190,7 +1190,9 @@ frame carry the same field name. The reconnect baseline is the baseline frame.
 stream generation, used when previously visible workspaces lose access. Replace
 items, archive ids and pin ids together; it is not a new opening baseline or a
 series of deletion tombstones. Non-owner baselines and increments filter both
-workspaces and contained session ids.
+workspaces and contained session ids. Emacs replaces its workspace and
+archive caches and replays the replacement in order during a list refresh.
+It does not yet track pins.
 
 ### 4.5 directoryPicker.*
 

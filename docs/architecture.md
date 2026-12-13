@@ -795,7 +795,10 @@ protocol field changes stay in the decoder. Covered payloads:
   error). Chat follow, custom streams and the core stream share this decoder;
   events retains routing, retired-stream checks and callback/error handling.
 - Core logical items → `dsh-protocol-core-item` (type, payload). Workspace
-  baselines reuse `dsh-protocol-workspace-list`; upserts become workspaces,
+  baselines and live `replace` frames reuse `dsh-protocol-workspace-list`.
+  Both replace workspace and archive caches together and participate in
+  refresh replay. Only an opening baseline marks the workspace stream ready.
+  Upserts become workspaces,
   removals become ids, and order/archive arrays become lists. Non-nil `items`,
   including the empty wire array `[]`, selects a workspace baseline; missing
   or null `items` retains the control route. Control baselines stay raw until
@@ -1813,7 +1816,7 @@ gate in `dsh-emacs-events.el`. See
   delivers whole-host projection baselines and increments (since dsh 0.1.7
   that record carries the `inbox` cell the queue mirror is derived from; the
   0.1.6 `queues`/`jobs` records are gone); `workspace/follow` seeds and then
-  upserts/removes/reorders the workspace caches; `$events` carries the
+  updates or replaces the workspace caches. `$events` carries the
   session list's live changes (`api-session/added|removed|status|activity`
   emits) and the approval/question waterfalls.  The session list or any live
   chat keeps this connection alive, so a chat opened directly (without the

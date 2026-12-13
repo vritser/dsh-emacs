@@ -1480,6 +1480,8 @@ FRAME is a handler description recorded by
 `dsh-emacs-events--host-frame-record'.  The incremental mutations do not
 repaint themselves here; the drain batches them and repaints once."
   (pcase (car frame)
+    (:replace-workspaces
+     (dsh-emacs-events--host-workspace-baseline (cadr frame)))
     (:upsert-workspace
      (dsh-emacs-events--host-upsert-workspace (cadr frame)))
     (:remove-workspace
@@ -1710,11 +1712,13 @@ retires a pending waterfall by `eventId'."
                (dsh-protocol--struct #'dsh-protocol-core-item-p
                                      #'dsh-protocol-core-item--from-alist item)))
     (pcase type
-      ("baseline"
+      ((or "baseline" "replace")
        (if (dsh-protocol-workspace-list-p value)
            (progn
              (dsh-emacs-events--host-workspace-baseline value)
-             (when (processp process) (process-put process 'dsh-workspace-baseline t)))
+             (dsh-emacs-events--host-frame-record (list :replace-workspaces value))
+             (when (and (equal type "baseline") (processp process))
+               (process-put process 'dsh-workspace-baseline t)))
          (dsh-emacs-events--host-control-baseline process value)
          (when (processp process) (process-put process 'dsh-control-baseline t))))
       ("projection"
@@ -1826,12 +1830,11 @@ retires a pending waterfall by `eventId'."
        (gethash session-id dsh-emacs--chat-buffers)))
 
 (defun dsh-emacs-events--host-workspace-baseline (baseline)
-  "Seed workspace/archive caches from a decoded workspace BASELINE."
+  "Replace both caches from a workspace BASELINE or a live replacement."
   (pcase-let (((cl-struct dsh-protocol-workspace-list items archived-session-ids)
                baseline))
     (setq dsh-emacs--workspaces items)
-    (dsh-emacs-events--host-set-archived archived-session-ids)
-    (dsh-emacs-events--host-repaint)))
+    (dsh-emacs-events--host-set-archived archived-session-ids)))
 
 (defun dsh-emacs-events--host-control-baseline (process value)
   "Seed the projection caches from a `session/control' baseline VALUE.

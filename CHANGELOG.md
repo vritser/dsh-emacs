@@ -85,6 +85,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Refresh workspaces when access changes.** The session list now applies
+  the server's replacement workspace and archive lists even during a refresh.
+  (rationale: [postmortem/129](postmortem/129-core-workspace-boundary.md))
+
 - **Continue a nested child conversation when its root is available.**
   A settled intermediate parent no longer locks the composer. History
   still opens through the direct parent.

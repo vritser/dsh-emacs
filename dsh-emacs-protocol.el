@@ -2072,6 +2072,9 @@ wire array []; absent/null items retain the control-baseline route."
      :type type
      :payload
      (pcase type
+       ("replace"
+        (dsh-protocol-workspace-list--from-alist
+         (dsh-protocol--field 'value frame)))
        ("baseline"
         (let ((value (dsh-protocol--field 'value frame)))
           (if (dsh-protocol--field 'items value)

@@ -772,6 +772,39 @@
         (should (= 0 dsh-emacs--host-refresh-depth))
         (should-not dsh-emacs--host-refresh-frames)))))
 
+(ert-deftest dsh-emacs-test-workspace-replace-during-refresh ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--sessions-buffer (generate-new-buffer-name " *replace*"))
+        (dsh-emacs--host-refresh-depth 0)
+        (dsh-emacs--host-refresh-frames nil)
+        (dsh-emacs--subagent-host-live nil)
+        (dsh-emacs--workspaces nil)
+        (dsh-emacs--archived-sessions nil))
+    (dsh-emacs-events--host-refresh-begin)
+    (dsh-emacs-events--host-item
+     nil '((type . "upsert") (workspace (workspaceId . "gone"))))
+    (dsh-emacs-events--host-item
+     nil '((type . "replace")
+           (value (items . [((workspaceId . "visible") (sessionIds . ["s"]))])
+                  (archivedSessionIds . ["hidden"]))))
+    (should (equal '("s") (dsh-protocol-workspace-session-ids
+                           (car dsh-emacs--workspaces))))
+    (should (gethash "hidden" dsh-emacs--archived-sessions))
+    (dsh-emacs-events--host-item
+     nil '((type . "upsert") (workspace (workspaceId . "later"))))
+    (setq dsh-emacs--workspaces nil
+          dsh-emacs--archived-sessions (dsh-emacs--normalize-archived '("stale")))
+    (dsh-emacs-events--host-refresh-drain)
+    (should (equal '("visible" "later")
+                   (mapcar #'dsh-protocol-workspace-workspace-id
+                           dsh-emacs--workspaces)))
+    (should (gethash "hidden" dsh-emacs--archived-sessions))
+    (should-not (gethash "stale" dsh-emacs--archived-sessions))
+    (dsh-emacs-events--host-item
+     nil '((type . "replace") (value (items . []) (archivedSessionIds . []))))
+    (should-not dsh-emacs--workspaces)
+    (should (zerop (hash-table-count dsh-emacs--archived-sessions)))))
+
 (ert-deftest dsh-emacs-test-workspace-baseline-retains-routing-and-empty-arrays ()
   :tags '(dsh-unit)
   (dolist (case '((((projections)) ("keep") ("old"))
