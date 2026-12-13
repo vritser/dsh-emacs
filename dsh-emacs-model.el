@@ -24,6 +24,9 @@
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--session-model-selection "dsh-emacs" (session-id))
 (declare-function dsh-emacs-list-sessions--fetch "dsh-emacs" ())
+(declare-function dsh-emacs--chat-buffer-model-sync "dsh-emacs"
+                  (session-id buf &optional selection))
+(defvar dsh-emacs--buffer-subagent)
 
 (defcustom dsh-emacs-model-group-format
   #(" %s " 0 4 (face vertico-group-title))
@@ -301,13 +304,71 @@ the stock long separator lines inside the picker only)."
   ;; value above — that would become "Invalid function: ...")
   nil)
 
+(defun dsh-emacs--read-child-model (id &optional callback)
+  "Read ID's next model for CALLBACK or refresh its display after uncertainty.
+The session directory only supplies the last model actually used."
+  (dsh-emacs--rpc-async
+   "session/projections" (dsh-protocol-subagent-projections-request id)
+   (lambda (ok result)
+     (if (not ok)
+         (message "Failed to read child model: %s" (dsh-emacs-rpc-error-text result))
+       (let ((choice (dsh-protocol-child-model--from-alist result)))
+         (cond (callback (funcall callback choice))
+               (choice (dsh-emacs--chat-buffer-model-sync id (current-buffer) choice))
+               (t (message "No child model was confirmed"))))))))
+
+(defun dsh-emacs--model-catalog (prompt)
+  "Read the catalog for PROMPT, resolving a child choice independently."
+  (let ((id (dsh-emacs--active-session-id)))
+    (unless id (user-error "Open or select a session first"))
+    (dsh-emacs-subagent-require 'model id)
+    (dsh-emacs-server-ensure)
+    (dsh-emacs--rpc-async
+     "models/catalog" nil
+     (lambda (ok value)
+       (cond
+        ((not ok)
+         (message "Failed to list models: %s" (dsh-emacs-rpc-error-text value)))
+        (dsh-emacs--buffer-subagent
+         (dsh-emacs--read-child-model
+          id (lambda (choice) (funcall prompt id value choice))))
+        (t (funcall prompt id value)))))))
+
+(defun dsh-emacs--apply-model-choice (id provider model effort label)
+  "Set ID's PROVIDER, MODEL and EFFORT.  LABEL is nil for effort-only changes."
+  (dsh-emacs-subagent-require 'model id)
+  (let ((child dsh-emacs--buffer-subagent))
+    (dsh-emacs--rpc-async
+     (if child "subagents/selectModelByUser" "session/selectModel")
+     (dsh-protocol-session-select-model-request id provider model effort child)
+     (lambda (ok result)
+       (if ok
+           (progn
+             (when (or label child)
+               (dsh-emacs-modeline-set-model model)
+               (dsh-emacs-modeline-set-provider provider))
+             (dsh-emacs-modeline-set-effort effort)
+             (unless child (dsh-emacs-list-sessions--fetch))
+             (if label
+                 (message "Model switched to %s%s" label
+                          (if effort (format ", effort %s" effort) ""))
+               (message "Reasoning effort set to %s" effort)))
+         (message "%s: %s" (if label "Failed to switch model"
+                             "Failed to set reasoning effort")
+                  (dsh-emacs-rpc-error-text result))
+         (when (and child
+                    (equal (dsh-protocol-rpc-error-code
+                            (dsh-protocol-rpc-error--from-alist result))
+                           "subagent/model-selection-unconfirmed"))
+           (dsh-emacs--read-child-model id)))))))
+
 ;; Interactive entry needs the session coordinator as well as this module.
 ;;;###autoload (autoload 'dsh-emacs-select-model "dsh-emacs" nil t)
 (defun dsh-emacs-select-model ()
   "Choose a model for the current session from the live model catalog.
 Lists the models the host can route to (`models/catalog'), shows each
 under its provider as its id, reads one with `completing-read'
-and switches via `session/selectModel'.  Each row's key carries its
+and applies it to this session or continuable child.  Each key carries its
 provider (hidden from display), and the provider display name is part
 of the key too, so provider names stay searchable while filtering.
 Modern vertico draws sticky provider group headers from the table's
@@ -317,22 +378,7 @@ group-aware UI, header rows plus a per-row provider suffix on
 colliding ids are shown.  The mode-line model segment updates
 immediately."
   (interactive)
-  (dsh-emacs-subagent-require 'mutate)
-  (dsh-emacs-server-ensure)
-  (let ((session-id (dsh-emacs--active-session-id)))
-    (unless session-id (user-error "Open or select a session first"))
-    ;; `models/catalog' is session-agnostic (args {}), so its only
-    ;; "current"-ish value is the host `default'.  The session's real
-    ;; running model lives in the cached row's `modelSelection' projection
-    ;; (`lastUsed'), and is resolved inside `dsh-emacs--select-model-prompt'
-    ;; (falling back to the catalog default only when the row has none yet).
-    (dsh-emacs--rpc-async "models/catalog" nil
-                          (lambda (ok value)
-                            (if (not ok)
-                                (message "Failed to list models: %s"
-                                         (dsh-emacs-rpc-error-text value))
-                              (dsh-emacs--select-model-prompt
-                               session-id value))))))
+  (dsh-emacs--model-catalog #'dsh-emacs--select-model-prompt))
 
 (defun dsh-emacs--read-model-selection (directory current)
   "Read a model and effort from decoded DIRECTORY relative to CURRENT.
@@ -398,61 +444,32 @@ why they cannot be used.  Quit propagates to the RPC callback boundary."
                                  current)))))))
         (list candidate effort))))))
 
-(defun dsh-emacs--select-model-prompt (session-id value)
+(defun dsh-emacs--select-model-prompt (session-id value &optional child-choice)
   "Read and apply a model for SESSION-ID from a model-catalog VALUE.
-The session's cached selection outranks the catalog default.  Reading is
+CHILD-CHOICE takes precedence over the ordinary session cache.  Reading is
 separate from RPC submission; quit is caught here because this function
 runs in the catalog's asynchronous process-filter callback."
   (condition-case nil
       (let* ((directory (dsh-protocol-model-directory--from-alist value))
-             (current (or (dsh-emacs--session-model-selection session-id)
-                          (dsh-protocol-model-directory-current directory))))
+             (current (if dsh-emacs--buffer-subagent child-choice
+                        (or (dsh-emacs--session-model-selection session-id)
+                            (dsh-protocol-model-directory-current directory)))))
         (when-let* ((selection
                      (dsh-emacs--read-model-selection directory current)))
           (pcase-let ((`((,model ,provider ,provider-name ,model-name ,_reasoning)
                          ,effort)
                        selection))
-            (dsh-emacs--rpc-async
-             "session/selectModel"
-             (dsh-protocol-session-select-model-request
-              session-id provider model effort)
-             (lambda (ok result)
-               (if ok
-                   (progn
-                     (dsh-emacs-modeline-set-model model)
-                     (dsh-emacs-modeline-set-provider provider)
-                     (dsh-emacs-modeline-set-effort effort)
-                     ;; Fetch the new model's context snapshot as well as its
-                     ;; selection; the previous context pressure is stale.
-                     (dsh-emacs-list-sessions--fetch)
-                     (message "Model switched to %s (%s)%s"
-                              model-name provider-name
-                              (if effort (format ", effort %s" effort) "")))
-                 (message "Failed to switch model: %s"
-                          (dsh-emacs-rpc-error-text result))))))))
+            (dsh-emacs--apply-model-choice
+             session-id provider model effort
+             (format "%s (%s)" model-name provider-name)))))
     (quit (message "Model selection cancelled"))))
 
 ;;;###autoload (autoload 'dsh-emacs-select-effort "dsh-emacs" nil t)
 (defun dsh-emacs-select-effort ()
-  "Choose a reasoning effort for the current session's running model.
-Reads the live model catalog (`models/catalog') to find the running
-model's `reasoning' options, pre-selects the effort the session already
-runs at (or the model's default), and switches via `session/selectModel'
-with the same provider and model.  A model without reasoning-effort
-options reports that and sends no RPC; the mode-line effort segment
-updates immediately."
+  "Choose reasoning effort for the session or a continuable child's next model.
+A model without reasoning options leaves the selection unchanged."
   (interactive)
-  (dsh-emacs-subagent-require 'mutate)
-  (dsh-emacs-server-ensure)
-  (let ((session-id (dsh-emacs--active-session-id)))
-    (unless session-id (user-error "Open or select a session first"))
-    (dsh-emacs--rpc-async "models/catalog" nil
-                          (lambda (ok value)
-                            (if (not ok)
-                                (message "Failed to list models: %s"
-                                         (dsh-emacs-rpc-error-text value))
-                              (dsh-emacs--select-effort-prompt
-                               session-id value))))))
+  (dsh-emacs--model-catalog #'dsh-emacs--select-effort-prompt))
 
 (defun dsh-emacs--read-effort-selection (directory current)
   "Read an effort for CURRENT from decoded DIRECTORY.
@@ -487,30 +504,16 @@ absent from the catalog or has no effort choices.  Quit propagates."
                  model choices
                  (dsh-emacs--model-effort-default-id reasoning effort)))))))))
 
-(defun dsh-emacs--select-effort-prompt (session-id value)
-  "Read and apply an effort for SESSION-ID from model-catalog VALUE.
-The cached session selection outranks the catalog default.  Catch quit at
-this asynchronous callback boundary, before any selection RPC is sent."
+(defun dsh-emacs--select-effort-prompt (session-id value &optional child-choice)
+  "Choose effort for CHILD-CHOICE or SESSION-ID's model from catalog VALUE."
   (condition-case nil
       (let* ((directory (dsh-protocol-model-directory--from-alist value))
-             (current (or (dsh-emacs--session-model-selection session-id)
-                          (dsh-protocol-model-directory-current directory))))
-        (when-let* ((selection
-                     (dsh-emacs--read-effort-selection directory current)))
-          (pcase-let ((`(,provider ,model ,effort) selection))
-            (dsh-emacs--rpc-async
-             "session/selectModel"
-             (dsh-protocol-session-select-model-request
-              session-id provider model effort)
-             (lambda (ok result)
-               (if ok
-                   (progn
-                     (dsh-emacs-modeline-set-effort effort)
-                     ;; The next effort prompt reads the session cache.
-                     (dsh-emacs-list-sessions--fetch)
-                     (message "Reasoning effort set to %s" effort))
-                 (message "Failed to set reasoning effort: %s"
-                          (dsh-emacs-rpc-error-text result))))))))
+             (current (if dsh-emacs--buffer-subagent child-choice
+                        (or (dsh-emacs--session-model-selection session-id)
+                            (dsh-protocol-model-directory-current directory)))))
+        (pcase (dsh-emacs--read-effort-selection directory current)
+          (`(,provider ,model ,effort)
+           (dsh-emacs--apply-model-choice session-id provider model effort nil))))
     (quit (message "Reasoning-effort selection cancelled"))))
 
 (provide 'dsh-emacs-model)

@@ -90,7 +90,7 @@ theme's `shadow` face (grey by default); running session dots are orange.
 | `C-c C-b` | Interrupt the running turn |
 | `RET` on `继续生成` | [Continue a failed generation](docs/customization.md#continuing-a-failed-generation) and keep your draft and attachments |
 | `C-c C-q` / `C-c C-j` | [Manage pending messages / background jobs](docs/customization.md#queue-and-job-menus) |
-| `C-c C-m` / `C-c C-e` | Select a model / change reasoning effort |
+| `C-c C-m` / `C-c C-e` | Select a model / change reasoning effort, including in a [continuable subagent](docs/model-picker.md) |
 | `C-c C-a` | Stage a file; repeat to add more |
 | `C-c C-v` / `C-c C-d` | Paste a clipboard image / discard staged attachments |
 | `C-c C-o` | Load 3 earlier user+assistant rounds; prefix chooses the count; press again to cancel |

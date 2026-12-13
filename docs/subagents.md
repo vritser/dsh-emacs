@@ -140,6 +140,7 @@ the complete argument shapes.
 | Inspect projections | `session/projections` | `{request:{sessionId}}` for a passive read |
 | Prompt | `subagents/prompt` | `request` contains `childSessionId`, `requestId`, `delivery`, `content` and optional `clientTimeZone` |
 | Stop from chat or picker | `subagents/interruptByUser` | Flat `{childSessionId}` |
+| Change model or effort | `subagents/selectModelByUser` | `request` contains `childSessionId`, `provider`, `model` and optional `reasoningEffort` |
 
 The Host authorizes each control against the child. A live root can restore
 a continuable child even if its direct parent is inactive.
@@ -236,7 +237,8 @@ All child buffers reject ordinary session mutations locally:
 
 | Operation | Child behavior |
 |---|---|
-| Model/permission selection, rename, fork, archive/unarchive | Reject |
+| Model and reasoning effort (`C-c C-m`, `C-c C-e`) | [Select for this child](model-picker.md) when continuable and the root is available |
+| Permission selection, rename, fork, archive/unarchive | Reject |
 | Slash commands, skill gestures and shell dispatch | Reject |
 | Goal mutation and plan decisions | Reject |
 | `C-c C-p` late question answer | Reject; host requires the exact live root Agent |

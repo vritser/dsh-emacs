@@ -1,6 +1,14 @@
 # Model Picker
 
-`C-c C-m` (`dsh-emacs-select-model`) reads the routable model catalog
+Both model and effort pickers use the deployment catalog in dsh
+0.3.0-rc.1. In a local continuable subagent chat with an available
+root, `C-c C-m` and `C-c C-e` affect only that child. They read its next
+choice from `session/projections` and call
+[`subagents/selectModelByUser`](rpc.md#414-subagent-controls). An already
+prepared step keeps its model. A write with unconfirmed persistence triggers
+a fresh read. The client never resubmits the write automatically.
+
+In an ordinary chat, `C-c C-m` (`dsh-emacs-select-model`) reads the model catalog
 (`models/catalog`, session-agnostic, args `{}`) and calls
 `session/selectModel`. Rows show the model **id** only (the provider name lives
 inside the row key, so it stays searchable while filtering); duplicates of the
@@ -37,13 +45,12 @@ same id across providers keep their provider visible in the suffix.
   defaultEffort) get a second mini-prompt right after the model pick.
   Re-picking the current model pre-selects its live `reasoningEffort`; other
   models pre-select their `defaultEffort`. The chosen id is sent as
-  `session/selectModel`'s `reasoningEffort`; models without `reasoning` send no
+  `reasoningEffort`. Models without `reasoning` send no
   effort field at all.
 - **Standalone effort switch** (`C-c C-e`, `dsh-emacs-select-effort`): reads
-  the same catalog, but takes provider and model from the session's live
-  `modelSelection` (falling back to the catalog host default), pre-selects the
-  running effort and sends only `session/selectModel` with a new
-  `reasoningEffort` — no model row to re-pick. A model without `reasoning`
+  the same catalog and keeps the provider and model. Ordinary sessions can
+  fall back to the catalog default. Child chats require a known child choice.
+  The picker preselects the current effort. A model without `reasoning`
   options reports that and sends nothing.
 - **Behaviour**: an empty string returned by the reader keeps the current model
   (no RPC). A completion frontend may accept its highlighted row on RET from an

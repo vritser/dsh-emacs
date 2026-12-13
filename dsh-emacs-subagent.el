@@ -238,7 +238,12 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
     (when (or address (and session
                            (equal (dsh-protocol-session-origin session) "subagent")))
       (pcase action
-        ('send
+        ((or 'send 'model)
+         (when (and (eq action 'model)
+                    (not (and address
+                              (equal session-id
+                                     (dsh-protocol-subagent-address-child address)))))
+           (user-error "Open the subagent conversation to change its model"))
          (when-let* ((reason (and address (dsh-emacs-subagent-input-reason address))))
            (user-error "%s" reason)))
         ('stop

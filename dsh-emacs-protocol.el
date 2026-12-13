@@ -559,6 +559,16 @@ The next selection is a future request choice, not the model last used."
   (when-let* ((selection (dsh-protocol--field 'lastUsed value)))
     (dsh-protocol-model-selection--from-alist selection)))
 
+(defun dsh-protocol-child-model--from-alist (baseline)
+  "Return the model for the child's next step from a projections BASELINE."
+  (when (equal (dsh-protocol--field 'kind baseline) "migration-required")
+    (signal 'dsh-protocol-migration-required nil))
+  (when-let* ((values (dsh-protocol--field 'values baseline))
+              (choice (dsh-protocol--field 'modelSelection values))
+              (next (or (dsh-protocol--field 'next choice)
+                        (dsh-protocol--field 'lastUsed choice))))
+    (dsh-protocol-model-selection--from-alist next)))
+
 (cl-defstruct (dsh-protocol-model-selection-result
                (:constructor dsh-protocol-model-selection-result--from-alist
                              (alist
@@ -2081,10 +2091,12 @@ Its parameter is named `_request', unlike other session methods, and its
 empty value must be an object rather than null."
   (list (cons '_request (make-hash-table))))
 
-(defun dsh-protocol-session-select-model-request (session provider model effort)
-  "Encode model selection for SESSION, PROVIDER and MODEL.
+(defun dsh-protocol-session-select-model-request (session provider model effort
+                                                         &optional child)
+  "Encode PROVIDER and MODEL for SESSION, addressing a child if CHILD is set.
 Omit reasoningEffort when EFFORT is nil."
-  `((request . ((sessionId . ,session) (provider . ,provider) (model . ,model)
+  `((request . ((,(if child 'childSessionId 'sessionId) . ,session)
+                (provider . ,provider) (model . ,model)
                 ,@(when effort `((reasoningEffort . ,effort)))))))
 
 (defun dsh-protocol-session-rename-request (session title)

@@ -7,6 +7,64 @@
 (defvar vertico-mode)
 (defvar vertico-group-format)
 
+(ert-deftest dsh-emacs-test-model-selection-continuable-child ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq dsh-emacs--buffer-session "child"
+          dsh-emacs--buffer-subagent
+          (dsh-protocol-subagent-address-create "root" "child" "continuable"))
+    (let ((dsh-emacs--sessions
+           (list (dsh-protocol-session--from-alist
+                  '((sessionId . "root") (agentAvailable . t)))))
+          (dsh-emacs--subagent-host-live t)
+          (reads 0) writes)
+      (cl-letf (((symbol-function 'dsh-emacs-server-ensure) #'ignore)
+                ((symbol-function 'dsh-emacs--read-model-selection)
+                 (lambda (_directory current)
+                   (should (equal (dsh-protocol-model-selection-model current) "next"))
+                   '(("chosen" "p" "Provider" "Model" nil) nil)))
+                ((symbol-function 'dsh-emacs--read-effort-selection)
+                 (lambda (_directory current)
+                   (list (dsh-protocol-model-selection-provider current)
+                         (dsh-protocol-model-selection-model current) "max")))
+                ((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method params callback)
+                   (pcase method
+                     ("models/catalog" (funcall callback t '((groups . []))))
+                     ("session/projections"
+                      (should (equal params '((request (sessionId . "child")))))
+                      (cl-incf reads)
+                      (funcall callback t
+                               `((values
+                                  (modelSelection
+                                   (lastUsed (model . "old"))
+                                   (next (provider . "p")
+                                         (model . ,(nth (1- reads)
+                                                        '("next" "chosen" "actual")))))))))
+                     ("subagents/selectModelByUser"
+                      (push params writes)
+                      (if (= reads 1)
+                          (funcall callback t '((selected (model . "chosen"))))
+                        (funcall callback nil
+                                 '((code . "subagent/model-selection-unconfirmed")))))
+                     (_ (ert-fail method))))))
+        (dsh-emacs-select-model)
+        (should (equal dsh-emacs--modeline-model "chosen"))
+        (dsh-emacs-select-effort)
+        (should (equal writes
+                       '(((request (childSessionId . "child") (provider . "p")
+                                   (model . "chosen") (reasoningEffort . "max")))
+                         ((request (childSessionId . "child") (provider . "p")
+                                   (model . "chosen"))))))
+        (should (= reads 3))
+        (should (equal dsh-emacs--modeline-model "actual"))
+        (setf (dsh-protocol-subagent-address-mode dsh-emacs--buffer-subagent)
+              "one-shot")
+        (should-error (dsh-emacs-select-model) :type 'user-error)
+        (should-error (dsh-emacs-select-effort) :type 'user-error)
+        (should (= reads 3))))))
+
 (ert-deftest dsh-emacs-test-model-selection-autoload-initializes-coordinator ()
   :tags '(dsh-unit)
   (let* ((directory (make-temp-file "dsh-model-autoload-" t))

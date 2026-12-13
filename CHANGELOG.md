@@ -28,6 +28,11 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Change a subagent's model or reasoning effort.** Use `C-c C-m` or
+  `C-c C-e` in a continuable child chat with an available root. Your choice
+  applies to that child and leaves the parent and global default alone.
+  (rationale: [postmortem/203](postmortem/203-child-model-selection.md))
+
 - **Continue a failed generation.** Click `继续生成` below a recoverable
   error, press `RET` on it, or run `M-x dsh-emacs-continue-generation`.
   The button stays visible when you fold the details and shows only text

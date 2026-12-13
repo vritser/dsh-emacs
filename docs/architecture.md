@@ -145,15 +145,19 @@ The model and effort command autoload cookies explicitly load `dsh-emacs`,
 so invoking either command before requiring the package still initializes the
 session coordinator. Loading the model module itself remains independent.
 
-The catalog callback decodes once and prefers the session's cached selection
-over the catalog default. Readers consume decoded data and return a choice
+Ordinary sessions prefer the cached selection over the catalog default.
+For a local continuable child, the picker reads `modelSelection.next` via
+`session/projections` before prompting. Child writes recheck the address
+and root availability, and an unconfirmed result triggers another read.
+See [203](../postmortem/203-child-model-selection.md).
+Readers consume decoded data and return a choice
 without submitting RPCs or changing the modeline. An empty reader result keeps
 the current selection; unknown input and provider headers do not select a
 model. A completion frontend may accept its highlighted candidate on RET
 even when the minibuffer text is empty. Effort defaults retain the current
 effort when reselecting the model, otherwise the catalog default or first
 available effort. Callback boundaries catch quit and apply successful choices,
-then refresh the session cache; internal reader errors still propagate.
+then refresh the directory for ordinary sessions. Internal reader errors propagate.
 
 The input module owns editing and undo. The entry point owns send transactions.
 This extraction does not expand Composer's
@@ -1086,6 +1090,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `session/fork` | Branch through the latest completed turn, or the reply at point (`C-c C-y`, inclusive `atSeq`) |
 | `models/catalog` | Read the deployment catalog for both pickers. Disconnect can cancel this read. |
 | `session/selectModel` | Switch the session's model |
+| `subagents/selectModelByUser` | Set one continuable child's model and effort |
 | `session/rename` | Rename a session (its display title) |
 | `session/attachment` | Fetch a stored image attachment (ref + base64 data) |
 | `workspace/create` / `rename` / `delete` / `insertBefore` / `archiveSession` / `unarchiveSession` | Mutate a workspace or a session's workspace membership (archive has no delete; unarchive is its dsh 0.1.6 inverse) |

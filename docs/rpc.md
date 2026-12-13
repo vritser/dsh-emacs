@@ -316,6 +316,7 @@ as described in the guide.
 |---|---|---|
 | Model catalog | `session/modelCatalog` moved to `models/catalog` with `args: {}`. Default initialization and its errors moved to `models/*` too (§4.29). | Both pickers use the new read, which disconnect can cancel. Ordinary sessions retain `session/selectModel`. |
 | Child controls | `subagents/interruptByUser` replaces `interruptByParent`. Prompt and stop authorize the target child (§4.14). | Both stop paths send the child ID. Only history and follow need the direct parent and mode. Input checks root availability. |
+| Child model | `subagents/selectModelByUser` changes the child's next selection (§4.14). | Both [pickers](model-picker.md) use the child's own selection and leave the parent unchanged. |
 | Session identity | `origin` can be `subagent`, `side` or `rewind`. An ordinary fork omits it. | Top-level lists exclude side conversations and subagents. Only delegated children get subagent command restrictions (§4.1). |
 | Presets | A deployment with a roster but no default can return `agent-preset/no-default` with `available`. | The draft offers the returned choices on manual retry. |
 | Retry | `conversationContinuation` identifies an eligible failed turn. A queued empty array requests continuation. | The matching error offers [manual continuation](customization.md#continuing-a-failed-generation). A `retry` message appears as a short notice. |
