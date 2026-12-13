@@ -2303,6 +2303,18 @@ so the turn owns a foldable activity."
           (should (memq 'dsh-emacs-event-row-face
                         (if (listp title-face) title-face (list title-face))))
           (should (string-match-p "● This turn failed · TIMEOUT$" line)))))
+    ;; A narrow row truncates the fallback code but keeps the message.
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs-render-style 'simple)
+      (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 24)))
+        (dsh-emacs-render-info "This turn failed" "Timed out" "failure-3" "TIMEOUT")
+        (goto-char (point-min))
+        (search-forward "● This turn failed")
+        (beginning-of-line)
+        (should (looking-at "● This turn failed · TI…$"))
+        (forward-line 1)
+        (should (looking-at "Timed out$"))))
     ;; A turn that fails immediately drops the redundant Failed reply card
     ;; but keeps the Failed activity header, which carries the error code.
     (let* ((events

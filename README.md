@@ -162,16 +162,16 @@ and cached Git detection. See [Mode-line](docs/modeline.md).
   See [Shell commands](docs/shell-commands.md).
 
 Unfinished output stays in a compact transcript card, explicitly labelled
-**Retry** (scheduled or started), **Failed reply**, **Cancelled reply**, or
-**Retry cancelled** using the server's follow-up events. Recovery without an
-explicit retry event shows **Retried** once another response arrives in the
-same turn and step. Partial output remains
-expandable; hover the title for failure details. The mode line keeps running
-activity and elapsed time without a separate retry label. If outcome events
-are unavailable, the card says **Incomplete reply**. Retry, cancellation, model
-errors and compaction failures share a status-dot icon: orange for retry, red
-for failure, grey for cancelled/unknown. Model error reasons remain visible
-below the title.
+**Retry** (scheduled or started), **Cancelled reply**, or **Retry cancelled**
+using the server's follow-up events. Recovery without an explicit retry event
+shows **Retried** once another response arrives in the same turn and step.
+Partial output remains expandable; hover the title for failure details. The
+mode line keeps running activity and elapsed time without a separate retry
+label. If outcome events are unavailable, the card says **Incomplete reply**.
+Retry, cancellation, model errors and compaction failures share a status-dot
+icon: orange for retry, red for failure, grey for cancelled/unknown. A failed
+turn adds **This turn failed** with the reason below the title; its muted error
+code rides on the **Failed** activity header.
 
 ### Goals, subagents, and questions
 

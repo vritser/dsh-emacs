@@ -5383,7 +5383,7 @@ snapshot cursor on return and cannot recover a dropped tail."
                  (dsh-emacs-render--inbox-claim nil)
                  (dsh-emacs--history-insert-marker
                   (dsh-emacs-render--history-prepend-marker))
-                 (work-starts nil))
+                 (work-boundaries nil))
             (unwind-protect
                 (progn
                   ;; Boundaries at the old top must move past the prepended page.
@@ -5394,12 +5394,12 @@ snapshot cursor on return and cannot recover a dropped tail."
                        (dolist (key '(:work-start :work-end))
                          (when-let* ((marker (plist-get state key))
                                      ((= marker dsh-emacs--history-insert-marker)))
-                           (push marker work-starts)
+                           (push marker work-boundaries)
                            (set-marker-insertion-type marker t))))
                      dsh-emacs-render--reply-turns))
                   (dolist (entry entries) (consume entry))
                   (dsh-emacs-render--flush-deliverables))
-              (dolist (marker work-starts)
+              (dolist (marker work-boundaries)
                 (set-marker-insertion-type marker nil))
               (when dsh-emacs--history-insert-marker
                 (set-marker dsh-emacs--history-insert-marker nil))))

@@ -420,6 +420,7 @@
           (should-not last)
           (should-not (string-match-p "Failed reply" (buffer-string)))
           (should (string-match-p "This turn failed" (buffer-string)))
+          (should (string-match-p "LIMIT" (buffer-string)))
           (should-not (string-match-p "Incomplete reply" (buffer-string))))))))
 
 (ert-deftest dsh-emacs-test-execution-attempt-cancellation ()
