@@ -144,6 +144,7 @@ generation and a new clientId.")
 (declare-function dsh-emacs-history--start-load "dsh-emacs-history"
                   (count &optional visit))
 (declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
+(declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--seed-input-history "dsh-emacs-input" (events session-id &optional older))
 (declare-function dsh-emacs--chat-buffer-sync "dsh-emacs" (session-id))
 (declare-function dsh-emacs--chat-buffer-model-sync "dsh-emacs"
@@ -868,11 +869,12 @@ history can yield to newer updates; questions settle the cards just rendered
 in the current chat.  Inbox is owned by the control stream."
   (pcase-let (((cl-struct dsh-protocol-follow-projections
                          subagents title context permission
-                         goal goal-update-p questions model-selection)
+                         goal goal-update-p questions model-selection continuation)
                (dsh-protocol--struct
                 #'dsh-protocol-follow-projections-p
                 #'dsh-protocol-follow-projections--from-alist projections)))
     (dsh-emacs-subagent-apply session-id subagents)
+    (dsh-emacs--refresh-continuation continuation)
     (dsh-emacs-subagent--sync-animation)
     (when (and title (not (string-empty-p title)))
       (dsh-emacs-events--apply-title nil session-id title)
@@ -1146,6 +1148,7 @@ never stack parallel reconnect timers."
                 (setq dsh-emacs--event-ready nil)
                 (unwind-protect
                     (progn
+                      (dsh-emacs--refresh-continuation)
                       (dsh-emacs-subagent--sync-animation)
                       (dsh-emacs-modeline-reset-execution))
                   (dsh-emacs-events--health-stop)
@@ -1417,6 +1420,7 @@ If a close handler fails, keep the retired process handle for a retry."
         (dsh-emacs-events--watchdog-stop)
         (let ((process dsh-emacs--event-process))
           (setq dsh-emacs--event-ready nil)
+          (dsh-emacs--refresh-continuation)
           (dsh-emacs-events--retire-process process)
           ;; Preserve the retired handle on failure for a cleanup retry.
           (when (eq process dsh-emacs--event-process)
@@ -1585,6 +1589,15 @@ Unknown trailing ids (a workspace appearing in the payload before its
         (dsh-emacs--normalize-archived archived-ids))
   (dsh-emacs-events--host-repaint))
 
+(defun dsh-emacs-events--host-summary-changed (session-id change)
+  "Refresh commands and views after a summary CHANGE for SESSION-ID."
+  (dsh-emacs-subagent-summary-changed session-id (eq change 'status))
+  (when-let* ((chat (dsh-emacs-events--chat-buffer session-id))
+              ((buffer-live-p chat)))
+    (with-current-buffer chat
+      (dsh-emacs--refresh-continuation (and (eq change 'removed) :reset))))
+  (dsh-emacs-events--host-repaint))
+
 (defun dsh-emacs-events--host-session-added (summary)
   "Merge live facts from SUMMARY without replacing newer projection cells."
   (let* ((incoming (dsh-protocol-session--from-alist summary))
@@ -1601,8 +1614,7 @@ Unknown trailing ids (a workspace appearing in the payload before its
                 (dsh-protocol-session-updated-at existing)
                 (dsh-protocol-session-updated-at incoming))
         (push incoming dsh-emacs--sessions))
-      (dsh-emacs-subagent-summary-changed id)
-      (dsh-emacs-events--host-repaint))))
+      (dsh-emacs-events--host-summary-changed id 'added))))
 
 (defun dsh-emacs-events--host-session-removed (session-id)
   "Drop SESSION-ID from the cached session list and retained inboxes."
@@ -1615,16 +1627,14 @@ Unknown trailing ids (a workspace appearing in the payload before its
            (not (equal session-id
                        (dsh-protocol-session-session-id s))))
          dsh-emacs--sessions))
-  (dsh-emacs-subagent-summary-changed session-id)
-  (dsh-emacs-events--host-repaint))
+  (dsh-emacs-events--host-summary-changed session-id 'removed))
 
 (defun dsh-emacs-events--host-session-status (session-id running)
   "Set cached SESSION-ID's decoded RUNNING flag; repaint the list."
   (let ((item (dsh-emacs--chat-session-item session-id)))
     (when item
       (setf (dsh-protocol-session-running item) running)))
-  (dsh-emacs-subagent-summary-changed session-id t)
-  (dsh-emacs-events--host-repaint))
+  (dsh-emacs-events--host-summary-changed session-id 'status))
 
 (defun dsh-emacs-events--host-dispatch (process json)
   "Route one decoded `/api/remote.mux' message from PROCESS.
@@ -1826,6 +1836,11 @@ only reach their session's live chat; other cells update the shared caches."
              (when (equal session-id (car slot)) (setcdr slot value)))))
         ("goal"
          (dsh-emacs-events--apply-goal-projection session-id value))
+        ('continuation
+         (when-let* ((chat (dsh-emacs-events--chat-buffer session-id))
+                     ((buffer-live-p chat)))
+           (with-current-buffer chat
+             (dsh-emacs--refresh-continuation value))))
         ("plan"
          (let ((chat (dsh-emacs-events--chat-buffer session-id)))
            (when (buffer-live-p chat)
@@ -1894,6 +1909,15 @@ timers, and the timer does nothing once the last owner is gone."
                                (dsh-emacs-events-host-connect))))))
       (setq dsh-emacs-events--host-reconnect-timer timer))))
 
+(defun dsh-emacs-events--retire-host-actions ()
+  "Withdraw actions authorized by the previous core connection."
+  (dsh-emacs--waterfall-generation-retired)
+  (maphash (lambda (_id chat)
+             (when (buffer-live-p chat)
+               (with-current-buffer chat
+                 (dsh-emacs--refresh-continuation :reset))))
+           dsh-emacs--chat-buffers))
+
 (defun dsh-emacs-events--host-lost (process)
   "Handle a closed core-stream PROCESS: reset and schedule reconnect.
 PROCESS need not be the current owner: a socket from before a reload can
@@ -1907,7 +1931,7 @@ a chat needs the stream."
       (when (memq dsh-emacs--connection-status '(initial connected))
         (setq dsh-emacs--connection-session-status 'stale))
       (dsh-emacs-subagent-host-reset)
-      (dsh-emacs--waterfall-generation-retired))
+      (dsh-emacs-events--retire-host-actions))
     (when (and (not (dsh-emacs-events-host-connected-p))
                (dsh-emacs-events--host-needed-p))
       (dsh-emacs-events--host-schedule-reconnect))
@@ -2088,11 +2112,12 @@ re-opening (never two live workspace streams on one socket)."
   (when (and (process-live-p process)
              (dsh-emacs-events--process-current-p process))
     ;; A new Host generation may replay a Session in a new sequence space.
-    ;; Drop Plan/question cuts before its baselines and increments arrive.
+    ;; Drop the previous cuts before its baselines and increments arrive.
     (maphash (lambda (_session-id chat)
                (when (buffer-live-p chat)
                  (with-current-buffer chat
                    (dsh-emacs-modeline-set-plan nil)
+                   (dsh-emacs--refresh-continuation :reset)
                    (dsh-emacs--session-questions-apply nil))))
              dsh-emacs--chat-buffers)
     (cl-loop for endpoint in '("session/control" "workspace/follow" "$events")
@@ -2150,7 +2175,7 @@ the retired process handle so another call can finish cleanup."
     (when (eq process dsh-emacs-events--host-process)
       (setq dsh-emacs-events--host-process nil))
     (when process (dsh-emacs-subagent-host-reset))
-    (dsh-emacs--waterfall-generation-retired)))
+    (dsh-emacs-events--retire-host-actions)))
 
 (defvar dsh-emacs-events--retiring-processes nil
   "Transport handles retained across failed connection cleanup.")

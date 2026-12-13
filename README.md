@@ -88,6 +88,7 @@ theme's `shadow` face (grey by default); running session dots are orange.
 | `C-c C-c` | Send; while busy, queue input or interrupt if input and attachments are empty |
 | `C-u C-c C-c` | Steer the running turn (default configuration) |
 | `C-c C-b` | Interrupt the running turn |
+| `RET` on `继续生成` | [Continue a failed generation](docs/customization.md#continuing-a-failed-generation) and keep your draft and attachments |
 | `C-c C-q` / `C-c C-j` | [Manage pending messages / background jobs](docs/customization.md#queue-and-job-menus) |
 | `C-c C-m` / `C-c C-e` | Select a model / change reasoning effort |
 | `C-c C-a` | Stage a file; repeat to add more |
@@ -200,7 +201,7 @@ Elapsed time appears in the compact Completed disclosure above the answer; add `
 Transcript event rows follow `dsh-emacs-render-style`: `full` (the
 default) draws dsh-web's SVG icons where Emacs can, while `simple` leads every
 event row with one compact dot (state-colored where the row carries state) and
-mutes the rest of the row.
+mutes the rest of the row. In `simple`, the `继续生成` button is text only.
 
 See [Mode line](docs/modeline.md),
 [Reply footer](docs/customization.md#reply-footer), and

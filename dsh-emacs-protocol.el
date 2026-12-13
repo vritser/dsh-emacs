@@ -1835,6 +1835,16 @@ Signal `dsh-protocol-migration-required' for sequence-free cached hints."
      '(subagentCatalog subagent subagentTiming tokenUsage))))
 
 ;;; Follow snapshot projections.
+(defun dsh-protocol-continuation--from-alist (frame &optional delta)
+  "Decode (WATERMARK . FAILED-SEQ) from a baseline or normalized DELTA FRAME.
+An absent or invalid failure clears eligibility at the same watermark."
+  (let ((cut (dsh-protocol--field (if delta 'seq 'asOfSeq) frame))
+        (failure (if delta (dsh-protocol--field 'value frame)
+                   (dsh-protocol--field 'conversationContinuation
+                                        (dsh-protocol--field 'values frame)))))
+    (when (natnump cut)
+      (cons cut (and (natnump failure) (<= failure cut) failure)))))
+
 (cl-defstruct (dsh-protocol-follow-projections
                (:constructor dsh-protocol--make-follow-projections))
   "Decoded projections applied after a follow snapshot's history and prefix.
@@ -1842,7 +1852,8 @@ SUBAGENTS is one complete batch.  GOAL-UPDATE-P distinguishes a missing/null
 goal, which clears the row, from a non-object value, which leaves it alone.
 QUESTIONS is a decoded state including its watermark, or nil to skip it.
 Plan is applied earlier; inbox and unknown projections have no follow consumer."
-  subagents title context permission goal goal-update-p questions model-selection)
+  subagents title context permission goal goal-update-p questions model-selection
+  continuation)
 
 (defun dsh-protocol-follow-projections--from-alist (baseline)
   "Decode the late projections in a follow BASELINE.
@@ -1855,6 +1866,7 @@ must surface after history and the assistant prefix have been applied."
          (goal-update-p (and apply-values (listp raw-goal))))
     (dsh-protocol--make-follow-projections
      :subagents subagents
+     :continuation (dsh-protocol-continuation--from-alist baseline)
      :title (and apply-values (dsh-protocol--field 'title values))
      :context (and apply-values
                    (dsh-protocol-context-pressure--from-alist
@@ -1875,7 +1887,8 @@ must surface after history and the assistant prefix have been applied."
 ;;; Core control projections.
 (cl-defstruct (dsh-protocol-projection
                (:constructor dsh-protocol--make-projection))
-  "One session projection: a string KEY and its decoded VALUE.
+  "One session projection with a KEY and its decoded VALUE.
+KEY is a string except for the normalized `continuation' key.
 Known values are protocol structs, queue-item lists or scalar values;
 unknown values retain their wire identity for forward-compatible routing."
   session-id key value)
@@ -1897,22 +1910,25 @@ Subagent cells need the enclosing update frame and are decoded separately."
   "Decode one normalized projection FRAME, preserving its sequence metadata."
   (let* ((raw-key (dsh-protocol--field 'key frame))
          (key (if (symbolp raw-key) (symbol-name raw-key) raw-key)))
+    (when (equal key "conversationContinuation")
+      (setq key 'continuation))
     (dsh-protocol--make-projection
      :session-id (dsh-protocol--field 'sessionId frame)
      :key key
      :value
-     (if (member key '("subagentCatalog" "subagent"
-                       "subagentTiming" "tokenUsage"))
-         (dsh-protocol-subagent-cell--from-alist frame)
-       (dsh-protocol-projection-value--from-alist
-        key (dsh-protocol--field 'value frame)
-        (dsh-protocol--field 'seq frame))))))
+     (pcase key
+       ('continuation (dsh-protocol-continuation--from-alist frame t))
+       ((or "subagentCatalog" "subagent" "subagentTiming" "tokenUsage")
+        (dsh-protocol-subagent-cell--from-alist frame))
+       (_ (dsh-protocol-projection-value--from-alist
+           key (dsh-protocol--field 'value frame)
+           (dsh-protocol--field 'seq frame)))))))
 
 (cl-defstruct (dsh-protocol-control-session
                (:constructor dsh-protocol--make-control-session))
   "One decoded session in a control baseline.
-SUBAGENTS is a complete four-cell batch.  PROJECTIONS starts with Plan and
-questions, including absence watermarks, then keeps other cells in wire order.
+SUBAGENTS is a complete four-cell batch.  PROJECTIONS starts with Plan,
+questions and continuation, including absence watermarks, then keeps wire order.
 For goal/inbox, missing keys stay missing and explicit nil values clear."
   session-id subagents projections)
 
@@ -1932,13 +1948,17 @@ For goal/inbox, missing keys stay missing and explicit nil values clear."
              :value (dsh-protocol-plan-baseline--from-alist baseline))
             (dsh-protocol--make-projection
              :session-id session-id :key "userQuestions"
-             :value (dsh-protocol-user-questions-baseline--from-alist baseline)))
+             :value (dsh-protocol-user-questions-baseline--from-alist baseline))
+            (dsh-protocol--make-projection
+             :session-id session-id :key 'continuation
+             :value (dsh-protocol-continuation--from-alist baseline)))
       (cl-loop
        for cell in (dsh-protocol--list (dsh-protocol--field 'values baseline))
        for raw-key = (car-safe cell)
        for key = (if (symbolp raw-key) (symbol-name raw-key) raw-key)
        when (and (consp cell)
-                 (not (member key '("plan" "userQuestions" "subagentCatalog"
+                 (not (member key '("plan" "userQuestions" "conversationContinuation"
+                                    "subagentCatalog"
                                     "subagent" "subagentTiming" "tokenUsage"))))
        collect (dsh-protocol--make-projection
                 :session-id session-id :key key
@@ -2097,9 +2117,11 @@ Only the receipt ID travels; display metadata and local paths do not."
     (receiptId . ,(dsh-protocol-file-receipt-receipt-id receipt))))
 
 (defun dsh-protocol-session-prompt-request (session id mode content zone)
-  "Encode SESSION's prompt with request ID, MODE, CONTENT and time ZONE."
+  "Encode SESSION's prompt with request ID, MODE, CONTENT and time ZONE.
+The symbol `continue' requests a new turn with no content blocks."
   `((request . ((requestId . ,id) (sessionId . ,session) (mode . ,mode)
-                (content . ,content) (clientTimeZone . ,zone)))))
+                (content . ,(if (eq content 'continue) [] content))
+                (clientTimeZone . ,zone)))))
 
 (defun dsh-protocol-queue-remove-action ()
   "Encode removal of a confirmed queue item."

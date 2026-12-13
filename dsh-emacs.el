@@ -367,7 +367,10 @@ freshly fetched list."
              (dsh-emacs--chat-buffer-sync session-id)
              (dsh-emacs--chat-buffer-context-sync session-id buf)
              (dsh-emacs--chat-buffer-model-sync session-id buf)
-             (dsh-emacs--chat-buffer-preset-sync session-id buf))
+             (dsh-emacs--chat-buffer-preset-sync session-id buf)
+             (when (buffer-live-p buf)
+               (with-current-buffer buf
+                 (dsh-emacs--refresh-continuation))))
            dsh-emacs--chat-buffers))
 
 (defun dsh-emacs--chat-buffer-context-sync (session-id buf)
@@ -1893,6 +1896,44 @@ path."
                   (session (dsh-emacs--chat-session-item session-id)))
         (dsh-protocol-session-running session))))
 
+(defvar-local dsh-emacs--continuation nil
+  "Latest (WATERMARK . FAILED-SEQ) for manual continuation in this chat.")
+
+(defun dsh-emacs--continuable-failure ()
+  "Return the failure sequence that this chat can currently continue."
+  (and (cdr dsh-emacs--continuation)
+       dsh-emacs--buffer-session
+       (not dsh-emacs--buffer-subagent)
+       dsh-emacs--event-ready dsh-emacs-events--host-ready
+       (not dsh-emacs--pending-submissions)
+       (not dsh-emacs--turn-awaiting)
+       (not (dsh-emacs--busy-p))
+       (not (cl-some (lambda (item)
+                       (memq (dsh-protocol-queue-item-placement item)
+                             '(queued steering)))
+                     (dsh-emacs-queue-items)))
+       (cdr dsh-emacs--continuation)))
+
+(defun dsh-emacs--refresh-continuation (&optional update)
+  "Recheck the action after a state change or a sequenced UPDATE.
+Use `:reset' when retiring a host generation.  A late snapshot cannot
+restore a failure already retired by a newer turn or an accepted retry."
+  (cond ((eq update :reset) (setq dsh-emacs--continuation nil))
+        ((and update (or (null dsh-emacs--continuation)
+                         (> (car update) (car dsh-emacs--continuation))))
+         (setq dsh-emacs--continuation update)))
+  (dsh-emacs-render-continuation (dsh-emacs--continuable-failure)))
+
+(defun dsh-emacs-continue-generation (&optional failure-seq)
+  "Continue the latest eligible failed generation in this chat.
+When called from a button, require its FAILURE-SEQ to still be current.
+Keep the draft and staged attachments for a future ordinary prompt."
+  (interactive)
+  (let ((current (dsh-emacs--continuable-failure)))
+    (unless (and current (or (null failure-seq) (equal failure-seq current)))
+      (user-error "No matching failed generation is available to continue"))
+    (dsh-emacs--submit-literal "" :continuation current)))
+
 (defun dsh-emacs--start-turn ()
   "Start live progress and return the sole candidate for an early failure.
 Any input recorded by the host supersedes this tentative attribution."
@@ -2083,9 +2124,14 @@ through rollback and continuation, even on nonlocal exit."
                (when (buffer-live-p origin)
                  (with-current-buffer origin
                    (setq dsh-emacs--pending-submissions
-                         (delq step dsh-emacs--pending-submissions))))))))
+                         (delq step dsh-emacs--pending-submissions))
+                   (when (cdr dsh-emacs--continuation)
+                     (dsh-emacs--refresh-continuation))))))))
       (condition-case err
-          (funcall start #'complete)
+          (progn
+            (when (cdr dsh-emacs--continuation)
+              (dsh-emacs--refresh-continuation))
+            (funcall start #'complete))
         ((error quit)
          (complete)
          (signal (car err) (cdr err)))))))
@@ -2191,7 +2237,7 @@ once every staged file has become a receipt."
          :input-consumed input-consumed)))))
 
 (cl-defun dsh-emacs--submit-literal
-    (message &key mode parts staged history-recorded input-consumed)
+    (message &key mode parts staged history-recorded input-consumed continuation)
   "Send MESSAGE and resolved PARTS without interpreting commands.
 A non-nil MODE (`queue' or `steer') previews the message in the inbox.
 With nil MODE, echo it in the transcript and await the turn in this chat.
@@ -2199,7 +2245,8 @@ Both immediate and queued input use queue delivery on the wire.
 
 STAGED supplies display metadata and the original attachments for rollback.
 HISTORY-RECORDED and INPUT-CONSUMED preserve work already done by a slash
-command, upload or queue action, including a newer draft."
+command, upload or queue action, including a newer draft.
+CONTINUATION is a failed turn's sequence.  It owns no draft or history entry."
   (dsh-emacs-subagent-require (if mode 'send 'mutate))
   (when (and dsh-emacs--buffer-subagent parts)
     (user-error "Attachments are unavailable in subagent conversations"))
@@ -2219,10 +2266,11 @@ command, upload or queue action, including a newer draft."
                        child request-id delivery text zone)
                     (dsh-protocol-session-prompt-request
                      session-id request-id delivery
-                     (dsh-protocol-prompt-content text parts) zone))))
+                     (if continuation 'continue (dsh-protocol-prompt-content text parts))
+                     zone))))
     (dsh-emacs--submit-track
      (lambda (complete)
-       (unless (or history-recorded parts)
+       (unless (or history-recorded parts continuation)
          (dsh-emacs--push-input-history text))
        ;; The stream may confirm the echo or end the turn before HTTP returns.
        (when immediate
@@ -2230,7 +2278,7 @@ command, upload or queue action, including a newer draft."
          (unless (string-empty-p text)
            (dsh-emacs-render-prompt-echo request-id text staged))
          (dsh-emacs-queue--track-submit request-id))
-       (unless input-consumed (dsh-emacs--clear-input))
+       (unless (or input-consumed continuation) (dsh-emacs--clear-input))
        (when mode (dsh-emacs-queue--track-submit request-id text))
        (dsh-emacs--rpc-async
         (if child "subagents/prompt" "session/prompt") payload complete))
@@ -2242,10 +2290,12 @@ command, upload or queue action, including a newer draft."
                  (delete request-id dsh-emacs--turn-awaiting))
            (dsh-emacs-render-retire-echo request-id t))
          (dsh-emacs-queue--retire-submit request-id)
-         (dsh-emacs--restore-draft message staged)
+         (unless continuation (dsh-emacs--restore-draft message staged))
          (message (if mode "Failed to submit: %s" "Failed to send: %s")
                   (dsh-emacs-rpc-error-text value)))
         (immediate
+         (when (and continuation (equal continuation (cdr dsh-emacs--continuation)))
+           (setq dsh-emacs--continuation (list (car dsh-emacs--continuation))))
          (if (member request-id dsh-emacs--turn-awaiting)
              (dsh-emacs--ml-busy-set t)
            (dsh-emacs-render-retire-echo request-id))

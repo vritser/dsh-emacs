@@ -513,12 +513,13 @@
            (subagents (dsh-protocol-control-session-subagents session)))
       (should (equal "control-a" (dsh-protocol-control-session-session-id session)))
       (should (equal (mapcar #'dsh-protocol-projection-key projections)
-                     '("plan" "userQuestions" "goal" "futureCell"
+                   '("plan" "userQuestions" continuation "goal" "futureCell"
                        "contextPressure" "permissions" "inbox")))
       (should (equal (mapcar #'dsh-protocol-projection-session-id projections)
-                     (make-list 7 "control-a")))
-      (pcase-let ((`(,plan ,questions ,goal ,unknown ,context ,permission ,inbox)
+                     (make-list 8 "control-a")))
+      (pcase-let ((`(,plan ,questions ,retry ,goal ,unknown ,context ,permission ,inbox)
                    (mapcar #'dsh-protocol-projection-value projections)))
+        (should (equal retry '(17)))
         (should (= 17 (dsh-protocol-plan-seq plan)))
         (should-not (dsh-protocol-plan-available plan))
         (should (= 17 (dsh-protocol-user-questions-seq questions)))
@@ -537,7 +538,7 @@
          (dsh-protocol-control-session-projections
           (dsh-protocol-control-session--from-alist '(empty . ((asOfSeq . 4)))))))
     (should (equal (mapcar #'dsh-protocol-projection-key projections)
-                   '("plan" "userQuestions")))))
+                   '("plan" "userQuestions" continuation)))))
 
 (ert-deftest dsh-emacs-test-protocol-control-session-tolerates-malformed-inbox ()
   :tags '(dsh-unit)
@@ -551,7 +552,7 @@
     ;; One malformed cell must not discard the rest of the session.
     (should (equal "control-bad"
                    (dsh-protocol-control-session-session-id session)))
-    (should (equal '("plan" "userQuestions" "title" "inbox")
+    (should (equal '("plan" "userQuestions" continuation "title" "inbox")
                    (mapcar #'dsh-protocol-projection-key projections)))
     (should (equal "Kept"
                    (dsh-protocol-projection-value

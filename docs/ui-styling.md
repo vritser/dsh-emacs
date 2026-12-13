@@ -34,8 +34,11 @@ pi-mono):
   face (red), and cancellation/unknown the timestamp face (grey). Explicit titles
   distinguish outcomes even without color. Headers keep the bold title face
   (the muted event-row face in `simple`) and compact spacing; metadata uses the
-  muted timestamp face. `Model error`
-  places its error code on the right and keeps the reason expanded initially.
+  muted timestamp face. `Model error` places its error code on the right
+  and keeps the reason expanded initially. For recoverable errors, the
+  `继续生成` link stays on its own line even when the reason is folded.
+  In `full`, graphical frames with SVG support show a clockwise retry
+  arrow in the link color before the label. In `simple`, the link is text only.
   Normal automatic compaction summaries retain their terminal-style icon in
   `full` style.
 - **Mode-line stats**: a compact status section spliced into the mode line (model, effort, preset,

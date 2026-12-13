@@ -547,6 +547,28 @@ server confirms a newly queued item, its preview has no action cells. Sending
 an item with attachments while idle reports an error and leaves it queued.
 `C-c C-q` manages the whole queue and applies the same send-now restriction.
 
+## Continuing a failed generation
+
+When the server marks a failed turn as recoverable, **继续生成** appears
+on its own line below the **Model error** details. Folding the details
+keeps the button visible. The `simple` style shows just the label. In
+`full`, graphical frames with SVG support add a circular retry arrow.
+Press `RET` on the button, click it, or run
+`M-x dsh-emacs-continue-generation` in that chat. The command starts a new
+turn using the existing conversation. The transcript shows **Continuation
+requested** when the server records the request.
+
+The chat must be connected and idle, with no submission in progress,
+queued message or pending user steer. The action is unavailable in
+subagent chats. Typing a draft or staging files is fine. They stay in
+the composer for your next message. `C-c C-c` keeps its usual behavior.
+
+The server decides which failures qualify, including some timeouts,
+connection failures and rate limits. A manual stop does not qualify.
+Each continuation makes another model request with normal token costs.
+The model may repeat work or tool calls. Check any changes already made
+before continuing a task with side effects.
+
 ## Queue and job menus
 
 `C-c C-q` opens the pending-message list. Type to filter it or use your

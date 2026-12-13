@@ -63,6 +63,8 @@
 ;; module.  The goal round trigger reuses the Goal Row's dsh-web dartboard so
 ;; one goal keeps one icon across the composer and the transcript.
 (declare-function dsh-emacs-composer--goal-icon "dsh-emacs-composer" ())
+(declare-function dsh-emacs-composer--action-image "dsh-emacs-composer"
+                  (svg &optional face))
 
 ;; Defined in dsh-emacs-modeline.el, which loads via dsh-emacs.el after this
 ;; module.  Called at runtime from turn/end handling and event dispatch.
@@ -78,6 +80,8 @@
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs-attachment-preview "dsh-emacs-attachments" (item))
 (declare-function dsh-emacs--confirm-prompt "dsh-emacs" (request-id))
+(declare-function dsh-emacs-continue-generation "dsh-emacs" (&optional failure-seq))
+(declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--start-turn "dsh-emacs" ())
 (declare-function dsh-emacs--finish-turn "dsh-emacs" (execution requests))
 (declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
@@ -2277,6 +2281,7 @@ runtime-context or other injection into invented attribution.")
 The source family is named, not inferred: an unknown or malformed source
 falls back to `Execution requested' without claiming an identity."
   (pcase (dsh-protocol-message-source-kind message)
+    ("retry" "Continuation requested")
     ("agent-message" "Task message received")
     ("team-message" "Team message received")
     ("subagent-settled" "Subtask status updated")
@@ -2354,7 +2359,7 @@ message even when the skill catalog has not loaded."
               (buffer-undo-list t))
           (put-text-property start (1+ start) 'dsh-emacs-round-seq turn-start))
         (setf (plist-get dsh-emacs-render--turn :painted) t)))
-     ((or goal (dsh-emacs-render--turn-trigger-p message))
+     ((or goal (equal kind "retry") (dsh-emacs-render--turn-trigger-p message))
       (dsh-emacs-render--trigger-block event message goal)
       (setf (plist-get dsh-emacs-render--turn :painted) t))
      ((equal kind "skill-invocation")
@@ -4250,7 +4255,9 @@ The earliest loaded event bounds visible work even without `turn/start'."
                  (null dsh-emacs--history-earliest-seq))
         (setq dsh-emacs--history-earliest-seq seq))
       (setf (plist-get dsh-emacs-render--turn :candidate)
-            (dsh-emacs--start-turn)))
+            (dsh-emacs--start-turn))
+      (when (integerp seq)
+        (dsh-emacs--refresh-continuation (list seq))))
     seq))
 
 ;;; ---------------------------------------------------------------------------
@@ -4357,8 +4364,54 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
       (when (equal (dsh-protocol-execution-event-reason execution) "error")
         (dsh-emacs-render-info
          "Model error" (dsh-protocol-execution-event-message execution)
-         nil (dsh-protocol-execution-event-code execution)))
+         (format "failure-%s" (dsh-protocol-execution-event-seq execution))
+         (dsh-protocol-execution-event-code execution))
+        ;; Control can qualify a failure before its transcript row arrives.
+        (dsh-emacs--refresh-continuation))
       (dsh-protocol-execution-event-seq execution))))
+
+(defconst dsh-emacs-render--continuation-svg
+  (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" "
+          "viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"currentColor\" "
+          "stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
+          "<path d=\"M14 8a6 6 0 1 1-1.76-4.24L14 5.5M14 2v3.5h-3.5\"/></svg>")
+  "Clockwise retry arrow for the manual continuation button.")
+
+(defvar-local dsh-emacs-render--shown-continuation nil
+  "Sequence of the error row currently offering a continuation button.")
+
+(defun dsh-emacs-render--continue-action (button)
+  "Continue only the failed turn addressed by BUTTON."
+  (dsh-emacs-continue-generation (button-get button 'dsh-emacs-failure-seq)))
+
+(defun dsh-emacs-render-continuation (seq)
+  "Offer continuation on the error at SEQ, or clear the previous button.
+Never recreate missing history.  Updates retain the row's fold state."
+  (unless (equal seq dsh-emacs-render--shown-continuation)
+    (save-restriction
+      (widen)
+      (dolist (id (delq nil (list dsh-emacs-render--shown-continuation seq)))
+        (let* ((block (dsh-emacs-ui-find-block
+                       (dsh-emacs-render--make-namespace) (format "failure-%s" id)))
+               (show (and block (equal id seq)))
+               (icon (and show (eq dsh-emacs-render-style 'full)
+                          (dsh-emacs-composer--action-image
+                           dsh-emacs-render--continuation-svg 'link)))
+               (model (and block (copy-alist (get-text-property
+                                              (car block) 'dsh-emacs-ui-state)))))
+          (when model
+            (setf (map-elt model :footer)
+                  (when show
+                    (make-text-button
+                     (concat (when icon
+                               (concat (propertize " " 'display icon) " "))
+                             (propertize "继续生成" 'face 'link))
+                     nil 'follow-link t 'mouse-face 'highlight
+                     'help-echo "Continue this failed generation"
+                     'action #'dsh-emacs-render--continue-action
+                     'dsh-emacs-failure-seq seq)))
+            (dsh-emacs-ui-update-fragment model))
+          (setq dsh-emacs-render--shown-continuation (and show seq)))))))
 
 (defun dsh-emacs-render-info (label text &optional block-id detail)
   "Render a compact event row with LABEL, TEXT and optional muted DETAIL.

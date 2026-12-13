@@ -221,8 +221,10 @@ internal state is read, and the selected label comes from
 `completing-read`'s return value. Each menu retains its labels, ordering,
 key table and actions.
 
-The renderer supplies a complete alist snapshot: identity, labels, body,
-border style, optional header/body faces, and the non-foldable flag. Optional
+The renderer supplies a complete alist snapshot with identity, labels, body,
+border style, optional header/body faces, and the non-foldable flag. An
+optional `:footer` keeps its own styling and stays visible below the
+content even when the body is folded. Optional
 `padding` adds a blank line above and below the fragment; standalone
 diagnostics use it to retain their spacing when folded or replaced. Padding
 belongs to the fragment bounds but carries neither header nor body faces.
@@ -1198,6 +1200,22 @@ Real-time state — the transcript, the session list, queue/steer mirrors,
 projections, and the approval/question waterfalls — is NOT polled; it
 arrives over `/api/remote.mux` logical streams (next section).
 
+## Manual continuation
+
+The protocol decoder preserves the projection watermark and the eligible
+failed `turn/end` sequence separately. Follow snapshots, control baselines
+and control changes feed the same buffer-local pair. A newer empty value
+retires the previous choice. A live turn start also advances the watermark
+so late control frames cannot restore an earlier error.
+
+The renderer keys the error row by sequence. Either the row or the
+projection can arrive first. The button occupies the footer, leaving the
+header width for the title and error code. Updating the footer preserves
+the fold state. Selecting the button rechecks the exact failure, both
+connections, busy state, pending submissions and inbox. The command shares
+prompt tracking and confirmation with ordinary sends, leaving the composer
+and input history alone. See [202](../postmortem/202-manual-continuation.md).
+
 ## Pending-input queue (`inbox` projection on `session/control`)
 
 Input sent while a turn runs is delivered through the agent inbox:
@@ -1395,6 +1413,8 @@ refresh (`C-c C-r`):
    text, image galleries and file chips. Inline images fill immediately,
    referenced images load via `session/attachment`, and `RET` or mouse-1
    opens the original. A goal continuation shows **Continuing goal**.
+   A manual retry shows **Continuation requested** without creating
+   a human message or starting a new human history round.
    Other claimed wakes show a folded notice with the source, time and
    recorded body above the work summary. Hidden skill evidence can
    decorate the preceding prompt. Recall, display and history pagination

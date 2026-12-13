@@ -49,6 +49,7 @@
 (declare-function dsh-emacs--submit-literal "dsh-emacs" (message &rest args))
 (declare-function dsh-emacs--submit-track "dsh-emacs" (start callback &optional step))
 (declare-function dsh-emacs--confirm-prompt "dsh-emacs" (request-id))
+(declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--push-input-history "dsh-emacs-input" (text))
 (declare-function dsh-emacs-composer-render "dsh-emacs-composer" ())
 
@@ -258,6 +259,7 @@ Other clients' items in the same frame retain their normal feedback."
                                      (eq (dsh-protocol-queue-item-placement item)
                                          'queued)))
                        collect mark))
+        (dsh-emacs--refresh-continuation)
         (dsh-emacs-queue--schedule-paint)))))
 
 ;;; ---------------------------------------------------------------------------

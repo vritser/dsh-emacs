@@ -2227,6 +2227,31 @@ so the turn owns a foldable activity."
             (ert-info ((format "%s" "footer-tail-keeps-last-text-copy-target"))
               (should (equal (current-kill 0) "**last text**")))))))))
 
+(ert-deftest dsh-emacs-test-render-continuation-survives-narrow-and-folded-error ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (dsh-emacs--replace-input "unsent")
+    (setq-local dsh-emacs-render-style 'simple)
+    (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 24))
+              ((symbol-function 'dsh-emacs-composer--action-image)
+               (lambda (&rest _) (ert-fail "Retry icon in simple style"))))
+      (dsh-emacs-render-info "Model error" "Timed out" "failure-7" "TIMEOUT")
+      (dsh-emacs-render-continuation 7)
+      (goto-char (point-min))
+      (search-forward "Model error")
+      (should (looking-at "[^\n]*TIMEOUT\nTimed out\n继续生成\n"))
+      (dsh-emacs-ui-toggle-fragment)
+      (should-not (string-match-p "Timed out" (buffer-string)))
+      (goto-char (point-min))
+      (search-forward "TIMEOUT\n")
+      (should (looking-at "继续生成\n"))
+      (should (= 7 (button-get (button-at (point)) 'dsh-emacs-failure-seq)))
+      (should (eq (key-binding (kbd "RET")) 'push-button))
+      (dsh-emacs-render-continuation nil)
+      (should-not (string-match-p "继续生成\\|Timed out" (buffer-string)))
+      (should (equal "unsent" (dsh-emacs--get-input))))))
+
 ;; A live completed reply may still be waiting for idle Markdown. The footer
 ;; must survive that replacement and must not become part of the message.
 (ert-deftest dsh-emacs-test-render-footer-absent-during-live-stream ()

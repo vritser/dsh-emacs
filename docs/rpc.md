@@ -318,6 +318,7 @@ as described in the guide.
 | Child controls | `subagents/interruptByUser` replaces `interruptByParent`. Prompt and stop authorize the target child (§4.14). | Both stop paths send the child ID. Only history and follow need the direct parent and mode. Input checks root availability. |
 | Session identity | `origin` can be `subagent`, `side` or `rewind`. An ordinary fork omits it. | Top-level lists exclude side conversations and subagents. Only delegated children get subagent command restrictions (§4.1). |
 | Presets | A deployment with a roster but no default can return `agent-preset/no-default` with `available`. | The draft offers the returned choices on manual retry. |
+| Retry | `conversationContinuation` identifies an eligible failed turn. A queued empty array requests continuation. | The matching error offers [manual continuation](customization.md#continuing-a-failed-generation). A `retry` message appears as a short notice. |
 | Projections | An append batch can publish once at its final sequence. First publication can include unchanged values (§6.1). | The batch decoder retains the final sequence even when the Plan value repeats. |
 | Transport | Cookie exchange, HTTP envelope, mux path and explicit follow activation remain. | Existing transport handles login, activation and stream resynchronization. |
 
@@ -956,6 +957,8 @@ value    { accepted: true }                        // receipt only, no command s
   The Host checks the complete history and can refuse with `session/agent-busy`.
   An accepted continuation records an empty message with `source.kind: 'retry'`
   and `source.rpcId`. It does not repeat the original question.
+  Emacs sends this request only through `dsh-emacs-continue-generation`.
+  The failure sequence guards the local action. It is not a prompt argument.
 - The eligible failure codes in `api/session-controller/src/continuation.ts`
   are `RATE_LIMIT`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`,
   `STREAM_CLOSED` and `INVALID_TOOL_ARGUMENTS`. Eligibility also requires an
@@ -3145,6 +3148,11 @@ they expose the capability; add UI only for an identified Emacs workflow.
 The [migration table](#08-030-migration) covers existing commands. ERT
 exercises the pickers, cancellation on disconnect, child request shapes,
 nested input, session visibility, preset recovery and repeated projections.
+
+A separate test with a local simulated provider ended the first model
+stream early. The real host marked the failure eligible. Pressing `RET`
+on the error row submitted the retry, and the second request completed.
+The draft and staged attachment stayed in the composer.
 
 ### Optional integrations
 

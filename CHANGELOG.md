@@ -28,6 +28,13 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Continue a failed generation.** Click `继续生成` below a recoverable
+  error, press `RET` on it, or run `M-x dsh-emacs-continue-generation`.
+  The button stays visible when you fold the details and shows only text
+  in `simple` style. The original question stays in context, and your draft
+  and staged files remain ready to send.
+  (rationale: [postmortem/202](postmortem/202-manual-continuation.md))
+
 - **Choose a required preset without losing the draft.** When the server
   has no default and offers choices, press `C-c C-c` to select one and
   retry creation. `C-g` leaves the draft editable.
