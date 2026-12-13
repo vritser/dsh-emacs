@@ -123,7 +123,7 @@
           (let (reply)
             (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                        (lambda (method args callback &rest _)
-                         (should (equal method "session/page"))
+                         (should (equal method "session/events"))
                          (should (= (alist-get 'minTurns
                                                (alist-get 'turnWindow
                                                           (alist-get 'request args))) 1))

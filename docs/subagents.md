@@ -136,7 +136,7 @@ the complete argument shapes.
 
 | Operation | RPC | Address or request |
 |---|---|---|
-| Follow and page | `session/follow`, `session/page` | `{kind:'subagent', parentSessionId, childSessionId, mode}` with the direct parent, including for grandchildren |
+| Follow and page | `session/follow`, `session/events` | `{kind:'subagent', parentSessionId, childSessionId, mode}` with the direct parent, including for grandchildren |
 | Inspect projections | `session/projections` | `{request:{sessionId}}` for a passive read |
 | Prompt | `subagents/prompt` | `request` contains `childSessionId`, `requestId`, `delivery`, `content` and optional `clientTimeZone` |
 | Stop from chat or picker | `subagents/interruptByUser` | Flat `{childSessionId}` |

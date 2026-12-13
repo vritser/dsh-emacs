@@ -520,7 +520,7 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
               (switch-to-buffer parent-chat)
               ;; One message per batch: the child's opening tail must leave a
               ;; second page, and the round loader then necessarily crosses
-              ;; several bounded `session/page' requests instead of one.
+              ;; several bounded `session/events' requests instead of one.
               (let ((dsh-emacs-history-window 1)
                     (departure (point-marker)))
                 (dsh-e2e--choose-subagent parent-chat one)
@@ -899,6 +899,26 @@ DSH_E2E_PRESET selects the preset; existing chats and connections are preserved.
                         (> (dsh-protocol-session-updated-at
                             (dsh-emacs--chat-session-item dsh-e2e--session-id))
                            previous-activity))
+                      10))
+                    ;; Confirmation can precede the durable user/message.
+                    (dsh-e2e--check
+                     "history-events-contains-prompt"
+                     (dsh-e2e--wait-until
+                      (lambda ()
+                        (let* ((cut (buffer-local-value 'dsh-emacs--anchor-seq
+                                                        dsh-e2e--chat))
+                               (page (dsh-e2e--rpc
+                                      "session/events"
+                                      (dsh-protocol-history-page-request
+                                       dsh-e2e--session-id nil cut (1+ cut) 50 1))))
+                          (cl-loop for record across (alist-get 'records page)
+                                   for event = (alist-get 'event record)
+                                   thereis
+                                   (and (equal (alist-get 'type event) "user/message")
+                                        (cl-find message
+                                                 (alist-get 'content (alist-get 'data event))
+                                                 :key (lambda (part) (alist-get 'text part))
+                                                 :test #'equal)))))
                       10)))
 
                   (dsh-e2e--rpc

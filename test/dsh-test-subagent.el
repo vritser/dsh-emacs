@@ -368,7 +368,7 @@
         (let* ((args (cdr (assq 'request request)))
                (address (cdr (assq 'address args))))
           (ert-info ((format "%s" "subagent-older-page-uses-durable-address"))
-            (should (equal method "session/page"))
+            (should (equal method "session/events"))
             (should (equal (cdr (assq 'parentSessionId address)) "direct"))
             (should (equal (cdr (assq 'kind address)) "subagent"))
             (should (= (cdr (assq 'throughSeq args)) 40))

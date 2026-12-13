@@ -77,6 +77,11 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Load earlier rounds through `session/events`.** Ordinary chats and
+  subagents now use the current history endpoint. `C-c C-o` retains its
+  round count and cancellation behavior.
+  (rationale: [postmortem/160](postmortem/160-history-human-rounds.md))
+
 - **Open `M-x imenu` on the newest question first**: the loaded-question
   directory now lists the latest user input at the top and earlier questions
   below it, so the menu opens where the conversation left off instead of

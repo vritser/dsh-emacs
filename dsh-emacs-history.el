@@ -95,7 +95,7 @@ response look current.")
 
 (defun dsh-emacs--load-older-history-page (buffer page-value)
   "Prepend one older history page, described by PAGE-VALUE, to BUFFER.
-Runs as the `session/page' callback: renders the page above the currently
+Runs as the `session/events' callback: renders the page above the currently
 loaded transcript, keeps the loaded window viewport in place, extends the
 pagination frontier, and seeds `M-p' recall from the page's user messages."
   (when (buffer-live-p buffer)
@@ -183,7 +183,7 @@ failed, canceled and superseded requests can therefore be retried safely."
                  (plist-get request :target))
         (condition-case err
             (dsh-emacs--rpc-async
-             "session/page"
+             "session/events"
              (dsh-protocol-history-page-request
               (plist-get request :session) (plist-get request :address)
               (plist-get request :through) (plist-get request :before)
@@ -203,7 +203,7 @@ failed, canceled and superseded requests can therefore be retried safely."
            (dsh-emacs-history--load-failed request err)))))))
 
 (defun dsh-emacs-history--consume-rounds-page (buffer request ok value)
-  "Consume one `session/page' VALUE for REQUEST in BUFFER.
+  "Consume one `session/events' VALUE for REQUEST in BUFFER.
 Stage it and either fetch more until the human-round target is met or publish
 the kept range.  Signals on transport, identity, ordering or budget errors."
   (unless (and ok (listp value))

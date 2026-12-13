@@ -1087,7 +1087,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `session/list` | List sessions (including running status, title, cwd) |
 | `session/create` | Create a session |
 | `session/prompt` | Send a message (`mode: "queue"` = next turn, `"steer"` = wake the running agent; text and/or inline base64 image attachments; `requestId` dedups resends) |
-| `session/page` | Read one message-aligned history page before a cursor (feeds `C-c C-o`) |
+| `session/events` | Read one message-aligned history page before a cursor (feeds `C-c C-o`) |
 | `session/updateQueue` | Manage pending inbox items (`edit` text / `remove` / `steer` by itemId) |
 | `session/cancel` | Interrupt the running turn (partial reply is kept, inbox preserved) |
 | `session/fork` | Branch through the latest completed turn, or the reply at point (`C-c C-y`, inclusive `atSeq`) |
@@ -1852,7 +1852,7 @@ user-authored message; child, goal and other host-woken turns are grouped with
 the human round that preceded them. The protocol constructor decodes records,
 oldest/newest sequence numbers and `hasMore`; the loader derives human rounds
 from the accumulated records, so a message-aligned page boundary cannot split
-a turn's start from its user message. `session/page` receives `turnWindow` with
+a turn's start from its user message. `session/events` receives `turnWindow` with
 `minMessages: 1` and the remaining human-round count; because the server counts
 turns, the loop repeats until enough human rounds are staged. `maxMessages`
 stays bounded by `dsh-emacs-history-window`. A loaded page starts at the oldest

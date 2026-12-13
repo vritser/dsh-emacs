@@ -1006,7 +1006,7 @@ pending writes block disconnect.  Stop alone still settles expired responses."
                       (substring url (+ (length base) 5))))
          (record (list :origin origin :owner owner
                        :write (not (member method
-                                           '("session/list" "session/page" "session/attachment"
+                                           '("session/list" "session/events" "session/attachment"
                                              "session/projections" "models/catalog"
                                              "commands/list" "skills/list" "job/list"
                                              "agentPresets/list" "fileReferences/list"

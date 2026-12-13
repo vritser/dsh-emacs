@@ -1096,14 +1096,14 @@ Used for incremental rendering.")
 
 (defvar-local dsh-emacs--history-insert-marker nil
   "When set, transcript insertion happens here instead of above the input.
-`dsh-emacs-load-older-history' prepends an older `session/page' batch by
+`dsh-emacs-load-older-history' prepends an older `session/events' batch by
 binding this to a marker at the current transcript start; nil keeps the
 normal live-stream behavior (insert above the prompt / Composer chrome).")
 
 (defvar-local dsh-emacs--history-earliest-seq nil
   "Seq of the earliest event rendered in this transcript, or nil.
 Set from the follow snapshot's message-aligned tail and pulled earlier by
-every prepended `session/page' batch.  `dsh-emacs-load-older-history' passes
+every prepended `session/events' batch.  `dsh-emacs-load-older-history' passes
 it as the page's exclusive `beforeSeq' cursor, so each page continues where
 the loaded history begins.")
 
@@ -1113,7 +1113,7 @@ The opening snapshot seeds this flag and each loaded page updates it.")
 
 (defvar-local dsh-emacs--history-cursor nil
   "Inclusive upper bound for paging, seeded by the snapshot and raised on trim.
-`dsh-emacs-load-older-history' sends it as `session/page' `throughSeq'.  It
+`dsh-emacs-load-older-history' sends it as `session/events' `throughSeq'.  It
 must be a real seq: the server slices `events[0 .. min(throughSeq + 1,
 beforeSeq))', so the wire's `-1' convention (\"the newest page\") collapses the
 slice to `events[0 .. 0)' and reads an EMPTY page, even when older messages

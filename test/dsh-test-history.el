@@ -59,7 +59,7 @@
                        (goto-char first)
                        (looking-at "FIRST QUESTION"))))))))
 
-;; --- Test: load earlier history forward (session/page prepend) ---
+;; --- Test: load earlier history forward (session/events prepend) ---
 ;; Record the assistant body as markdown so render order can be asserted by
 ;; position:
 ;;   index: 1=USER-1 2=ASSIST-1 3=ASSIST-2 4=ASSIST-3 5=USER-2 6=ASSIST-4
@@ -900,7 +900,7 @@ messages (e.g. `command/done')."
               requests callbacks)
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params callback)
-                       (should (equal method "session/page"))
+                       (should (equal method "session/events"))
                        (push (alist-get 'request params) requests)
                        (setq callbacks (append callbacks (list callback))))))
             (dsh-emacs-events--follow-snapshot

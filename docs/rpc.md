@@ -1015,7 +1015,11 @@ Requires a live Agent (none → `session/not-found`); stops the current turn and
 keeps the pending queue (resumed FIFO after settling). Subagent →
 `subagents/interruptByUser` (§4.14).
 
-#### session.page (deprecated alias of session.events)
+#### session.events
+
+Emacs uses `session/events` for earlier history in both ordinary and child
+chats. The Host retains `session/page` as a deprecated alias.
+
 ```
 args     { request: { address: SessionAddress, throughSeq?: number,
                       beforeSeq?, maxMessages?, turnWindow? } }
@@ -1045,7 +1049,7 @@ activates the Agent.
 #### Passive Session observation
 
 Each method takes `args: {request: {...}}`. These reads leave the Agent idle
-if it was idle. The existing Emacs history path uses `page` and `follow`.
+if it was idle. Emacs uses `events` and `follow` for history.
 
 | Method | Request fields | Result |
 |---|---|---|
@@ -3154,10 +3158,11 @@ The [migration table](#08-030-migration) covers existing commands. ERT
 exercises the pickers, cancellation on disconnect, child request shapes,
 nested input, session visibility, preset recovery and repeated projections.
 
-The [default E2E suite](../test/dsh-e2e.el) passed 37 checks on an isolated
+The [default E2E suite](../test/dsh-e2e.el) passed 38 checks on an isolated
 0.3.0-rc.1 Web server with Node.js 26.15.0. These included the model
 catalog, reading baseline and marks, interrupting a missing child, prompt
-confirmation and a fresh follow snapshot on the same socket. Live delegation, running-status
+confirmation, reading that prompt through `session/events` and a fresh follow
+snapshot on the same socket. Live delegation, running-status
 checks, timed questions and model-generated Plan review require separate
 provider-backed runs.
 

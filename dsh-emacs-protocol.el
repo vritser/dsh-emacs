@@ -1629,7 +1629,7 @@ private.  Missing or invalid counts remain nil; an empty wire array is zero."
 
 (defun dsh-protocol-history-human-rounds (records)
   "Return (TURN SEQ RECORD) for human rounds in RECORDS, oldest first.
-RECORDS is an accumulated `session/page' history list, oldest first.  A human
+RECORDS is an accumulated `session/events' history list, oldest first.  A human
 round is a turn containing a user-authored `user/message'; child, goal and
 other host wakes are not rounds by this definition.  The turn's own
 `turn/start' record supplies SEQ and RECORD.  Scanning the accumulated list
@@ -2345,7 +2345,7 @@ Both decisions are result values, not rejected waterfall errors."
 ;; pagination and round metadata are decoded here for the history controller.
 (cl-defstruct (dsh-protocol-history-page
                (:constructor dsh-protocol--make-history-page))
-  "One decoded `session/page' history window.
+  "One decoded `session/events' history window.
 RECORDS retain raw events and OLDEST/NEWEST are its sequence cursors.  ROUNDS
 is supplied by the history loader from
 `dsh-protocol-history-human-rounds' over the accumulated records; the wire
