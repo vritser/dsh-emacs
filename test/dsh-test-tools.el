@@ -460,6 +460,47 @@ Lets a test drive a malformed content value through the result path."
       (should (equal "  + new" (nth 516 rows)))
       (should (equal "    tail" (car (last rows)))))))
 
+(ert-deftest dsh-emacs-test-tools-apply-patch-applied-files ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs-tool-expand-by-default nil)
+    (dsh-emacs-render-tool-call
+     (dsh-emacs-test--tool-call-event
+      1 "p" "apply_patch" "{\"input\":\"*** Begin Patch\\nproposed\"}"))
+    (should-not (string-match-p "Begin Patch" (buffer-string)))
+    (dsh-emacs-render-tool-result
+     (dsh-emacs-test--tool-result-event-meta
+      2 "p" "applied"
+      '((diffs . [((path . "one.el") (oldText . "before") (newText . "after"))
+                  ((path . "one.el") (oldText . nil) (newText . "again"))
+                  ((path . "two.el") (oldText . nil) (newText . "added"))]))))
+    (should (string-match-p "Apply Patch.*2 files" (buffer-string)))
+    (should-not (string-match-p "added" (buffer-string)))
+    (goto-char (car (dsh-emacs-ui-find-block
+                     (dsh-emacs-render--make-namespace) "tool-p")))
+    (dsh-emacs-ui-toggle-fragment)
+    (dolist (part '("one.el" "- before" "+ after" "+ again" "two.el"
+                    "+ added" "└ +3 -1 · 2 files"))
+      (should (string-match-p (regexp-quote part) (buffer-string))))
+    (should-not (string-match-p "proposed" (buffer-string)))))
+
+(ert-deftest dsh-emacs-test-tools-apply-patch-keeps-diagnostics ()
+  :tags '(dsh-unit)
+  (dolist (case '((nil [])
+                  (nil [((path . "a") (newText . "ok")) ((newText . "bad"))])
+                  (t [((path . "a") (newText . "failed"))])))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs-tool-expand-by-default t)
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event 1 "p" "apply_patch" "{\"input\":\"raw\"}"))
+      (dsh-emacs-render-tool-result
+       (dsh-emacs-test--tool-result-event-meta
+        2 "p" "diagnostic" (list (cons 'diffs (cadr case))) (car case)))
+      (should (string-match-p "diagnostic" (buffer-string)))
+      (should-not (string-match-p "└ " (buffer-string))))))
+
 ;; A write keeps its argument-derived whole-file diff when the result records
 ;; none, and repeated paths get a gap row instead of a second path row.
 (ert-deftest dsh-emacs-test-tools-tool-write-keeps-whole-file-diff ()

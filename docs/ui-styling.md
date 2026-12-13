@@ -25,7 +25,7 @@ pi-mono):
   in `full` (one state-colored dot in `simple`) and, in `full`, the status tint
   (pending=orange, success=green, error=red); bash/pwsh rows
   expand into a terminal card (`$` prompt + output, error/interrupt footer),
-  read rows into a line-numbered file card, write/edit rows into a diff card,
+  read rows into a line-numbered file card, write/edit/apply_patch rows into a diff card,
   `ask_user_question` rows into their question/answer record, and every other
   variant into an IN/OUT section
 - **Execution events**: retry/failed/cancelled reply cards, `Model error` and
@@ -222,6 +222,12 @@ for no added meaning (see
   `⋯ Large replacement: middle shown without alignment` row introduces the
   whole old/new middle, and totals count those displayed replacement rows.
   This bound keeps comparison work limited on the live event path.
+- **`apply_patch` uses the same diff layout** for a successful result with
+  valid, nonempty `meta.diffs`. The folded row shows the path for one file
+  or a count of distinct paths for several files. Expand it to compute the
+  aligned lines and totals. Pending calls show their input on expansion.
+  Failed calls and results with missing, empty or malformed diffs keep the
+  input and output for diagnosis. See [205](../postmortem/205-applied-patch-diffs.md).
 - **`present` rows expand into a declared-files card** (dsh web `PresentRow`):
   the header summary is the call's `files[].path` list, comma-joined under the
   `Present files` title, and the body is the result text (`Presented <path>`

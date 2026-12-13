@@ -291,6 +291,7 @@ collapsible checklist."
     ("glob"       . "search")
     ("write"      . "write")
     ("edit"       . "edit")
+    ("apply_patch" . "edit")
     ("run_code"   . "code")
     ("ask_user_question" . "question")
     ("create_goal" . "goal")
@@ -668,12 +669,14 @@ there is no previewable content."
 
 (defun dsh-emacs-render--tool-summary (name args)
   "Format NAME's decoded ARGS as a one-line summary."
-  (or (dsh-emacs-render--goal-call-summary name args)
-      (let ((paths (dsh-protocol-tool-arguments-paths args))
-            (summary (dsh-protocol-tool-arguments-summary args)))
-        (if (and (equal name "present") paths)
-            (mapconcat #'identity paths ", ")
-          (when summary (dsh-emacs-render--first-line summary))))))
+  (let ((paths (dsh-protocol-tool-arguments-paths args))
+        (summary (dsh-protocol-tool-arguments-summary args)))
+    (cond
+     ;; The first line of a patch is just a delimiter.
+     ((equal name "apply_patch") nil)
+     ((and (equal name "present") paths) (mapconcat #'identity paths ", "))
+     (t (or (dsh-emacs-render--goal-call-summary name args)
+            (when summary (dsh-emacs-render--first-line summary)))))))
 
 (defun dsh-emacs-render--tool-body-text (args)
   "Format decoded tool ARGS as the args section of a tool card body."
@@ -3166,27 +3169,25 @@ FILES is the number of distinct paths."
              rows)))))
     (list (nreverse rows) added removed (length files))))
 
-(defun dsh-emacs-render--diff-card-body (name args-raw meta state)
-  "Compose the expanded body of a `write'/`edit' diff card, or nil.
+(defun dsh-emacs-render--diff-card-body (name args-raw applied state)
+  "Compose an expanded file mutation card for NAME, or return nil.
 Mirrors dsh web's DiffBlock; see `dsh-emacs-render--diff-rows' for the rows,
 which are drawn on the transcript background with no card surface band — the
 -/+ line colors carry the structure, and padding every row of a whole-file
 write to the box width would bloat the transcript for no gain.
-NAME and ARGS-RAW are the tool call's name and argument JSON, META the
-settled result's metadata.
-
-While STATE is `pending' the body is the diff the arguments intend.  On
-`success', the recorded applied `meta.diffs' win; an `edit' whose result
-records none falls back to the generic ioCard (an edit can match nothing)
-while a `write' keeps its intended whole-file diff.  Other states or
-unusable arguments return nil so the caller preserves diagnostic output."
-  (let* ((intended (dsh-protocol-intended-diff--from-alist name args-raw))
-         (hunks (cond ((null intended) nil)
+APPLIED holds the decoded result hunks.  A patch can change several files,
+so use only its recorded changes.  For a pending write or edit, preview
+ARGS-RAW.  Only a write keeps its preview when STATE is `success' but the
+result has no hunks.  Leave failures to the diagnostic card."
+  (let* ((patch (equal name "apply_patch"))
+         (intended (unless patch
+                     (dsh-protocol-intended-diff--from-alist name args-raw)))
+         (hunks (cond (patch (and (eq state 'success) applied))
+                      ((null intended) nil)
                       ((eq state 'pending) (list intended))
                       ((not (eq state 'success)) nil)
-                      ((equal name "write")
-                       (or (dsh-protocol-applied-diffs--from-alist meta) (list intended)))
-                      (t (dsh-protocol-applied-diffs--from-alist meta)))))
+                      ((equal name "write") (or applied (list intended)))
+                      (t applied))))
     (when hunks
       (pcase-let ((`(,rows ,added ,removed ,files)
                    (dsh-emacs-render--diff-rows hunks)))
@@ -3475,7 +3476,7 @@ everything else `success'."
     (dsh-protocol-event-sequence--from-alist event)))
 
 (cl-defun dsh-emacs-render--settled-tool-body
-    (&key variant name args args-raw meta text state out-text exit-code signal
+    (&key variant name args args-raw meta diffs text state out-text exit-code signal
           error-reason status-text)
   "Format a settled tool body from captured card facts at the current width."
   (or (and (equal variant "bash")
@@ -3484,7 +3485,7 @@ everything else `success'."
       (and (eq state 'success)
            (dsh-emacs-render--read-card-body name args-raw meta text))
       (and (member variant '("write" "edit"))
-           (dsh-emacs-render--diff-card-body name args-raw meta state))
+           (dsh-emacs-render--diff-card-body name args-raw diffs state))
       (dsh-emacs-render--present-card-body name text)
       (dsh-emacs-render--job-card-body name text)
       (dsh-emacs-render--tool-body-io args text status-text)))
@@ -3584,11 +3585,19 @@ tracking belongs to `dsh-emacs-render-tool-result'."
                               (goal-value
                                (dsh-emacs-render--goal-card-body goal-value))
                               (t "")))
+             (diffs (and (eq state 'success)
+                         (member variant '("write" "edit"))
+                         (dsh-protocol-applied-diffs--from-alist meta)))
              ;; An ask row's header states the outcome of its question
              ;; set (`2/3 answered', `pending', `interrupted',
              ;; `cancelled'); a settled set the card cannot describe falls
              ;; back to the result preview like any other row.
              (row-summary (cond
+                           ((and diffs (equal name "apply_patch"))
+                            (let ((paths (delete-dups (mapcar #'car diffs))))
+                              (if (cdr paths)
+                                  (format "%d files" (length paths))
+                                (car paths))))
                            (ask-questions
                             (or (dsh-emacs-render--ask-summary
                                  ask-answers error-code t ask-pending)
@@ -3635,7 +3644,7 @@ tracking belongs to `dsh-emacs-render-tool-result'."
                        (apply-partially
                         #'dsh-emacs-render--settled-tool-body
                         :variant variant :name name :args args :args-raw args-raw
-                        :meta meta :text full-text :state state
+                        :meta meta :diffs diffs :text full-text :state state
                         :out-text (nth 0 shell)
                         :exit-code exit-code :signal signal
                         :error-reason error-reason :status-text status-text))))

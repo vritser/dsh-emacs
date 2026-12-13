@@ -28,6 +28,11 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Review multi-file patches in the transcript.** Expand an `apply_patch`
+  row with `RET` to see the recorded changes for each file and the total
+  lines added and removed. Failed calls keep their diagnostic output.
+  (rationale: [postmortem/205](postmortem/205-applied-patch-diffs.md))
+
 - **Change a subagent's model or reasoning effort.** Use `C-c C-m` or
   `C-c C-e` in a continuable child chat with an available root. Your choice
   applies to that child and leaves the parent and global default alone.
