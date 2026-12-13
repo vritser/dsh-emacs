@@ -1,5 +1,7 @@
 # 156 — A create with an unusable preset falls back to the host default
 
+Missing-default recovery superseded by [201](201-dsh-030-protocol-baseline.md).
+
 ## Background
 
 `session/create` rejects an unknown or non-composable `agentPreset` with

@@ -631,6 +631,9 @@ matches the workspace registered for it under any spelling."
 (defvar-local dsh-emacs--creation-context nil
   "Creation arguments (DIRECTORY WORKSPACE PRESET SERVER ID) for a draft.")
 
+(defvar-local dsh-emacs--creation-presets nil
+  "Preset ids offered by a host with no default for this draft.")
+
 (defvar-local dsh-emacs--creation-pending nil
   "Identity of the pending creation attempt, or nil after failure.")
 
@@ -649,7 +652,7 @@ clearing the draft, using the last session identity confirmed by the server."
   (setq-local header-line-format nil))
 
 (defun dsh-emacs-retry-session-creation ()
-  "Create the current draft's session, or retry after a failed attempt."
+  "Create the draft's session or retry, choosing a preset if required."
   (interactive)
   (unless (and (derived-mode-p 'dsh-emacs-draft-mode)
                dsh-emacs--creation-context)
@@ -661,13 +664,24 @@ clearing the draft, using the last session identity confirmed by the server."
                (context dsh-emacs--creation-context)
                (buf (current-buffer))
                (attempt (list id)))
+    (when dsh-emacs--creation-presets
+      (unless (equal server (dsh-emacs--server-base-url))
+        (user-error "Restore the original server before choosing a preset"))
+      (setq preset (completing-read "Agent preset: " dsh-emacs--creation-presets nil t))
+      (unless (member preset dsh-emacs--creation-presets)
+        (user-error "A preset is required"))
+      (setq context (list dir workspace preset server id)
+            dsh-emacs--creation-context context
+            dsh-emacs--creation-presets nil))
     (setq dsh-emacs--creation-pending attempt
           header-line-format nil)
     (cl-labels
         ((fail (reason)
            (setq dsh-emacs--creation-pending nil
                  header-line-format
-                 (concat "Creation failed — C-c C-c retries: "
+                 (concat (if dsh-emacs--creation-presets
+                             "C-c C-c to choose a preset — "
+                           "Creation failed — C-c C-c retries: ")
                          (replace-regexp-in-string "%" "%%" reason t t)))
            (message "Failed to create session: %s" reason))
          (step (fn &rest args)
@@ -683,24 +697,23 @@ clearing the draft, using the last session identity confirmed by the server."
                    ((error quit) (fail (error-message-string err))))))))
          (created (ok value)
            (if (not ok)
-               (if (and preset
-                        (dsh-emacs--agent-preset-unavailable-p value))
-                   (progn
-                     ;; The server no longer has the preset this draft asked
-                     ;; for (removed or renamed, e.g. a stale
-                     ;; `dsh-emacs-default-preset').  The web applies the same
-                     ;; recovery when restoring a saved blank Session; here
-                     ;; every create carries the preset, so retry once under
-                     ;; the host default and keep the fallback for manual
-                     ;; retries.
-                     (let ((missing preset))
-                       (setq preset nil
-                             context (list dir workspace nil server id)
-                             dsh-emacs--creation-context context)
-                       (message "Preset %s unavailable; using the host default"
-                                missing))
-                     (create))
-                 (fail (dsh-emacs-rpc-error-text value)))
+               (pcase (dsh-protocol-rpc-error-code
+                       (dsh-protocol-rpc-error--from-alist value))
+                 ((and (or "agent-preset/not-found" "agent-preset/invalid")
+                       (guard preset))
+                  ;; Retry a stale choice once without a preset.
+                  (message "Preset %s unavailable; using the host default" preset)
+                  (setq preset nil
+                        context (list dir workspace nil server id)
+                        dsh-emacs--creation-context context)
+                  (create))
+                 ("agent-preset/no-default"
+                  ;; Only a manual retry may enter the minibuffer.
+                  (setq dsh-emacs--creation-presets
+                        (cdr (dsh-protocol-agent-preset-error--from-alist value))
+                        dsh-emacs--creation-context (list dir workspace nil server id))
+                  (fail (dsh-emacs-rpc-error-text value)))
+                 (_ (fail (dsh-emacs-rpc-error-text value))))
              (widen)
              (let* ((session (dsh-protocol-session--from-alist value))
                     (sid (dsh-protocol-session-session-id session))
@@ -940,15 +953,6 @@ valid choice; otherwise the roster's `isDefault' preset; otherwise nil
                           (dsh-protocol-agent-preset-id p)))
                    presets)))))
 
-(defun dsh-emacs--agent-preset-unavailable-p (value)
-  "Non-nil when RPC error VALUE says the requested preset is unusable.
-Covers `agent-preset/not-found' (the id no longer exists) and
-`agent-preset/invalid' (the id resolves but cannot compose), the two
-codes the dsh web drops a restored blank's preset for."
-  (member (dsh-protocol-rpc-error-code
-           (dsh-protocol-rpc-error--from-alist value))
-          '("agent-preset/not-found" "agent-preset/invalid")))
-
 (defun dsh-emacs--read-preset (&optional default)
   "Read an agent preset id for a new session; nil keeps the host default.
 Choices come from the cached `agentPresets/list' roster; a cached roster is
@@ -1153,9 +1157,8 @@ fingerprint (an action created before fingerprints existed) has expired."
 ;; ---------------------------------------------------------------------------
 
 (defun dsh-emacs--workspace-sessions (workspace-id)
-  "Return SESSIONS belonging to WORKSPACE-ID, excluding archived,
-subagent and blank rows.  Returns a list of session structs in recency
-order."
+  "Return visible sessions in WORKSPACE-ID in recency order.
+Use the same visibility rules as the session list."
   (when-let* ((ws (dsh-emacs--workspace-by-id workspace-id)))
     (let ((session-ids (dsh-protocol-workspace-session-ids ws)))
       (dsh-emacs-session--sort-by-recency
@@ -1920,7 +1923,7 @@ An interrupted turn still retires its prompts without a completion notice."
          "✓ Run finished")))))
 
 (defun dsh-emacs-interrupt-turn ()
-  "Interrupt the running turn via `session/cancel'.
+  "Interrupt the running session or its addressed subagent.
 
 The server stops the agent mid-flight; the partial reply stays in the
 transcript and `turn/end' arrives normally, which clears the spinner.
@@ -1935,7 +1938,7 @@ until the next wake (see `dsh-emacs-list-queue')."
     ;; event owns completion, even if the next turn has already started.
     (message "⏸ Stop requested")
     (dsh-emacs--rpc-async
-     (if dsh-emacs--buffer-subagent "subagents/interruptByParent" "session/cancel")
+     (if dsh-emacs--buffer-subagent "subagents/interruptByUser" "session/cancel")
      (if dsh-emacs--buffer-subagent
          (dsh-protocol-subagent-stop-request dsh-emacs--buffer-subagent)
        (dsh-protocol-session-cancel-request session-id))

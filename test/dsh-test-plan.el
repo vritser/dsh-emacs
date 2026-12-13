@@ -124,11 +124,15 @@
           (with-current-buffer first
             (ert-info ((format "%s" "plan-absent-from-control-clears-capability"))
               (should (null dsh-emacs--modeline-plan)))
-            (dsh-emacs-events--host-item
-             nil '((type . "projection") (sessionId . "plan-main")
-                   (seq . 12)
-                   (changes . [((key . "plan")
-                                (val . ((active . t) (pending . :json-false))))])))
+            ;; A batch can skip intermediate sequences and repeat a value.
+            ;; The unchanged publication must still fence out snapshot 11.
+            (dolist (seq '(9 12))
+              (dsh-emacs-events--host-item
+               nil `((type . "projection") (sessionId . "plan-main")
+                     (seq . ,seq)
+                     (changes . [((key . "plan")
+                                  (val . ((active . t) (pending . :json-false))))])))
+              (should (= seq dsh-emacs--modeline-plan-seq)))
             (dsh-emacs-events--follow-snapshot
              first '((cursor . 11) (records . [])
                      (projections . ((asOfSeq . 11)

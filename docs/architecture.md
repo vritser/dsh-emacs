@@ -119,6 +119,9 @@ callbacks require the original live draft, token and server. Pending drafts
 have no active session fallback. Failures preserve the text and surface in the
 header; `C-c C-c` retries. Workspace creation failures stop the chain instead
 of changing the requested placement.
+If the host has no default preset, the draft stores the offered IDs.
+Only a manual retry opens completion, keeping the asynchronous callback
+out of the minibuffer. See [201](../postmortem/201-dsh-030-protocol-baseline.md).
 
 `dsh-emacs-server-ensure-async` owns asynchronous HTTP readiness and launch-token
 exchange, bounded startup polling, local-only launch, and cancellation on draft
@@ -700,8 +703,10 @@ gates each run behind `y-or-n-p` (see docs/shell-commands.md).
 
 ## Protocol layer (`dsh-emacs-protocol.el`)
 
-The development baseline is dsh 0.2.2-rc.1. A control `projection` frame
-contains a batch of `{key, val}` changes at one event sequence. The protocol
+The implementation targets [dsh 0.3.0-rc.1](rpc.md#08-030-migration).
+A control `projection` frame contains a batch of `{key, val}` changes.
+Its sequence is the watermark shared by the values. At 0.3.0-rc.1
+one frame can cover a whole log append batch. The protocol
 decoder produces typed cells; the event layer applies the batch before one
 session-list repaint. Omitted keys remain unchanged. Chat follows explicitly
 request background activation, whose completion is separate from the opening
@@ -884,7 +889,7 @@ protocol field changes stay in the decoder. Covered payloads:
   title, path, createdAt, updatedAt)
 - `workspace/create` / `rename` / `delete` / `insertBefore` →
   `dsh-protocol-workspace-result` (workspace, created)
-- `session/modelCatalog` → `dsh-protocol-model-directory` → `provider-group` →
+- `models/catalog` → `dsh-protocol-model-directory` → `provider-group` →
   `model-catalog-entry` → `reasoning` → `effort`, plus
   `dsh-protocol-model-selection` for `current`
 - `session/selectModel` → `dsh-protocol-model-selection-result` (selected)
@@ -938,7 +943,7 @@ protocol field changes stay in the decoder. Covered payloads:
   document in a synthetic event.
 
 Covered payloads are converted once at their owning boundary:
-`session/modelCatalog` responses become a `dsh-protocol-model-directory`
+`models/catalog` responses become a `dsh-protocol-model-directory`
 before the picker reads them; the cached
 session/workspace lists are stored as structs too. Helper `dsh-protocol--struct`
 accepts either a wire alist or an already-converted struct, so callers and
@@ -1077,7 +1082,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `session/updateQueue` | Manage pending inbox items (`edit` text / `remove` / `steer` by itemId) |
 | `session/cancel` | Interrupt the running turn (partial reply is kept, inbox preserved) |
 | `session/fork` | Branch through the latest completed turn, or the reply at point (`C-c C-y`, inclusive `atSeq`) |
-| `session/modelCatalog` | List the routable model catalog for a session |
+| `models/catalog` | Read the deployment catalog for both pickers. Disconnect can cancel this read. |
 | `session/selectModel` | Switch the session's model |
 | `session/rename` | Rename a session (its display title) |
 | `session/attachment` | Fetch a stored image attachment (ref + base64 data) |
@@ -2037,6 +2042,12 @@ See [decision 200](../postmortem/200-session-summary-refresh.md).
 
 ## Subagent conversations
 
+[Child controls](subagents.md#protocol-contracts) and history have different
+addressing rules in 0.3.0-rc.1. Only `subagent` origins get delegated
+command restrictions. The list, workspace switcher and session mentions
+exclude side conversations and subagents from top-level candidates.
+Existing Rewind replacements use the ordinary visibility rules.
+
 `dsh-emacs-subagent.el` owns the host-wide four-cell projection store, per-cell
 sequence cuts, cold-read retries and minibuffer child selection. Protocol
 constructors normalize identity/catalog/timing and cumulative token usage; token arithmetic
@@ -2049,8 +2060,10 @@ error. Async cold reads retain that error and release their request token;
 no hinted values enter the sequenced store. The picker skips metric reads for
 external children, and opening their local chat fails before connecting.
 
-Each child chat carries its direct-parent address. Follow, paging, prompt and
-stop serialize that address in the protocol module. The entry point owns input
+Each child chat carries its direct-parent address for follow and paging.
+Prompt and stop identify only the child. The composer follows delegation
+links to check the root Agent. Missing or cyclic lineage leaves input
+closed until the summaries resolve it. The entry point owns input
 read-only presentation and command guards; Composer renders its reason. Cold
 reads use a host-owned callback buffer so closing the originating chat cannot
 strand requests. The picker reads a missing root catalog at command time and

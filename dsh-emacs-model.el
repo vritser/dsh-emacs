@@ -305,7 +305,7 @@ the stock long separator lines inside the picker only)."
 ;;;###autoload (autoload 'dsh-emacs-select-model "dsh-emacs" nil t)
 (defun dsh-emacs-select-model ()
   "Choose a model for the current session from the live model catalog.
-Lists the models the host can route to (`session/modelCatalog'), shows each
+Lists the models the host can route to (`models/catalog'), shows each
 under its provider as its id, reads one with `completing-read'
 and switches via `session/selectModel'.  Each row's key carries its
 provider (hidden from display), and the provider display name is part
@@ -321,12 +321,12 @@ immediately."
   (dsh-emacs-server-ensure)
   (let ((session-id (dsh-emacs--active-session-id)))
     (unless session-id (user-error "Open or select a session first"))
-    ;; `session/modelCatalog' is session-agnostic (args {}), so its only
+    ;; `models/catalog' is session-agnostic (args {}), so its only
     ;; "current"-ish value is the host `default'.  The session's real
     ;; running model lives in the cached row's `modelSelection' projection
     ;; (`lastUsed'), and is resolved inside `dsh-emacs--select-model-prompt'
     ;; (falling back to the catalog default only when the row has none yet).
-    (dsh-emacs--rpc-async "session/modelCatalog" nil
+    (dsh-emacs--rpc-async "models/catalog" nil
                           (lambda (ok value)
                             (if (not ok)
                                 (message "Failed to list models: %s"
@@ -435,7 +435,7 @@ runs in the catalog's asynchronous process-filter callback."
 ;;;###autoload (autoload 'dsh-emacs-select-effort "dsh-emacs" nil t)
 (defun dsh-emacs-select-effort ()
   "Choose a reasoning effort for the current session's running model.
-Reads the live model catalog (`session/modelCatalog') to find the running
+Reads the live model catalog (`models/catalog') to find the running
 model's `reasoning' options, pre-selects the effort the session already
 runs at (or the model's default), and switches via `session/selectModel'
 with the same provider and model.  A model without reasoning-effort
@@ -446,7 +446,7 @@ updates immediately."
   (dsh-emacs-server-ensure)
   (let ((session-id (dsh-emacs--active-session-id)))
     (unless session-id (user-error "Open or select a session first"))
-    (dsh-emacs--rpc-async "session/modelCatalog" nil
+    (dsh-emacs--rpc-async "models/catalog" nil
                           (lambda (ok value)
                             (if (not ok)
                                 (message "Failed to list models: %s"

@@ -1,56 +1,24 @@
-# dsh RPC Protocol Reference (dsh 0.2.2, audited at 0.2.2-rc.1)
+# dsh RPC protocol reference for 0.3.0-rc.1
 
-This reference tracks the dsh (DeepSeek Harness) Web protocol for maintaining
-and extending dsh-emacs. The 2026-11-05 source audit compares
-`dsh-v0.2.1-rc.2` (`687f282e8625c6b8d11ff58211a90524be2e4317`) with
-`dsh-v0.2.2-rc.1` (`66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`) in
-`/Users/ed/github/deepseek-harness`. The target is the release tag: the checkout's
-master branch also contains later changes. §0.7 records the client adaptations.
-This round has source and local regression coverage, not a 0.2.2 live E2E run.
-Earlier live checks against 0.2.1-rc.2 remain historical evidence only.
+This source audit compares
+[`dsh-v0.2.2-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.1)
+(`66491b05e3`) with
+[`dsh-v0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.1)
+(`bb6cdc3826`). It includes the intervening 0.2.3 and 0.3.0 alphas.
 
-**The earlier 0.2.1 migration required targeted adaptation.** In particular, `session/create`
-may return a different identity, and `session/projections` can return
-sequence-free migration hints. New capabilities include an independent API
-Peer connection, access snapshots, effective working-directory state, durable
-job lifecycle records, managed subagent activations, and a plugin market.
-Terminal input/output moves to a duplex stream. The HTTP RPC envelope,
-`/api/remote.mux` carrier and Session format **V4** remain; the known durable
-event vocabulary grows from **59 to 62**. Existing browser-cookie authentication
-continues to work. See §0.6 for the migration matrix and §12 for adoption
-priorities; documenting a capability does not mean dsh-emacs implements it.
+**Client compatibility.** The development version of dsh-emacs 0.9.0
+targets 0.3.0-rc.1. See the [migration table](#08-030-migration)
+for the changed requests and the [adoption notes](#13-client-adoption-for-030)
+for verification scope.
 
-Earlier audits are retained as historical comparisons: 0.1.2 and 0.1.5 were
-live-probed; 0.1.6, 0.1.7 and 0.2.0 were source-compared. In particular, §0.5's
-"no mandatory migration" conclusion applies to **0.2.0 only**.
-
-- Protocol model: **unary Remote RPC (HTTP POST) + multiplexed Remote stream (a
-  single WebSocket)**. Logical messages are decoupled from the physical channel:
-  Remote calls and Remote streams share the same `client-request` /
-  `server-response` envelope and the same error body; session events / control
-  state / host notifications each travel over their own named stream endpoint.
-- Channel address: `http://127.0.0.1:3080` (the dsh web default port;
-  `--host 0.0.0.0` is rejected).
-- **Browser session authentication**: since 0.1.2-rc.1, every `/api` request and
-  every WebSocket upgrade requires a signed `dsh-auth-*` cookie (see §1.3).
-  0.2.1 additionally offers independent API Peers through `/connect`. The existing
-  dsh-emacs implementation already supports exchanging
-  the `/?token=…` URL printed by `dsh web` for that cookie and sending it.
-- Field names always use the on-wire camelCase / kebab-case originals; dsh-emacs'
-  `dsh-emacs-protocol.el` is responsible for funneling these names into
-  `cl-defstruct` accessors.
-
-> **Relationship to the 0.1.2-rc.1 document**: this document supersedes the old
-> `docs/rpc.md`. The transport layer, envelope, authentication, stream carrier,
-> and the vast majority of namespaces are the same as in 0.1.2; the differences
-> are concentrated in the **session event vocabulary (V3)**, the **open stream
-> frames (assistant-stream)**, the **new namespaces** (`workspaceFiles`,
-> `fileUploads`, `sessionFeedback`), and the **new HTTP routes** (`/api/file`,
-> `/api/present.*`, `/api/session/uploadFileBinary`). The dsh-emacs client **has
-> already migrated to this protocol surface** (`/api/<namespace>/<method>` unary
-> calls + `session/follow`, `session/control`, `workspace/follow`, `$events` on
-> the single `/api/remote.mux`); the next section records six rounds of
-> upstream changes through 0.2.1. §11 records 0.2.0 adoption; §12 covers 0.2.1.
+- §§1–10 describe the Host contract. A profile's mounted plugins and the
+  caller's access determine which operations are available.
+- §0 records successive migrations. §§11–12 retain earlier adoption notes
+  for 0.2.0 and 0.2.1. Use the current endpoint names in §4 for new code.
+- Unary calls use HTTP POST. Logical streams share the `/api/remote.mux`
+  WebSocket carrier. Session format remains V4, with 65 known event types.
+- Examples use wire names. In Emacs, encode requests and decode responses
+  in `dsh-emacs-protocol.el`. Business code consumes decoded values.
 
 ## 0. Migration Cross-Reference (dsh-emacs Perspective)
 
@@ -322,7 +290,7 @@ recipes are §11.
 | `session/follow` | Opening a stream is passive unless `activate:true` is supplied | Chat opens request activation and assistant deltas. A snapshot does not acknowledge Agent readiness; subagent reads retain their own routing. |
 | `session/attachment` | Requires `{sessionId, attachment: ImageAttachmentRef}` | Keep the full message reference through automatic fetch and RET retry, including dimensions and byte length. |
 | Session summaries | Omit `contextPressure`, `contextBreakdown`, `turnOutline` and `imageLimits` | Existing follow/control projection readers supply chat context; incomplete list rows leave an existing meter unchanged. |
-| History and state | Adds `events`, `observeEvents`, `observeProjections`, `state`, `observeState`, `wait`; `page` remains a deprecated alias and gains a returned cursor | Existing bounded paging and follow paths remain valid; these new observation endpoints are not called. |
+| History and state | Adds `events`, `observeEvent`, `observeProjections`, `state`, `observeState`, `wait`; `page` remains a deprecated alias and gains a returned cursor | Existing bounded paging and follow paths remain valid; these new observation endpoints are not called. |
 | Model and prompt | Optional model badges and image-upload receipts; existing inline images and file receipts remain accepted | Existing model selection, prompt and command encoders remain valid. |
 | Subagents and forks | Ordinary forks no longer record `parentSession`; release-tag child catalogs retain ID/mode/label rows | Existing origin-based child classification and direct-parent addresses remain valid. Later master-only named catalog changes are outside this baseline. |
 
@@ -335,6 +303,34 @@ The unary envelope, browser-cookie authentication, mux carrier and follow
 snapshot remain compatible. Test fixtures cover batched sequence propagation,
 multiple live consumers, empty batches, image retry and activation requests.
 See [decision 190](../postmortem/190-dsh-022-protocol-baseline.md).
+
+### 0.8 0.3.0 migration
+
+Compared with 0.3.0-alpha.1, RC 1 keeps the RPCs used by dsh-emacs.
+Upstream [removed the experimental Rewind plugin](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.3.0-alpha.1/client-ui-rewind-removed/guide.md)
+and its `rewind/rewind` endpoint. Existing replacements and their archived
+sources remain readable. Profiles that enabled the plugin should remove it
+as described in the guide.
+
+| Area | Host contract at 0.3.0-rc.1 | Impact on dsh-emacs |
+|---|---|---|
+| Model catalog | `session/modelCatalog` moved to `models/catalog` with `args: {}`. Default initialization and its errors moved to `models/*` too (§4.29). | Both pickers use the new read, which disconnect can cancel. Ordinary sessions retain `session/selectModel`. |
+| Child controls | `subagents/interruptByUser` replaces `interruptByParent`. Prompt and stop authorize the target child (§4.14). | Both stop paths send the child ID. Only history and follow need the direct parent and mode. Input checks root availability. |
+| Session identity | `origin` can be `subagent`, `side` or `rewind`. An ordinary fork omits it. | Top-level lists exclude side conversations and subagents. Only delegated children get subagent command restrictions (§4.1). |
+| Presets | A deployment with a roster but no default can return `agent-preset/no-default` with `available`. | The draft offers the returned choices on manual retry. |
+| Projections | An append batch can publish once at its final sequence. First publication can include unchanged values (§6.1). | The batch decoder retains the final sequence even when the Plan value repeats. |
+| Transport | Cookie exchange, HTTP envelope, mux path and explicit follow activation remain. | Existing transport handles login, activation and stream resynchronization. |
+
+The CLI and source build declare Node.js `^24.22.3 || >=26.13.1` in
+[`apps/cli/package.json`](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/apps/cli/package.json).
+This applies to the runtime launching dsh. The Emacs minimum remains 28.1.
+
+Upstream migration guides cover
+[model endpoints](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.3-alpha.3/models-remote/guide.md),
+[child controls](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.1-rc.2/subagent-user-controls/guide.md)
+and [projection publication](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.3-alpha.4/session-projection-publication/guide.md).
+The guide directories identify earlier releases. This comparison uses the
+actual handlers at the two tags.
 
 ## 1. Transport Layer
 
@@ -372,6 +368,10 @@ See [decision 190](../postmortem/190-dsh-022-protocol-baseline.md).
 - Session content has no SSE fallback (there is no SSE carrier). The existing
   dsh-emacs implementation ships its own minimal RFC 6455 client and connects
   directly to `/api/remote.mux` (not via the browser EventSource).
+
+The gateway defaults `streamOutboxBytes` to 1,048,576. It pauses reads
+from stream sources while unwritten data exceeds that connection budget.
+A client still receives ordinary mux frames without an extra acknowledgement.
 
 ### 1.1 Unary Request Routing and Claiming
 
@@ -451,7 +451,9 @@ Failure form:
   by default), attributes `Path=/; HttpOnly; SameSite=Strict` (plus `Secure`
   on a native TLS listener). Verified on every
   request: the cookie name matches that authority, the signature is valid, and it
-  has not expired.
+  has not expired. The token plugin also checks the browser login ledger
+  for device revocation. Treat the cookie value as opaque. A signed cookie
+  can lose access before its nominal expiry.
 - **Trust fence (403)**: the Host header must be a loopback hostname (`localhost`,
   `[::1]`, any 127/8 address), the concrete listener address, or an authority
   in the `trustedHosts` configuration;
@@ -580,15 +582,15 @@ The server replies per stream:
   unary-shaped stream that never reads an uplink drops unread items; overflowing
   the carrier's bounded queue is `gateway/uplink-overflow`. None of the streams
   dsh-emacs opens (`session/follow`, `session/control`, `workspace/follow`,
-  `$events`) takes an uplink, so the client keeps sending only `open`/`cancel`.
+  `$events`) takes an uplink. The client sends only
+  `open` and `cancel` for them.
 - The host pings every 2s; a client that misses 2 pongs in a row is terminated.
   Close codes: host 1003/1008/1011 (final frame undeliverable), client 1000
   (dispose)/4000 (proactive reconnect)/4002 (invalid frame).
 
 **This connection is the single multiplexing carrier for all streams**: one WS
-can simultaneously carry `$events` + `session/control` + `workspace/follow`
-(dsh-emacs' resident trio, see the core stream in `dsh-emacs-events.el`) + one
-`session/follow` per open session. Practical points (already implemented in the
+carries the Emacs core streams `$events`, `session/control` and `workspace/follow`. Emacs opens a separate
+socket for each chat's `session/follow`. Practical points (already implemented in the
 client, for reference in later changes):
 
 - `streamId` is meaningful only within **one connection**; after the connection
@@ -610,6 +612,8 @@ client, for reference in later changes):
 | `session/control` | `{args:{}}` | Exactly one `baseline` per generation, then `projection` delta frames (§6.1). **0.1.7**: the `queue`/`jobs` frames are gone; the queue rides the `inbox` projection |
 | `workspace/follow` | `{args:{}}` | One `baseline` per generation, then `replace`/`upsert`/`remove`/`order`/`archived`/`pinned` (§4.4) |
 | `workspaceFiles/changes` | `{args:{<scope>}}` | Workspace file change stream: `WorkspaceFileWatchFrame` (§4.16) |
+| `sessionStatus/follow` | `{args:{}}` | Reading reminders, baseline then replacement records (§4.30) |
+| `terminal/watch` | `{args:{sessionId}}` | Complete terminal roster snapshots (§4.20) |
 | `terminal/attach` | `{args:{agentId, id}}` | **0.2.1 duplex**: `snapshot` → `output` / `state` / `ack`; uplink `write` / `resize` commands (§4.20) |
 | `remoteAccess/follow` | `{args:{}}` | **new in 0.2.1**: owner baseline, or non-owner baseline + `upsert` / `remove` grants (§4.28) |
 | `terminal/retain` | `{args:{sessionId, id}}` | **new in 0.1.7**: one `retained` acknowledgement, then an open-window lifetime for that terminal without taking screen or input control (§4.20) |
@@ -724,9 +728,10 @@ Subsequent downstream frames:
   (`{id, toolName, callId?, reason?}`) → `approval/decided` (`{id, outcome}`).
 - The `request` of a `user-questions/request` waterfall = `{questions:
   AskUserQuestionItem[], wait?}`; `AskUserQuestionItem = {id, question, header?,
-  detail?, options?: [{label, description?}], multiSelect?, intent?:
-  {kind:'plan-review', approve, callId?}}` (`approve` is the button label for
-  plan-review; `callId` identifies the submitted document). Supported plan reviews
+  detail?, options?: [{label, description?}], multiSelect?, intent?}`.
+  The intent can be `{kind:'plan-review', approve, callId?}` or
+  `{kind:'approval', approve, reject, remember?, subject?, display?}` (§4.25).
+  In a plan review, `callId` identifies the submitted document. Supported plan reviews
   use a document buffer and asynchronous actions; intent changes presentation,
   not the protocol. **0.2.0** adds optional `wait?: {callId, timed?: true}`: a
   timed foreground wait that can expire while the question stays answerable — an
@@ -753,67 +758,21 @@ The shared browser Remote contributions are assembled by
 including the `directoryPicker` contribution of workspace-controller). This is
 **not a server endpoint allowlist**: other client plugins mount their own
 contributions, and raw HTTP/mux clients address mounted Host endpoints directly.
-Profile composition and access policy determine availability. Historical roster:
+Profile composition and access policy determine availability.
 
-`agentPresets` `commands` `credentials` `directoryPicker` `dynamicCordisRunner`
-`fileReferences` `fileUploads` `goals` `llm` `messageFeedback`
-`permissionPresets` `pluginInventory` `session` `sessionFeedback`
-`sessionReferenceResolver` `settings` `skills` `subagents` `terminal`
-`workspace` `workspaceFiles` (21 at 0.1.6; of these, `credentials` and `settings`
-are both mounted by settings-controller, and `directoryPicker` is composed by
-workspace-controller. `permissionPresets` and `terminal` are **new in 0.1.6**;
-at that baseline it also claims `terminal/follow` / `terminal/retain`;
-0.2.1 replaces `follow` with `attach`, §4.20).
+The following source paths are relative to `packages/` at the audited tag.
 
-**0.1.7 adds five** → **26**: `account`, `job`, `pluginManager`,
-`pluginRegistryProbe`, `officeToPdf` (§4.21–§4.23). `job` is consumed by the
-client (background-job roster/output/kill, `dsh-emacs-jobs.el`, §4.21); the
-other four are unused. `job` matters to any client that wants a background-task
-surface, because the `session/control` `jobs` record it replaces is gone (§0.4).
-
-**0.2.0 adds three** → **29**: `schedule` (§4.24), `userQuestions` (§4.25) and
-`productAnalytics` (§4.26). Only `userQuestions` is mounted by a default
-profile: `schedule` rides the optional, switched-off
-`@deepseek-ai/dsh-experimental-schedule-bundle`, and `productAnalytics` is
-composed only under the Desktop profile (the shared Remote assembly advertises
-it, so on an ordinary Web host those endpoints are unclaimed). dsh-emacs uses
-`userQuestions`; the other two are unused.
-
-**0.2.1** adds `pluginMarket` to the shared assembly (30 namespaces) and
-mounts `remoteAccess` separately through `@deepseek-ai/dsh-api-remote-access`.
-Experimental client companions can expose additional namespaces; these counts
-are not a universal list of callable endpoints.
-
-Implementation anchors (pinned upstream source):
-- session / skills / fileReferences → `packages/api/session-controller`
-- workspace / directoryPicker → `packages/api/workspace-controller`
-- workspaceFiles → `packages/api/workspace-files`
-- terminal → `packages/api/terminal-controller` (**new in 0.1.6**)
-- settings / credentials → `packages/api/settings-controller`
-- agentPresets → `packages/preset/agent-preset-registry` (package renamed in 0.1.7
-  from `packages/preset/agent-presets`)
-- llm → `packages/llm/llm`
-- goals → `packages/goal/goal`
-- commands → `packages/interaction/commands`
-- permissionPresets → `packages/interaction/permission-presets` (**new in 0.1.6**)
-- messageFeedback → `packages/feedback/message-feedback`
-- sessionFeedback → `packages/feedback/command-feedback`
-- sessionReferenceResolver → `packages/context/session-reference`
-- fileReferences (wire owner in session-controller; type/query semantics in
-  `packages/context/file-reference`)
-- subagents → `packages/subagent/subagent`
-- fileUploads → `packages/client/file-upload`
-- pluginInventory → `packages/host/plugin-inventory`
-- dynamicCordisRunner → `packages/extensions/cordis-host-runner`
-- account → `packages/api/account-controller` (**new in 0.1.7**)
-- job → `packages/api/job-controller` (**new in 0.1.7**)
-- pluginManager / pluginRegistryProbe → `packages/boot/plugin-manager` and
-  `packages/client/ui-plugin-manager` (**new in 0.1.7**)
-- officeToPdf → `packages/document/office-to-pdf` (**new in 0.1.7**)
-- schedule → `packages/schedule/schedule` (**new in 0.2.0**)
-- userQuestions → `packages/interaction/user-questions` (**new in 0.2.0**)
-- productAnalytics → `packages/client/product-analytics` (**new in 0.2.0**,
-  Desktop composition only)
+| Namespace | Host implementation |
+|---|---|
+| `session`, `skills` | `api/session-controller` |
+| `models`, `settings`, `credentials` | `api/settings-controller` |
+| `workspace`, `directoryPicker` | `api/workspace-controller` |
+| `workspaceFiles`, `desktopFiles` | `api/workspace-files` |
+| `job`, `terminal` | `api/job-controller`, `api/terminal-controller` |
+| `fileReferences`, `sessionReferenceResolver` | `context/file-reference`, `context/session-reference` |
+| `subagents`, `agentPresets` | `subagent/subagent`, `preset/agent-preset-registry` |
+| `userQuestions`, `permissionPresets`, `actionCards` | `interaction/user-questions`, `interaction/permission-presets`, `interaction/action-cards` |
+| `sessionStatus`, `sidechat` | `client/ui-session-status`, `experimental/client-ui-sidechat` |
 
 The `name` of `@Remote('name')` is the wire method (a bare `@Remote` uses the
 method name); parameter names correspond one-to-one with `args` fields, but lookup
@@ -821,15 +780,10 @@ parameters such as `agent`/`session`/`parentSessionId` are
 `agentId`/`sessionId`/`parentSessionId` on the wire and are resolved back to
 instances by the host resolver.
 
-General activation policy:
-`list/search/modelCatalog/canOpenWorkspacePath/workspacePathApplications/page/fork/projections`
-and `attachment` are **cold reads** (no Agent resume);
-`create/selectModel/rename/prompt/updateQueue` resume explicitly; `cancel`
-requires a live Agent; `follow` opens a cold session and promotes activation on
-demand once the snapshot is sent; a subagent address
-(`address.kind:'subagent'`) never activates. Unless stated otherwise,
-these methods all reject subagent sessions (`session/agent-busy`, with `reason`
-suggesting the `subagents` namespace instead).
+Reading history, listing, searching and inspecting projections do not activate
+the source Agent. Forking creates a new Session. Chat follows request background
+activation explicitly. A subagent history address never activates an ordinary
+Agent. See §4.14 for child controls.
 
 Error envelopes and stream error frames share the same error body;
 `gateway/internal` is the fold-in slot for unclassified exceptions.
@@ -838,14 +792,12 @@ Error envelopes and stream error frames share the same error body;
 
 #### session/list
 ```
-args     { _request?: { cursor?: string } }  // parameter name `_request` (reserved empty list
-                                              // request object, unlike `request` in other session
-                                              // methods); cursor reserved & ignored, body may be {}
+args     { _request: {} }                     // optional cursor is reserved and ignored
 value    { items: SessionSummary[] }          // updatedAt descending
 ```
 `SessionSummary = { sessionId, updatedAt, running, blank, agentAvailable,
 formatStatus?: 'current'|'migration-required', parentSessionId?,
-origin?: 'subagent', cwd?, projections?: { kind, asOfSeq,
+origin?: 'subagent'|'side'|'rewind', cwd?, projections?: { kind, asOfSeq,
 values } }`. Only visible sessions are listed (live + persistent sessions with a
 cwd); `projections.values` is a partial hint from the persistent projection cache
 (keys such as title, sessionListMetadata may be here; key table in §9), and a
@@ -862,6 +814,19 @@ frames; `'cached'` when a header-only listing read the persisted cache, so
 `asOfSeq` is that stored record's own watermark and **must not** be compared with
 the connected Session's values.
 
+The directory includes accessible children. The Web workspace tree
+(`packages/client/ui-workspace/src/client/tree.ts`) handles them as follows.
+
+| `origin` | Directory placement | Address and controls |
+|---|---|---|
+| absent | Ordinary row, including an ordinary fork | Session ID |
+| `subagent` | Parent's child catalog | Addressed history, child controls (§4.14) |
+| `side` | Source conversation's side panel | Ordinary Session ID, optional sidechat commands (§4.31) |
+| `rewind` | Legacy replacement row, subject to archive and blank filters | Ordinary Session ID, lineage points back to the source |
+
+The list spells the parent field `parentSessionId`. A follow header spells it
+`parentSession`. Only `origin: 'subagent'` establishes subagent ownership.
+
 #### session/search
 ```
 args     { request: { query: string } }
@@ -869,7 +834,8 @@ value    { items: { sessionId, snippet }[], hasMore: boolean }
 ```
 query must be non-empty, ≤500 UTF-16 units, and contain no NUL (otherwise
 `gateway/bad-request`). It searches only the currently visible (unshadowed)
-user/assistant message surface; at most 20 hits, snippet ≤240 code points;
+user/assistant message surface. Candidates require a recorded cwd and exclude
+subagent and side origins. At most 20 hits, snippet ≤240 code points;
 `hasMore` hints that the client should refine the query.
 
 #### session/create
@@ -898,6 +864,12 @@ value    { sessionId, agentPreset? }
   under the host default; the web applies the same recovery when restoring a
   saved blank Session.
 
+A Host that requires a preset and has no default can return
+`agent-preset/no-default {available}` when the request omits `agentPreset`.
+In a failed draft, `C-c C-c` offers the returned IDs before retrying.
+The Host can canonicalize a new cwd and recognize a symlink spelling of the
+same directory on reuse. Use the returned identity for subsequent requests.
+
 #### session.selectModel
 ```
 args     { request: { sessionId, provider, model, reasoningEffort? } }
@@ -913,59 +885,6 @@ for (or fails on) default persistence. `session/prompt` dropped its own
 provider-route pre-check in the same change, so an unavailable model surfaces
 from `selectModel` (or the agent's admission) rather than at prompt time.
 
-#### session.initializeDefaultModel
-```
-args     {}
-value    void
-```
-**New in 0.2.0.** Picks the first available `deepseek-account` model after login
-when no provider API key is configured, and saves it as the deployment default.
-It is a no-op when any configurable API-key provider has a configured
-credential. When the account provider advertises no model →
-`session/provider-models-unavailable` (details carry provider); when the
-settings/credentials services are absent →
-`session/provider-credentials-unavailable`. dsh-emacs does not call it.
-
-#### session.modelCatalog
-```
-args     {}
-value    ModelCatalog
-```
-`ModelCatalog = { default: {provider, model, reasoningEffort?}, routableProviders:
-string[], groups: ModelProviderGroup[], failures: ModelCatalogFailure[] }`;
-`ModelProviderGroup = { id, name, models: [{id, name, description?, reasoning?:
-{efforts:[{id,name,description?}], defaultEffort?}}] }`. Failing providers are
-listed separately in `failures` and do not enter groups. Session-independent
-(used by the settings surface/picker). **0.2.0** narrows `routableProviders` from
-"providers with a registered route, including empty catalogs" to **providers
-with at least one currently available catalog model** (it is derived from the
-same non-empty groups). A catalog-driven entry point may therefore restrict
-selection and submission to the advertised models, even though core routing is
-unchanged.
-
-#### session.canOpenWorkspacePath / session.openWorkspacePath / session.workspacePathApplications
-```
-args     {}                                      → value boolean
-args     { request: { path, action?: 'reveal', application? } }
-                                                 → value { opened: true }
-args     { request: { path } }                   → value SessionWorkspacePathApplication[]
-```
-The opener hands the path to the host desktop; an empty path is
-`gateway/bad-request`; abort is `gateway/cancelled`; opener failure is
-`gateway/internal`. **0.1.7** adds `application?` (a registered application
-identifier from `workspacePathApplications`, ignored for `reveal`; omission keeps
-the operating-system default) and hardens the path first: it must resolve back to
-the same host path through the composed filesystem, otherwise
-`gateway/bad-request` `"Path has no verified Host path"` — a bare
-`openWorkspacePath` no longer passes an arbitrary string to the native opener.
-
-`session/workspacePathApplications` (new in 0.1.7) is a cold, non-activating
-query for the serving desktop's current handlers of that file:
-`SessionWorkspacePathApplication = { id, name, default: boolean, icon: string |
-null }` (`icon` is a PNG/SVG data URL); it returns `[]` when native opening is
-unavailable. Identifiers must be revalidated against the file's current handlers
-before opening, because associations can change between the query and the open.
-
 #### session.rename
 ```
 args     { request: { sessionId, title: string } }
@@ -979,7 +898,7 @@ overwrites). Subagent rejected.
 
 #### session.fork
 ```
-args     { request: { sessionId, atSeq?, allowMigration? } }
+args     { request: { sessionId, atSeq?, allowMigration?, origin?: 'side' } }
 value    { sessionId }                            // child session id
 ```
 Cold-reads the source log and forks an **exact inclusive event prefix**.
@@ -993,10 +912,11 @@ selects the **latest completed-turn prefix** boundary. When the cut leaves a tur
 step/turn endings (`turn/end` reason `{kind:'forked'}`, §7.2), followed by the
 tagged `session/end-seed` `{inherited:true}` marker; closed turns are preserved
 unchanged. A boundary that does not exist, or an omitted `atSeq` with no
-completed turn, is `session/fork-unavailable`. The child session inherits the
-cwd, the latest model target, the `parentSessionId` lineage, and the seed prefix.
-The client may increment the new session's title to "(n+1)" on its own (pure
-client behavior).
+completed turn, is `session/fork-unavailable`. An ordinary fork inherits the
+prefix and cwd without recording a parent.
+Supplying `origin: 'side'` records the source as parent. The Host rejects
+a side or subagent source for a side fork and rejects other explicit origins.
+The optional `sidechat/fork` has additional behavior (§4.31).
 
 **Emacs entry points**: session-list `f` and `M-x dsh-emacs-fork-session`
 omit `atSeq`. In a chat buffer, `C-c C-y`
@@ -1013,9 +933,11 @@ args     { request: { requestId: string, sessionId,
                       content: PromptContentPart[], clientTimeZone? } }
 value    { accepted: true }                        // receipt only, no command slot
 ```
-- `requestId` is **required**: client-generated, persisted on the final user
-  message's source (the `user-rpc` source), used for optimistic echo and for
-  reconciling the queue item's `rpcId`.
+- Mint a required `requestId` for each logical prompt. The Host tracks the
+  first insertion in the Session's own log, including inputs later claimed or
+  removed. A duplicate accepted request returns `{accepted:true}`. An inherited
+  message alone cannot establish acceptance in the child. Correlate the echo
+  through `source.rpcId` and keep the same ID for a transport retry.
 - `PromptContentPart` (three kinds since 0.1.5):
   - `{type:'text', text}`;
   - `{type:'image', mediaType, data: <base64>, name?}` (mediaType limited to
@@ -1027,9 +949,18 @@ value    { accepted: true }                        // receipt only, no command s
     must be submitted together with that prompt's `requestId`.
 - `mode`: `queue` → append as the next turn; `steer` → insert into the current
   turn (§8).
-- All-whitespace content (an empty array or whitespace-only text) →
-  `gateway/bad-request` `"prompt content must include non-whitespace text or an
-  attachment"` (verified on 0.1.5-rc.1).
+- Nonempty content containing only whitespace fails with `gateway/bad-request`.
+  **Manual continuation** uses `content: []`, `mode: 'queue'` and a fresh ID.
+  Check that `conversationContinuation` equals the failed `turn/end` sequence,
+  the Session is idle and no next-turn or user next-step input is pending.
+  The Host checks the complete history and can refuse with `session/agent-busy`.
+  An accepted continuation records an empty message with `source.kind: 'retry'`
+  and `source.rpcId`. It does not repeat the original question.
+- The eligible failure codes in `api/session-controller/src/continuation.ts`
+  are `RATE_LIMIT`, `SERVER`, `TIMEOUT`, `TRANSPORT`, `EMPTY_RESPONSE`,
+  `STREAM_CLOSED` and `INVALID_TOOL_ARGUMENTS`. Eligibility also requires an
+  admitted input and failed attempt in the last request step. Use the
+  projection even when only a short history window is loaded.
 - **0.2.1 caller attribution:** the Host records a non-owner caller in
   `user/message.source.principal`; owner messages omit it. This is Host-derived
   metadata, not a `session/prompt` request field.
@@ -1076,7 +1007,7 @@ value    { accepted: true }
 ```
 Requires a live Agent (none → `session/not-found`); stops the current turn and
 keeps the pending queue (resumed FIFO after settling). Subagent →
-`subagents/interruptByParent`.
+`subagents/interruptByUser` (§4.14).
 
 #### session.page (deprecated alias of session.events)
 ```
@@ -1105,6 +1036,25 @@ A subagent address is validated against the corresponding restrictions (identity
 lineage mismatch → `subagent/*` error codes, see §5). Reading history never
 activates the Agent.
 
+#### Passive Session observation
+
+Each method takes `args: {request: {...}}`. These reads leave the Agent idle
+if it was idle. The existing Emacs history path uses `page` and `follow`.
+
+| Method | Request fields | Result |
+|---|---|---|
+| `session/observeEvent` (stream, singular) | `address` | `ready`, then event records from the subscription onward |
+| `session/observeProjections` (stream) | `sessionId` | `ready`, then `{type:'projection', seq, changes}` without an initial baseline |
+| `session/state` | `sessionId` | `{cursor, active, running, queue, pendingInput}` |
+| `session/observeState` (stream) | `sessionId` | Session state snapshots |
+| `session/wait` | `sessionId, timeoutMs?, afterSeq?, maxMessages?` | `{reason, state, output:{records, truncated}}` |
+
+`pendingInput` lists `approval`, `question` or `other`. Wait defaults to 30 s
+and reports `idle`, `input-required` or `timeout`. Output gives assistant records
+newest first after the exclusive cursor. A timeout before any state is available
+raises `session/wait-timeout`. A stream's `ready` frame confirms subscription
+only. Use `follow` when the opening history and the live stream must agree.
+
 #### session.follow (stream)
 ```
 open     { args: { request: { address: SessionAddress, maxMessages?,
@@ -1117,7 +1067,7 @@ frames   first = { type:'snapshot', header: SessionWireHeader, cursor,
               | { type:'assistant-stream', frame } (only when opened with assistantStream)
 ```
 - `SessionWireHeader = { version, id, createdAt, cwd?, parentSession?, isSeeded,
-  origin?: 'subagent', delegationDepth?, agentPreset? }` (0.1.5: `seedLength` has
+  origin?: 'subagent'|'side'|'rewind', delegationDepth?, agentPreset? }` (0.1.5: `seedLength` has
   been replaced by `isSeeded: boolean`; **0.1.7** bumps the format `version` to
   **4**, §7.1).
 - The snapshot records = a message-aligned tail of at most maxMessages entries
@@ -1208,6 +1158,7 @@ the `workspace/follow` stream baseline.
 | `workspace/insertBefore` | `{ request: { workspaceId, beforeWorkspaceId? } }` | `{ workspaceIds }` (full order) | `workspace/not-found` |
 | `workspace/insertSessionBefore` | `{ request: { workspaceId, sessionId, beforeSessionId? } }` | `{ workspace }` | session/anchor not in that workspace → `workspace/move-invalid`; same position is idempotent |
 | `workspace/archiveSession` | `{ request: { sessionId, stopActivity? } }` | `{ archivedSessionIds }` | neither live nor persisted → `session/not-found`; **0.1.7**: the Session still has running work (its own turn, a subagent descendant, an owned background job, an active schedule) → `workspace/session-active` **unless** `stopActivity: true`, which durably archives first and then requests those stops |
+| `workspace/archiveAllSessions` | `{request:{workspaceId}}` | `{archivedSessionIds, newlyArchivedSessionIds}` | Any active member prevents the entire write. `workspace/sessions-active` lists each blocker. There is no bulk stop flag. |
 | `workspace/unarchiveSession` | `{ request: { sessionId } }` | `{ archivedSessionIds }` | **new in 0.1.6**: drops one id from the registry-global archive set; an id that is not archived is a no-op (idempotent), so a lost race resolves cleanly |
 | `workspace/pinSession` | `{ request: { sessionId } }` | `{ pinnedSessionIds }` | **new in 0.1.7**: surfaces a known unarchived Session ahead of unpinned ones; the full set comes back, most recently pinned first |
 | `workspace/unpinSession` | `{ request: { sessionId } }` | `{ pinnedSessionIds }` | **new in 0.1.7**: removes one pin without touching the saved Session order; idempotent |
@@ -1263,30 +1214,20 @@ session. id grammar `^[a-z0-9][a-z0-9-]*$`; the roster is sorted by `order`
 undeclared-at-the-type-level `order?: number`, which a client may read but must
 not require.
 
-**0.1.7 removed `trust`** from both the roster row and the read document, and
-**deleted `agentPresets/copy` and `agentPresets/deletePreset`**: the namespace
-has no write path at all, and the roster's `authorable` flag is gone with them. A
-client that used `trust === 'system'` to pick a built-in label must key the label
-on the id alone (which is what the web's own `presetDisplayText` does).
-
-`modeSelectionEnabled` was **new (required) in 0.1.6** and is **deleted in
-0.2.0**: the chooser is always enabled and the saved default always applies, so
-there is no longer a state in which the picker is hidden or a stale saved choice
-is ignored. A client must still take "the default" from the row whose
-`isDefault` is set (the host resolves it), never from the saved setting.
-dsh-emacs still declares the removed slot in `dsh-emacs-protocol.el`; it parses
-as `nil`, and no business code consumes it (§0.5).
+Use `isDefault` to find the configured default. A roster may have none.
+A missing choice can fail with `agent-preset/no-default`. The removed
+`modeSelectionEnabled` field supplies no selection information.
 
 | Endpoint | args | value | Notes |
 |---|---|---|---|
 | `agentPresets/list` | `{}` | `AgentPresetRoster` | full roster incl. activation failures |
 | `agentPresets/read` | `{ agentPreset }` | `AgentPresetDocument {agentPreset, content, name?, description?}` | reads the declared child-plugin list as entry-list YAML (`!!js` conditions included); unknown → `agent-preset/not-found`. **0.1.7 dropped `trust`** and renamed the declaring package |
-| `agentPresets/select` | `{ agentId, agentPreset }` | `string` (the recorded preset id) | **only available for blank sessions** (no turns: turnBoundary has not opened a turn and lastTurn=0); a conversation already started → `agent-preset/locked`; serialized per session |
+| `agentPresets/composed` | `{agentId}` | `string \| null` | Preset actually composing this Agent |
+| `agentPresets/select` | `{agentId, agentPreset}` | `string` | Records a selection. A running turn or a turn already started under the recorded preset can lock selection. |
 
-A blank Session that switches composition records the durable
-`agent-preset/selected` event (`{agentPreset}`, §7.3), and the `agentPreset`
-projection folds it over the creation header, so reconstruction reads the
-projection rather than the header alone.
+Read the `agentPreset` projection for the logged choice and
+`agentPresetSelectable` for selection eligibility. A turn in inherited
+history alone does not establish that the current preset is locked.
 
 ### 4.7 settings.*
 
@@ -1342,8 +1283,9 @@ credential, details carry `ref`), not `credentials/rejected`.
 | `llm/listConfigurableProviders` | `{}` | `LlmConfigurableProvider[]` | `{provider, displayName, settingsNs, settingsPath: string[], declared?, error?, defaultBaseURL?, baseURLEnv?, nativeAuth?}` |
 | `llm/discoverModels` | `{ settingsNs, request: {provider?, baseURL?, api?, apiKey?} }` | `LlmDiscoveredModel[]` (`{id, name?, contextWindow?, maxTokens?}`) | draft route, not stored; apiKey is accepted but never stored/returned; failure → `llm/model-discovery-rejected` |
 
-The settings surface's **model list** lives in `session/modelCatalog` (§4.1), not
-in llm — the provider catalog only describes configurable providers.
+Use `models/catalog` (§4.29) for routable choices. The configurable provider
+list drives the provider settings form.
+
 **0.2.1 metadata:** `defaultBaseURL` is the route fallback when the profile has
 no explicit URL; `baseURLEnv: string[]` names endpoint-related environment
 variables; `nativeAuth = {env: string[], oauth: boolean}` describes adapter-native
@@ -1446,13 +1388,28 @@ client that renders the mention verbatim needs no change, one that builds its ow
 label should prefer `displayTitle`. Sessions whose projections answer neither
 still fall back to the session id.
 
-### 4.14 subagents.* (Subagent Control)
+### 4.14 Subagent controls
 
-| Endpoint | args | value | Notes |
-|---|---|---|---|
-| `subagents/list` | `{ parentSessionId }` | `SubagentCatalog` (`{ entries, parentAvailable }`) | entries elements: `{kind:'child', id, mode:'one-shot'\|'continuable'\|'external', activity:'running'\|'inactive', hasChildren, label?}` (label optional for one-shot, required for continuable) or `{kind:'diagnostic', id, reason:'corrupt'\|'unsupported'\|'unavailable'}` |
-| `subagents/prompt` | `{ request: { requestId, parentSessionId, childSessionId, mode:'continuable', delivery:'queue'\|'steer', content: PromptContentPart[], clientTimeZone? } }` | `{ messageId }` | delivered to the child session's inbox via the **exact live direct parent Agent** (`queue` schedules a turn; `steer` targets the nearest step; receipt on acceptance, independent of later execution); images are accepted and promoted first; time-zone/image validation as on the session surface |
-| `subagents/interruptByParent` | `{ childSessionId, parentSessionId, mode: 'continuable' }` | `{ accepted: true }` | fire-and-return; target missing/idle/already finished = accepted |
+At 0.3.0-rc.1 the Gateway checks access on the **child Session** for
+each of these operations. A grant on the parent alone is insufficient.
+
+| Endpoint | args | value |
+|---|---|---|
+| `subagents/prompt` | `{request:{requestId, childSessionId, delivery:'queue'\|'steer', content, clientTimeZone?}}` | `{messageId}` |
+| `subagents/interruptByUser` | `{childSessionId}` | `{accepted:true}` |
+| `subagents/selectModelByUser` | `{request:{childSessionId, provider, model, reasoningEffort?}}` | `{selected:{provider, model, reasoningEffort?}}` |
+
+- Prompt delivery can restore a local continuable child through its live tree
+  root. The direct parent may itself be inactive. The Host admits text and
+  image parts before delivery. The receipt confirms inbox acceptance.
+- Interrupt takes a flat argument. Missing, idle and completed targets are
+  accepted no-ops. Wait for state updates to establish that work settled.
+- Model selection validates the route, leaves the global default alone and
+  waits for persistence. Omitting effort clears an explicit choice. After
+  `subagent/model-selection-unconfirmed`, reread the child's state before
+  deciding whether to retry.
+- Discover direct children through the parent's `subagentCatalog` projection.
+  The Host's in-process child listing service has no `subagents/list` Remote.
 
 **0.2.1 activations:** the model-facing `subagent` tool returns
 `{kind:'activation', subagentId}` on acceptance. Completion arrives later as a
@@ -1462,15 +1419,11 @@ never offer them history/follow/page or `subagents/prompt`. `external` is a
 catalog mode, **not** a new `SessionAddress` mode. Legacy one-shot histories
 remain readable. Subagents are no longer Jobs controlled through `job/*`.
 
-Deep reads of local catalog entries (history/follow/page) go through the `address`
-subagent variant of `session.*`
-(`{kind:'subagent', parentSessionId, childSessionId, mode}`). Error codes
-`subagent/not-found`, `subagent/unauthorized`, `subagent/parent-unavailable`,
-`subagent/not-resumable`, `subagent/delivery-unavailable`,
-`subagent/projections-unavailable`, `subagent/attachment-invalid`,
-`subagent/invalid-time-zone` (details in §5). Note that on the read side a
-subagent identity also has the projection keys `subagent` / `subagentTiming`
-(§9).
+For child history, `session/events`, `session/page` and `session/follow` still
+use `{kind:'subagent', parentSessionId, childSessionId, mode}` with the direct
+parent. `session/projections` uses `{request:{sessionId}}`. See §5.2 for
+identity and delivery errors and [the client notes](subagents.md) for
+the Emacs command guards.
 
 ### 4.15 pluginInventory.list
 
@@ -1508,8 +1461,13 @@ locked inside the workspace root.
 | `workspaceFiles/readBytes` | `{ workspaceFileScopeId, path, options: { range?: {offset?, length?}, baseFile? } }` | `WorkspaceFileBytes` (one byte window, or the whole file under `maxFileBytes`=32 MiB when `range` is omitted; default range limit `maxBytes`=2 MiB) |
 | `workspaceFiles/stat` | `{ workspaceFileScopeId, path }` | `WorkspaceFileStat` |
 | `workspaceFiles/list` | `{ workspaceFileScopeId, path }` | `WorkspaceDirectoryListing` (`path` is a workspace-relative path; **listing the root requires an explicit `""`**; a missing field → `gateway/bad-request` `"path is required"`; limit `maxEntries`=2000) |
+| `workspaceFiles/search` | `{workspaceFileScopeId, request:{query, excludedPaths, includeHidden, respectGitignore}}` | `{matches:[{path,type}], truncated, incomplete}` |
 | `workspaceFiles/changes` (stream) | `{ workspaceFileScopeId, path }` | `{kind:'ready'}` → `{kind:'change', change}` (`{absolutePath, version}` or `{absolutePath, absent:true}`) |
 
+- Search matches names case-insensitively, or relative paths when the
+  query contains `/`. The query must be nonblank. Exclusions are literal.
+  `truncated` reports the result cap. `incomplete` reports partial discovery
+  such as reaching the file scan limit. This operation searches paths only.
 - **0.2.0 final-link listing**: `list` accepts a final symlink or Windows
   junction and lists through the directory it resolves to (the entry is
   `stat`ed and must resolve to a directory, otherwise it stays
@@ -1610,9 +1568,15 @@ the in-session `feedback/record` event; note that the return value carries its o
 `{ok:…}` discriminant, not an envelope error (the same style as
 `messageFeedback/*`).
 
-### 4.19 permissionPresets.catalog (new in 0.1.6: process-level catalog)
+### 4.19 Permission presets
 
-`packages/interaction/permission-presets`, namespace `permissionPresets`.
+`permissionPresets/set` takes `{request:{sessionId, preset}}` and returns
+`{currentValue}`. The Session must be live. Unknown presets and unavailable
+Sessions fail with `gateway/bad-request`. Emacs still uses the `/permission`
+command. That path routes the policy change through the Agent and can
+produce a model-visible notice. The direct Remote writes the policy itself.
+
+`permissionPresets/catalog` supplies the process-wide choices.
 
 ```
 args     {}
@@ -1649,10 +1613,10 @@ value    { options: [{ value, name, description? }],
   the mode-line permission segment. The `permission-presets/catalog-changed`
   emit re-reads the catalog (§6.2).
 
-### 4.20 terminal.* (0.2.1 duplex contract)
+### 4.20 Terminal streams and input ownership
 
 `packages/api/terminal-controller`, namespace `terminal`. Session-owned,
-Host-lifetime user shells, separate from the Agent's terminal tools.
+Host-lifetime terminals can originate from a user or an Agent.
 **dsh-emacs does not use this namespace.**
 
 | Endpoint | args | value |
@@ -1660,6 +1624,8 @@ Host-lifetime user shells, separate from the Agent's terminal tools.
 | `terminal/environment` | `{agentId}` | `{cwd, maxInputBytes, maxBufferedBytes, maxCols, maxRows, scrollback}` |
 | `terminal/shells` | `{agentId}` | `[{path, args, name}]`, configured/system default first |
 | `terminal/list` | `{sessionId}` | `WebTerminalInfo[]`; cold-safe, no Agent resume |
+| `terminal/watch` (stream) | `{sessionId}` | `WebTerminalInfo[]` snapshots |
+| `terminal/handBack` | `{agentId, id, confirmed}` | `'returned'\|'needs-confirmation'\|'unavailable'` |
 | `terminal/create` | `{agentId, request:{id, cols, rows, shellPath?}}` | `WebTerminalInfo`; idempotent for an open id, matching `^[\w-]{1,128}$` |
 | `terminal/retain` (stream) | `{sessionId, id}` | one `{type:'retained'}` then a window hold, without screen/input control |
 | `terminal/attach` (duplex stream) | `{agentId, id}` | `TerminalFrame` downlink, `TerminalInput` uplink |
@@ -1668,6 +1634,7 @@ Host-lifetime user shells, separate from the Agent's terminal tools.
 
 ```ts
 WebTerminalInfo = {id, title, shell, cwd, cols, rows,
+  origin:'user'|'agent', control:'user'|'agent', agentReleased?, sandboxMode?,
   state:'running'|'exited'|'failed', exitCode:number|null, error?}
 TerminalInput = {type:'write', sequence, data}
               | {type:'resize', sequence, cols, rows}
@@ -1696,6 +1663,11 @@ alive; without holds the default idle timeout remains 2 hours.
 
 Errors include `terminal/limit-reached {limit}`, `terminal/unavailable {}` and
 `gateway/*`; ordinary input-control refusals now arrive in `ack.refusal`.
+
+Typing in an Agent terminal transfers control to the user. A released
+terminal cannot be handed back. If `handBack` returns `needs-confirmation`,
+a program other than the shell may receive input. Ask the user before
+resending with `confirmed:true`.
 
 ### 4.21 job.* (new in 0.1.7: background-job roster and output)
 
@@ -1740,22 +1712,23 @@ and `k` sends `job/kill` (armed by a second press).
 
 ### 4.22 account.* (new in 0.1.7: Platform account)
 
-`packages/api/account-controller`, namespace `account`. Mounted only when the
-deployment composes the `deepseekAccount` provider; **no credential payload ever
-crosses it** (that is the separate `credentials` namespace, §4.8).
+The `account` namespace belongs to `packages/account/deepseek-account`.
+Emacs uses the separate `credentials` and `settings` namespaces for
+provider configuration.
 
 | Endpoint | args | value |
 |---|---|---|
 | `account/getState` | `{}` | `AccountView` |
-| `account/getProfile` | `{ client }` | `AccountDetails['profile'] \| null` |
-| `account/getBalance` | `{ client }` | `AccountDetails['balance'] \| null` |
-| `account/getUnnotifiedBonuses` (**new in 0.2.0**) | `{ client }` | `AccountBonusBatch \| null` |
-| `account/ackBonusNotified` (**new in 0.2.0**) | `{ accountId, orderId, client }` | `boolean` |
+| `account/getProfile` | `{client}` | `AccountDetails['profile'] \| null` |
+| `account/getBalance` | `{client}` | `AccountDetails['balance'] \| null` |
+| `account/getNotifications` | `{client}` | `{nextPollAfterSeconds, notifications} \| null` |
+| `account/getNotificationContent` | `{id, client}` | `AccountNotification \| null` |
+| `account/reportNotificationEvent` | `{id, event, client}` | `boolean` |
 | `account/startSignIn` | `{ client, callbackOrigin, loginSource: 'web'\|'desktop' }` | `AccountView` |
 | `account/cancelSignIn` | `{ attemptId }` | `AccountView` |
 | `account/signOut` | `{ client }` | `AccountView` |
 | `account/hasRunningAccountTasks` (**new in 0.2.0**) | `{}` | `boolean` |
-| `account/watch` (stream) | `{}` | initial `AccountView` snapshot, then changes |
+| `account/watch` (stream) | `{}` | `{type:'snapshot'\|'credentials-changed', state:AccountView}` |
 | `account/watchExpiry` (stream, **new in 0.2.0**) | `{}` | `'session-expired'` per credential-expiry notification; no replay of prior notifications |
 
 - **0.2.0 `client` metadata**: every operation that reaches Platform (and every
@@ -1764,8 +1737,7 @@ crosses it** (that is the separate `credentials` namespace, §4.8).
   timezoneOffsetSeconds: number }` — the requesting UI's version, active
   language (only its primary subtag selects the Platform wire locale) and UTC
   offset. It is **required positional `args`**, not nested under `request`:
-  `getProfile` → `{ args: { client: {…} } }`, `ackBonusNotified` →
-  `{ args: { accountId, orderId, client } }`, `startSignIn` →
+  `getProfile` → `{ args: { client: {…} } }`, `startSignIn` →
   `{ args: { client, callbackOrigin, loginSource } }`. The removed `locale`
   parameter of `startSignIn` is `client.locale`; a joined attempt keeps its
   original identity. `getState`, `cancelSignIn` and `watch` do **not** take it.
@@ -1782,16 +1754,9 @@ crosses it** (that is the separate `credentials` namespace, §4.8).
   return `null` when the account grant is absent or changed. Wallet balances are
   decimal strings (`{currency: 'CNY'|'USD', balance}`);
   `balance.bonusWallets` carries bonus balances separately.
-- **Bonuses (0.2.0)**: `AccountBonusBatch = { accountId, bonuses:
-  AccountBonusNotification[] }` (Platform order) with
-  **0.2.1** `AccountBonusNotification = {orderId, expiresAt, message, title?,
-  campaign?, amount?, currency?, grantedAt?}`. `title`/`message` are localized
-  plain text; the four optional metadata fields are arbitrary JSON, not required
-  money/date values. An empty `expiresAt` means the notice never expires.
-  `getUnnotifiedBonuses` returns `null` when the grant is absent/changed;
-  `ackBonusNotified` returns `true` once Platform records the acknowledgement and
-  `false` when signed out or the account changed (a different current account is
-  never acknowledged).
+- Notifications replace the old bonus-specific calls. Report `displayed`,
+  `cta_clicked` or `dismissed` against the notification ID. The batch gives
+  the delay before polling again.
 - `hasRunningAccountTasks()` reports whether any running Agent task has its latest
   request on the account route (used to warn before sign-out).
 - `watchExpiry` subscribes without replaying prior notifications and yields
@@ -1801,31 +1766,24 @@ crosses it** (that is the separate `credentials` namespace, §4.8).
   background (the captured `client` supplies the retry headers), without deleting
   API keys.
 
-### 4.23 pluginManager.* / pluginRegistryProbe.* / officeToPdf.* (new in 0.1.7)
+### 4.23 Plugin management and Office rendering
 
-Three more namespaces join the client wiring at 0.1.7. dsh-emacs uses
-`pluginManager/listBundles` for installed-plugin `@` references; the other
-plugin-manager verbs, `pluginRegistryProbe` and `officeToPdf` remain unused.
+Emacs uses `pluginManager/listBundles` for installed-plugin mentions.
+The full listing accepts `{}`. Supply `{options:{names:[...]}}` to restrict
+it to selected package names. A bundle can advertise `update: 'registry'`
+or `'git'`. The old `updatable` flag is gone.
 
-- `pluginManager` (`packages/boot/plugin-manager`) — persistent current-profile
-  management: `listVersionExemptions`, `setVersionExemption`, `listPlugins`,
-  `listBundles`, `registries`, `inspect`, `setPluginEnabled`, `setBundleEnabled`,
-  `installBundle`, `waitForInstall`, `cancelInstall`, `removeBundle`. Mutating
-  verbs return a `ChangeResult`; a bundle install is awaited by
-  `waitForInstall(requestId)` and aborted by `cancelInstall(requestId)`. This is
-  also the producer of the three `plugin-manager/*` host events now forwarded on
-  `$events` (§6.2) and the reason `pluginInventory` can report
-  `managementAvailable` (§4.15).
-- `pluginRegistryProbe` (`packages/client/ui-plugin-manager`) — one unary
-  `pluginRegistryProbe/fastest` → `string | null` (the fastest reachable
-  registry).
-- `officeToPdf` (`packages/document/office-to-pdf`) — `officeToPdf/render`
-  (unary, `(workspaceFileScope, path, priority)`) and `officeToPdf/generation`
-  (unary) for converting Office documents to PDF.
+- The plugin manager also exposes `readBundleDetail`, `listVersions`,
+  `updateBundle`, `listPlugins`, `registries`, `inspect`, `setPluginEnabled`,
+  `setBundleEnabled`, `installBundle`, `waitForInstall`, `cancelInstall`,
+  `removeBundle`, `listVersionExemptions` and `setVersionExemption`.
+  Follow `plugin-manager/update-state` on `$events` for update progress.
+- `pluginRegistryProbe/fastest` returns a registry string or null.
+- The Office namespace changed from `officeToPdf` to `officeKit`.
+  `officeKit/render` takes `{workspaceFileScopeId, path, priority}`.
+  `officeKit/generation` takes `{}` (`packages/document/office-kit`).
 
-**Installed-plugin `@` references (later alpha, host commit `90ec88f48b`).**
-`pluginManager/listBundles` takes no arguments (`{}`) and returns
-`BundleInfo[]`. For reference candidates the relevant fields are `name`
+`pluginManager/listBundles` returns `BundleInfo[]`. For reference candidates the relevant fields are `name`
 (the package name), optional `version`, `installed` (declared in the profile's
 dependencies, not necessarily readable on disk), and optional localized
 `meta.title` (`LocalizedText`: a string or a locale-keyed map). A client filters
@@ -1887,7 +1845,14 @@ resumes an Agent.
 - Each mutation writes a `schedule/change` session event and emits the
   payload-free host event `schedule/changed` (§6.2). dsh-emacs calls none of it.
 
-### 4.25 userQuestions.* (new in 0.2.0: timed question answers)
+### 4.25 User questions
+
+For an approval intent, optional `remember:{approve,reject}` replaces
+`always`. These strings identify the persistent choices among the offered
+labels. Ordinary approve and reject remain separate choices. Preserve the
+actual label in replies. This intent is part of a question and is distinct
+from the `approval/request` waterfall.
+
 
 `packages/interaction/user-questions`, namespace `userQuestions`. The
 `ask_user_question` tool gained a `timed` mode whose foreground wait can expire
@@ -1988,6 +1953,75 @@ business-stream state, including `workspace/follow.replace` (§4.4).
 
 ---
 
+### 4.29 Models and desktop files
+
+The settings controller mounts `models` when the LLM registry and Agent
+default-model service are present. Update access rules as well as method
+names when migrating from the old Session endpoints.
+
+| Endpoint | args | value |
+|---|---|---|
+| `models/catalog` | `{}` | `{default, routableProviders, groups, failures}` |
+| `models/initializeDefaultModel` | `{}` | void |
+| `desktopFiles/canOpen` | `{}` | boolean |
+| `desktopFiles/open` | `{request:{path, action?:'reveal', application?}}` | `{opened:true}` |
+| `desktopFiles/applications` | `{request:{path}}` | `NativeFileApplication[]` |
+
+`default` is a deployment choice `{provider, model, reasoningEffort?}`.
+Read `modelSelection` for the current Session. Each group has `id`, `name` and
+`models`. A model has `id`, `name` and optional `description`, `badge` and
+`reasoning:{efforts:[{id,name,description?}], defaultEffort?}`.
+`routableProviders` contains providers with available models. Each failure
+is `{id, name, message}`. Ordinary selection still uses `session/selectModel`.
+
+After account login, initialization returns early if a provider API key
+is configured. It retains a listed
+`deepseek-account` default, otherwise saves the first available account model.
+See §5.2 for the new error namespace. Emacs does not initialize this default.
+
+The desktop operations moved from `session` to the workspace-files plugin.
+Paths use Host syntax and must resolve back to the same Host path.
+`reveal` ignores the application ID. If native opening is unavailable,
+the application list is empty.
+
+### 4.30 Reading state, teams, action cards and web providers
+
+| Endpoint | args | Result |
+|---|---|---|
+| `sessionStatus/follow` (stream) | `{}` | `{type:'baseline', items}`, then `{type:'changed', state}` |
+| `sessionStatus/mark` | `{sessionId, action}` | void |
+| `agentTeams/setEnabled` | `{agentId, enabled}` | void, root Agent only |
+| `actionCards/act` | `{agentId, cardId, verb, payload?}` | Status `accepted`, `settled` with decision, or `refused` / `unconfirmed` with reason |
+| `web/listProviders` | `{}` | `{search, fetch}` provider lists |
+
+A reading record is `{sessionId, completedTurn, failed, readTurn, manualUnread}`.
+Replace the whole record on change. The Host keeps these in memory. A manual
+`{type:'unread'}` sets a reminder. `{type:'read', throughTurn}` clears it.
+Automatic `{type:'acknowledge', throughTurn}` advances the observed position
+without clearing a manual reminder. Mark only a turn the reader has seen.
+
+Team mode and action card decisions are durable (§7.3). The corresponding
+projections are `agentTeam` and `actionCards`. A card is an optional action on
+an answer, separate from the approval and question waterfalls. Re-read web
+providers after `web/providers-changed`.
+
+### 4.31 Optional side conversations
+
+The Web profile omits the experimental sidechat plugin by default. A stored
+Session can outlive its plugin. Handle its origin even if its creation RPC
+is absent.
+
+| Endpoint | args | value |
+|---|---|---|
+| `sidechat/fork` | `{request:{sessionId, titlePrefix?}}` | `{sessionId}` |
+| `sidechat/archiveUnused` | `{request:{sessionId}}` | `{archived:boolean}` |
+
+A side conversation forks at the latest event, including a running turn.
+It cancels inherited queued input in the child, clears inherited tasks and
+goals and exits Plan mode. It requires a started turn and rejects side
+conversations and subagents as sources. A plain `session/fork`
+with `origin:'side'` alone does not provide those guarantees.
+
 ## 5. Error Model
 
 Unified error body: `{ code, message, details }`, with `details` required (`{}`
@@ -2031,10 +2065,11 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 | `session/migration-required` | `{sessionId}` | 0.2.1: cold source requires migration and fork specified `allowMigration:false` |
 | `session/projections-unavailable` | `{}` | **new in 0.1.7**: `session/projections` on a Session whose projection registry is unavailable |
 | `session/writer-held` | `{ sessionId }` | **new in 0.1.7**: another writer holds the Session, so the command cannot proceed |
-| `session/agent-busy` | `{ reason }` | a subagent session addressed through an ordinary path (including list/search/prompt/cancel/updateQueue/selectModel/rename); other prompt admission failure |
+| `session/agent-busy` | `{ reason }` | a subagent session addressed through an ordinary path (including prompt/cancel/selectModel/rename); other prompt admission failure |
 | `session/model-unavailable` | `{ provider, model }` | model routing unavailable. **0.2.0**: `selectModel` requires the exact provider/model pair in the available catalog (a registered route is not enough), while prompt admission keeps the saved route without that catalog gate — so submission no longer rejects here and request execution reports the missing credential/model instead. Availability never rewrites a Session selection |
-| `session/provider-credentials-unavailable` | `{}` | **new in 0.2.0**: `initializeDefaultModel` cannot inspect provider credentials because settings/credentials are not mounted |
-| `session/provider-models-unavailable` | `{ provider }` | **new in 0.2.0**: `initializeDefaultModel` found no available model for the account provider |
+| `models/provider-credentials-unavailable` | `{}` | `initializeDefaultModel` cannot inspect provider credentials |
+| `models/provider-models-unavailable` | `{ provider }` | `initializeDefaultModel` found no available model for the account provider |
+| `session/wait-timeout` | `{}` | Deadline reached before a state was observed |
 | `session/invalid-time-zone` | `{ value }` | clientTimeZone not UTC/IANA |
 | `session/workspace-attach-failed` | `{ sessionId, workspaceId }` | attach failure after create/fork publication |
 | `session/attachment-invalid` | `{ reason }` | model does not support images / queue edit is non-text / attachment read failure |
@@ -2044,8 +2079,9 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 | `session/fork-unavailable` | `{ sessionId }` | the exact `atSeq` does not exist in the log, or no completed turn exists when `atSeq` is omitted (**0.1.7** semantics, §4.1) |
 | `subagent/not-found` | `{ parentSessionId, childSessionId }` | subagent unavailable |
 | `subagent/catalog-diagnostic` | `{ parentSessionId, childSessionId, reason: 'corrupt'\|'unsupported'\|'unavailable' }` | subagent identity projection corrupt/unsupported |
-| `subagent/unauthorized` | `{ childSessionId }` | address does not match parent/mode |
-| `subagent/parent-unavailable` | `{ parentSessionId }` | parent is not a live ordinary session |
+| `subagent/unauthorized` | `{childSessionId}` | Child operation rejected |
+| `subagent/model-unavailable`, `subagent/model-selection-unavailable` | `{childSessionId}` | Model or selection operation unavailable |
+| `subagent/model-selection-unconfirmed` | `{childSessionId}` | Live selection may have changed before persistence failed |
 | `subagent/not-resumable`, `subagent/delivery-unavailable` | `{ childSessionId }` | prompt delivery rejected |
 | `subagent/attachment-invalid`, `subagent/invalid-time-zone` | same as `session/*` | subagents/prompt images/time zone |
 
@@ -2057,6 +2093,8 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 | `workspace/invalid-path` | `{ path }` (create target is not an existing directory) |
 | `workspace/name-conflict` | `{ name }` |
 | `workspace/move-invalid` | `{ workspaceId, sessionId, beforeSessionId? }` |
+| `workspace/sessions-active` | `{workspaceId, sessions:[{sessionId, activity}]}` from bulk archival |
+| `agent-preset/no-default` | `{available:string[]}` when a required choice is missing |
 | `workspace/session-active` | `{ sessionId, activity: SessionActivity[] }` (**new in 0.1.7**: `archiveSession` refused without a write because the Session still has running work — its turn, a subagent descendant, an owned background job or an active schedule; pass `stopActivity: true` to archive and request their stops) |
 | `directory-picker/unavailable` | `{ capability }` |
 | `directory-picker/unreadable` | `{ path }` |
@@ -2092,7 +2130,7 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 
 ### 6.1 session.control Frames (host-wide live control plane)
 
-**0.2.2 shape:**
+**0.3.0-rc.1 shape**
 ```
 baseline   { type:'baseline', value: {
               projections: Record<sessionId, SessionProjectionBaseline> } }
@@ -2102,6 +2140,11 @@ projection { type:'projection', sessionId, seq, changes: [{ key, val }, ...] }
   frames. The client treats the baseline as a snapshot (truncate by `asOfSeq`
   before seeding), then applies every change at the frame's `seq`. A key absent
   from `changes` is unchanged; a present null value is an explicit update.
+- Treat `seq` as the last event reflected by all listed values. A batch
+  append can publish a single frame at the final sequence. A newly observed
+  projection can publish an unchanged value on first comparison. Sequence
+  gaps here do not imply lost history. The contiguous `event` records in
+  `session/follow` have a separate ordering contract.
 - **0.1.7 deleted the baseline's `queues` and `jobs` members and the `queue` /
   `jobs` delta frames.** Both states are still observable, just elsewhere: the
   queue is the **`inbox` projection cell** delivered through the very same
@@ -2149,6 +2192,9 @@ names pass through, arguments as-is):
 | `cordis/request-run`, `cordis/request-run-resolved`, `cordis/dynamic-package`, `cordis/dynamic-retract`, `cordis/inspect-query`, `cordis/inspect-query-resolved` | plugin host | plugin dynamic loading/panel queries |
 | `deepseek-account/model-sign-in-required` | `()` | an account model request needs the user to sign in; **new in 0.2.0** |
 | `deepseek-account/session-expired` | `()` | a server rejection removed the current account credential; **new in 0.2.0**, never replayed (§4.22 `watchExpiry`) |
+| `llm/models-updated` | `(provider)` | A provider's model list changed |
+| `web/providers-changed` | `()` | Refresh `web/listProviders` |
+| `plugin-manager/update-state` | plugin manager | Bundle update progress |
 | `llm/adapters-updated` | `()` | adapter registration change |
 | `goal/activation-changed` | `(payload: GoalActivationChanged)` = `{sessionId, goal?: {id, revision, activation: 'armed'\|'disarmed'}}` (`goal` omitted after clear) | in-process goal continuation eligibility change; new in 0.1.5 |
 | `permission-presets/catalog-changed` | `()` | the selectable permission catalog changed; payload-free, re-read `permissionPresets/catalog` (§4.19); new in 0.1.6 |
@@ -2158,15 +2204,11 @@ names pass through, arguments as-is):
 | `settings/document-updated` | `(ns, revision)` | settings document change |
 | `user-questions/request` | waterfall | question request (§3.3) |
 
-Count check: `API_REMOTE_FORWARDED_EVENTS` in
-`packages/api/remotes/src/remote-events.ts` has **28 entries** = 26 emit + 2
-waterfall (`approval/request`, `user-questions/request`); the table above is the
-complete set, and not one extra event is forwarded. (0.1.6 had 20 = 18 + 2; the
-three `plugin-manager/*` emits were the 0.1.7 additions; the 0.2.0 additions are
-`credentials/record-updated`, `deepseek-account/model-sign-in-required`,
-`deepseek-account/session-expired` and `schedule/changed`; 0.2.1 adds
-`plugin-market/changed`.) Non-owner emits are filtered by resource access;
-waterfalls are owner-only (§1.4).
+At the audited tag, `API_REMOTE_FORWARDED_EVENTS` in
+`packages/api/remotes/src/remote-events.ts` has **31 entries**. Of these,
+29 use emit and two use waterfall (`approval/request` and
+`user-questions/request`). Resource access filters non-owner emits.
+Waterfalls require owner access and interaction participation (§1.4).
 
 > Suggested dsh-emacs subscription strategy: `session/control` (baseline +
 > `projection` deltas) provides the projections — including `inbox`, which *is*
@@ -2208,6 +2250,9 @@ The event envelope used for persistence/transport (the wire shape
   `MESSAGE_PROJECTION_EVENT_TYPES = { image/offload }` — an event in that set
   requires its owning pure interpreter, or the host refuses the read); an event
   outside the set without `ignorable` makes it refuse to interpret the whole log.
+- **0.3.0-rc.1** lists 65 known types. The additions since 0.2.2-rc.1
+  are `action-cards/decision`, `team/mode` and `workspace-root/change`.
+  See [the tagged registry](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/core/session/src/known-event-types.ts).
 - **Session format version 4 (0.1.7)**: `SESSION_FORMAT_VERSION` moved from 3 to
   4. The V4 additions are the `developer/message` event and the `forked` turn-end
   reason (§7.2); the envelope itself is unchanged, and a V3 log still reads.
@@ -2215,7 +2260,7 @@ The event envelope used for persistence/transport (the wire shape
   ordering and carry `ignorable:true`, but are not members of
   `SessionEventMap` / `KNOWN_SESSION_EVENT_TYPES`. Their owning plugin validates
   payloads. Generic clients retain sequence progress while ignoring unknown
-  presentation; the 62-type count excludes these records. Same V4 format does
+  presentation; the registry count excludes these records. Same V4 format does
   not imply an older Host can safely execute newer required event vocabulary.
 - **Record packing removed (0.1.5)**: `SessionHistoryRecord` has only one kind,
   `{type:'event', event}` (`SessionEventEntry`). The 0.1.2 `{type:'chunks', event}`
@@ -2302,7 +2347,10 @@ additions on existing events; the only new event type is `image/offload`
 |---|---|---|
 | `model/selection` | `{provider, model, reasoningEffort?}` | dsh-api-session-controller |
 | `agent-preset/selected` | `{agentPreset}` | dsh-agent-preset-registry |
-| `working-directory/change` | `{cwd:string}` (absolute effective directory; original header cwd unchanged); **new in 0.2.1** | dsh-working-directory |
+| `working-directory/change` | Historical `{cwd}` record, retained in the registry | dsh-working-directory |
+| `workspace-root/change` | `{cwd, host?:{id,cwd}}`. Omitted host selects local execution. The original header stays fixed. | dsh-working-directory |
+| `team/mode` | `{enabled:boolean}` | dsh-agent-team |
+| `action-cards/decision` | `{cardId, action, phase, data?}` | dsh-action-cards |
 | `job/registered` | `{jobId, owner, kind, label, startedAt, toolCall?:{callId,rootCallId}}`; **new in 0.2.1** | dsh-jobs |
 | `job/settled` | registration fields + `{finishedAt, status:'completed'\|'killed'\|'failed', cause:'producer'\|'kill'\|'teardown', producerReported:boolean, detail?}`; does not certify resource release; **new in 0.2.1** | dsh-jobs |
 | `workspace/changes` | `{ turn }` — the Session recorded workspace file changes during that turn; **new in V4/0.1.7** | dsh-workspace-changes |
@@ -2336,7 +2384,7 @@ additions on existing events; the only new event type is `image/offload`
 | `image/offload` | `{ targets: [{ seq, imageIndexes: number[] }] }` — records which image occurrences of which message nodes were offloaded; **new in 0.1.6**, and a *message-projection* event: its owning interpreter (`dsh-compaction-image-offload`) derives the `offloaded` marks on those message image blocks (also replayed into `assistant/message`/`user/message`/`system/message`/`compaction/summary`/`tool/ptc-dispatch` content) | dsh-compaction-image-offload |
 | `agent/inbox/spliced` | `{target:'next-turn'\|'next-step', start, removedCount?, inserted, outcome?}` | dsh-agent |
 | `tool/ptc-dispatch-start` / `tool/ptc-dispatch` | PTC (`run_code` bridge) subcall dispatch pair: `start` opens a subcall, `dispatch` closes it out with the same `subCallId`; `dispatch` may carry `error?: { name, code, reason? }` (**new in 0.1.6**) | dsh-tools |
-| `tool-workflow/run-start` / `agent-start` / `agent-end` / `run-end` | workflow lifecycle | dsh-tool-workflow |
+| `tool-workflow/run-start` / `tool-workflow/agent-start` / `tool-workflow/agent-end` / `tool-workflow/run-end` | workflow lifecycle | dsh-tool-workflow |
 | `team/member`, `team/task`, `team/message/queued`, `team/message/delivered` | team state (experimental) | dsh-agent-team |
 | `session-log-deepseek/delivery-accepted` | `{sessionId, throughSeq}` | dsh-session-log-deepseek |
 | `web/deepseek-search-llm-request` | search request records | dsh-web-search-deepseek |
@@ -2513,19 +2561,18 @@ follow opening snapshot (aligned by `asOfSeq`) and the control baseline's
 before seeding); `projections.values` on a `session.list` row is a partial cache
 hint over the same key space.
 
-Client-visible keys (18 at 0.1.6; present when mounted) and value shapes (0.1.5
-adds `subagentCatalog`; 0.1.6 narrows `permissions`; 0.1.7 promotes `inbox` from
-a host-internal cell to the client's queue source and mounts `schedule`;
-**0.2.0 swaps cells — adds `userQuestions` and deletes the `schedule`
-projection, so a 0.2.0 host exposes the same 19 keys; 0.2.1 adds
-`workingDirectory`, bringing this stable table to 20 mounted wire keys**;
-the table's `subagent` /
-`subagentTiming` / `subagentCatalog` all come from the subagent package):
+The selected views below depend on installed plugins. Complete baselines,
+summary hints and deltas have different omission rules (§6.1).
 
 | key | value shape |
 |---|---|
 | `inbox` | `{ 'next-turn': UserMessage[], 'next-step': UserMessage[] }` — the pending agent input, **the queue snapshot since 0.1.7** (§6.1, §8). Each `UserMessage` is JSON-safe (`{id, content: ContentBlock[], source: {kind, rpcId?, …}}`); `next-turn` → `queued`, user-source `next-step` → `steering`, other `next-step` → `context`. The cell existed through 0.1.5/0.1.6 as well, but those hosts also republished it as `session/control` queue frames, which 0.1.7 deleted |
-| `workingDirectory` | `string \| null` — effective absolute execution directory, initialized from header cwd; **new in 0.2.1**; absence means the service is not mounted |
+| `workingDirectory` | Absolute local directory or null, initially from the header and updated by `workspace-root/change` |
+| `workingDirectoryHost` | `{id,cwd} \| null` for a non-local execution host or local execution. Excluded from list summaries. |
+| `conversationContinuation` | Failed `turn/end` sequence eligible for manual continuation, or null (§4.1) |
+| `agentPresetSelectable` | Boolean indicating whether the recorded preset can still change |
+| `agentTeam` | `{enabled, tasks, failure?}` for the saved selection and current task board |
+| `actionCards` | `{proposals, decisions}` keyed by card ID, excluded from list summaries |
 | `title` | `string \| null` (latest `session/title` text, last-wins) |
 | `turnOutline` | `{ turn, seq, prompt, response }[]` (one per completed turn, including a boundary preview) |
 | `sessionStats` | `{ turns, steps, llmMs, toolMs, ttftMs, ttftSteps, decodeMs, decodeTokens }` |
@@ -2539,8 +2586,8 @@ the table's `subagent` /
 | `contextBreakdown` | `{ systemTokens, toolsTokens, messageTokens }` |
 | `agentPreset` | `string \| null` (the preset the session actually runs) |
 | `subagent` | `{mode:'one-shot', label?, seq} \| {mode:'continuable', label, seq} \| null` |
-| `subagentTiming` | `{ settledMs, active?: {since, through}, lastTurnCompleted?:boolean }` |
-| `subagentCatalog` | `SubagentCatalogEntry[]` (parent-session-side subagent catalog, in `subagent/catalog` event order; does not include fork-inherited facts) |
+| `subagentTiming` | `{ settledMs, active?: {since, through}, lastTurnCompleted?:boolean, lastTurnEndedAt?:number }` |
+| `subagentCatalog` | `SubagentCatalogEntry[]` with `id, createdAt, mode, label?` and optional `name` on continuable and external entries (parent-session-side subagent catalog, in `subagent/catalog` event order; does not include fork-inherited facts) |
 | `schedule` | **deleted in 0.2.0** — the 0.1.7 cell was `ScheduleRecord[]` (effective reminders, mounted only with a schedule service). The 0.2.0 schedule package registers **no** Session projection, so read `schedule/list` / `schedule/catalog` and invalidate on the payload-free `schedule/changed` emit (§4.24, §11.3) |
 | `sessionListMetadata` | `{ blank, lastPromptAt }` (list row hint) |
 | `imageLimits` | `{ maxImageBytes, maxImagesPerMessage, maxMessageImageBytes, maxImagePixels, maxImageDimension, mediaTypes }` (key missing = no attachment service) |
@@ -2570,10 +2617,8 @@ sessions. If "waiting for approval" is to be shown on the Emacs side in the
 future, the source that also holds for cold sessions is the persistent event pair
 `approval/asked` → `approval/decided` (§7.3), not the waterfall.
 
-The host also has several cells that are **state-table-only and never cross the
-wire** (`turnBoundary`, `titleInput`, `subagentModelSelectionPolicy`,
-`sandboxMode`, `agentTeam`, `timeContext`, `tmuxContext`, `llmRetry`) — they are
-used for host-side folding and do not appear in wire frames.
+A passive `session/state` read can report `pendingInput` separately.
+Reading reminders (§4.30) belong to a separate stream as well.
 
 `stateVersion` is a host-side fold version, not a wire field: 0.1.6 raised
 `contextPressure` and `contextBreakdown` from 4 to 5 (image-offload accounting in
@@ -2589,11 +2634,10 @@ A migration-required unary read may only return cached hints (§4.1).
 > by the `projection` delta frames of `session.control`; projection sources =
 > follow snapshot + control projection frames.
 >
-> Projections are a **capability surface**: a key being absent on the wire means
-> the deployment has not mounted the corresponding plugin (for example, no
-> schedule service means no `schedule`, no permission service means no
-> `permissions`); do not treat it as "value unknown". On the dsh-emacs side this
-> corresponds to the projection dispatch in `dsh-emacs-events.el`.
+> A missing key on a complete baseline can indicate an absent capability.
+> A missing key in a list hint says nothing about availability. A missing
+> key in a delta leaves the previous value unchanged. Preserve explicit
+> nulls and never advance a live watermark from a cached migration hint.
 
 ---
 
@@ -2670,7 +2714,7 @@ POST /api/present.open?sessionId&seq&index  body: {"action":"open"|"reveal"}
 - To show deliverables, dsh-emacs only needs to consume the
   `deliverables/presented` event to get the paths; whether to offer "open in
   Finder" is a pure client choice and does not require these two routes (it can use
-  `session/openWorkspacePath`, §4.1).
+  `desktopFiles/open`, §4.29).
 
 ### 10.4 Raw Byte Upload (0.1.5)
 
@@ -2699,7 +2743,11 @@ body: raw bytes
 
 ---
 
-## 11. 0.2.0 New Features: How to Use Them
+## 11. Historical adoption notes for 0.2.0
+
+These examples document the earlier wire format. For 0.3.0 use the
+[client adoption notes](#13-client-adoption-for-030), §4.22 for account notifications
+and §4.29 for default model initialization.
 
 §0.5 records *what* changed at 0.2.0; this section is its usage companion — for
 every client-visible addition it gives the call order and the semantics that
@@ -2960,7 +3008,10 @@ Remote assembly, but the host service is composed only by the Desktop app, so an
 ordinary Web host does not claim them. A Web client has nothing to integrate
 (carries no message content or credential by design).
 
-## 12. 0.2.1 Adoption Recommendations for dsh-emacs
+## 12. Historical adoption notes for 0.2.1
+
+The [0.3.0 migration](#08-030-migration) supersedes the endpoint names
+and compatibility advice in this section.
 
 Compatibility fixes in §12.1 are implemented. The remaining sections describe
 optional integrations, not planned feature work. Existing browser-cookie
@@ -3041,7 +3092,7 @@ Extend the existing provider setup UI with endpoint defaults, environment source
 names and native OAuth support from `llm/listConfigurableProviders`. Keep these
 as explanations, not claims that authentication is ready. Honor the live model
 catalog and effort ordering rather than hard-coding the release's model labels.
-A newly advertised model can already appear through `session/modelCatalog`.
+At 0.2.1 the model picker used `session/modelCatalog`. See §4.29 for its replacement.
 
 Account login is a larger optional workflow using the existing §4.22 endpoints.
 If adopted, support `no-response` and server-authored bonus text with optional
@@ -3088,3 +3139,18 @@ improvements and optional tool bundles primarily live on the Host. New browser
 layout, Desktop shortcuts and browser-only question selection fixes do not by
 themselves justify new Emacs protocol code. Reuse existing commands/tools where
 they expose the capability; add UI only for an identified Emacs workflow.
+
+## 13. Client adoption for 0.3.0
+
+The [migration table](#08-030-migration) covers existing commands. ERT
+exercises the pickers, cancellation on disconnect, child request shapes,
+nested input, session visibility, preset recovery and repeated projections.
+
+### Optional integrations
+
+| Candidate | Existing Emacs surface | Integration boundary |
+|---|---|---|
+| Side conversation | Chat buffers, regions and other windows | Open a child in another window and quote selected text into its draft when the plugin is installed (§4.31). |
+| Workspace archive | Individual archive commands | Confirm the scope and report every active blocker from a single bulk request (§4.4). |
+| Execution environment | Mode line and local shell commands | Show `workingDirectoryHost` alongside the local project. Keep local shell execution independent (§9). |
+| Conversation search | Session selection | `session/search` returns snippets without exact event positions. There is no production caller yet (§4.1). |

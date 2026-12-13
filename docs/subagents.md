@@ -80,7 +80,7 @@ opens standard help with its identity and token breakdown. These are named
 commands, not additional minibuffer key bindings.
 
 `dsh-emacs-subagent-refresh` refreshes the current conversation's cold
-projections and parent availability. A missing root catalog is fetched when
+projections and root availability. A missing root catalog is fetched when
 opening the picker; failures are reported distinctly from an empty catalog.
 Known catalogs are reused. Missing child metrics are fetched asynchronously;
 annotations use the available state when the completion frontend renders them.
@@ -117,10 +117,11 @@ indicator. A child chat also displays its direct parent, label and mode.
 
 Continuable children accept text through `C-c C-c`, with existing queue/steer
 semantics (`C-u C-c C-c` steers). Input requires explicit current-generation
-availability of the **direct parent's Agent**. One-shot, unknown-mode and
-unavailable-parent conversations are read-only. Disconnect closes input;
-reconnect invalidates old availability and refreshes summaries before reopening
-eligible composers. Stop does not depend on the parent being available.
+availability of the **root Agent**. An inactive intermediate parent does
+not block input. One-shot and unknown-mode conversations stay read-only,
+as do children with unknown or unavailable roots. Disconnect closes input.
+Reconnect invalidates old availability and refreshes summaries before reopening
+eligible composers. Stop is independent of root availability.
 
 The entry point owns a buffer-local address and read-only presentation flag.
 Opening a child and reconstructing the input region reapply `buffer-read-only`;
@@ -130,25 +131,26 @@ command/submission guards are the enforcement boundary.**
 
 ## Protocol contracts
 
-- Child follow and history paging both use
-  `{kind:'subagent', parentSessionId, childSessionId, mode}`. For a grandchild,
-  `parentSessionId` is the child immediately above it, never the root.
-- The durable catalog can carry mode `unknown`; the child's own identity
-  projection upgrades it. Reading history must not activate the Agent.
-- `subagents/prompt` sends `{request:{requestId,parentSessionId,childSessionId,
-  mode:'continuable',delivery:'queue'|'steer',content,clientTimeZone}}`.
-  Acceptance is distinct from execution. Existing optimistic queue feedback
-  and failed-submit draft restoration are reused.
-- `subagents/interruptByParent` sends
-  `{childSessionId,parentSessionId,mode:'continuable'}`. Missing, idle or already
-  finished targets are accepted. Receipt means "stop requested"; only actual
-  settlement clears the child's busy state.
-- There is no client-side spawn endpoint or command. The parent model creates
-  children. `subagents/list` is not required by this projection model.
-- `session/projections {sessionId}` is a cold, non-activating read, including
-  children. [rpc.md](rpc.md) states the verified exception to the ordinary
-  session mutation restrictions. A future host rejecting child reads requires
-  revisiting this model rather than silently dropping metrics.
+The [0.3.0-rc.1 RPC reference](rpc.md#414-subagent-controls) lists
+the complete argument shapes.
+
+| Operation | RPC | Address or request |
+|---|---|---|
+| Follow and page | `session/follow`, `session/page` | `{kind:'subagent', parentSessionId, childSessionId, mode}` with the direct parent, including for grandchildren |
+| Inspect projections | `session/projections` | `{request:{sessionId}}` for a passive read |
+| Prompt | `subagents/prompt` | `request` contains `childSessionId`, `requestId`, `delivery`, `content` and optional `clientTimeZone` |
+| Stop from chat or picker | `subagents/interruptByUser` | Flat `{childSessionId}` |
+
+The Host authorizes each control against the child. A live root can restore
+a continuable child even if its direct parent is inactive.
+An interrupt receipt only confirms admission. Wait for actual settlement
+before clearing the busy state.
+
+A catalog entry can have unknown mode until its identity projection arrives.
+The Host also supplies optional names and the latest closed turn's end time.
+External entries have no local Session. Only `origin:'subagent'` denotes a
+delegated child. Side conversations and existing Rewind replacements use ordinary
+Session addresses even when a parent ID is present.
 
 ## State and ownership
 
@@ -241,15 +243,14 @@ All child buffers reject ordinary session mutations locally:
 | Attachments, clipboard image staging and attached submission | Reject; this client exposes text-only child follow-up |
 | Queue edit/steer/delete/delete-all/send-now | Reject at the update boundary; queue viewer installs no chooser action map |
 | History, copy and navigation | Available |
-| Text queue/steer | Only continuable children with an explicitly available direct parent |
-| Stop | Only continuable; no parent-availability requirement |
+| Text queue/steer | Only continuable children with an explicitly available root |
+| Stop | Only continuable children, independent of root availability |
 
-Running one-shot children cannot be interrupted by this client: the host
-endpoint accepts literal mode `continuable`, and ordinary `session/cancel` is
-not a valid fallback. The host can accept image content on child prompts, but
-that integration remains deferred. Child sessions appear only beneath their
-parents, never as duplicate top-level rows. The picker operates one level at a time, not as a global
-recursive search over all descendants.
+The client treats legacy one-shot histories as read-only. It checks the
+mode locally before requesting a stop. The interrupt RPC carries only the
+child ID. The host accepts image content on child prompts, while Emacs
+currently sends text. Child sessions appear beneath their parents, and
+the picker operates one level at a time.
 
 ## Verification
 

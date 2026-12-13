@@ -1,7 +1,7 @@
 # Model Picker
 
 `C-c C-m` (`dsh-emacs-select-model`) reads the routable model catalog
-(`session/modelCatalog`, session-agnostic, args `{}`) and calls
+(`models/catalog`, session-agnostic, args `{}`) and calls
 `session/selectModel`. Rows show the model **id** only (the provider name lives
 inside the row key, so it stays searchable while filtering); duplicates of the
 same id across providers keep their provider visible in the suffix.

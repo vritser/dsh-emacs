@@ -74,14 +74,13 @@
       (should (equal (dsh-protocol-session-address-json "ordinary")
                      '((kind . "session") (sessionId . "ordinary")))))
     (ert-info ((format "%s" "subagent-prompt-fields"))
-      (should (equal prompt '((requestId . "req") (parentSessionId . "direct")
-                              (childSessionId . "grandchild") (mode . "continuable")
+      (should (equal prompt '((requestId . "req")
+                              (childSessionId . "grandchild")
                               (delivery . "steer")
                               (content . [((type . "text") (text . "hello"))])
                               (clientTimeZone . "UTC"))))
       (should (equal (dsh-protocol-subagent-stop-request address)
-                     '((parentSessionId . "direct") (childSessionId . "grandchild")
-                       (mode . "continuable")))))))
+                     '((childSessionId . "grandchild")))))))
 
 (ert-deftest dsh-emacs-test-subagent-subagent-cells-ignore-stale-cold-read-without-chat ()
   :tags '(dsh-unit)
@@ -257,6 +256,26 @@
                     :type 'dsh-protocol-migration-required)
       (should-not (gethash "legacy" dsh-emacs--subagent-catalogs)))))
 
+(ert-deftest dsh-emacs-test-subagent-nested-input-requires-live-root ()
+  :tags '(dsh-unit)
+  (let* ((dsh-emacs--subagent-host-live t)
+         (address (dsh-protocol-subagent-address-create "middle" "child" "continuable"))
+         (middle (dsh-protocol-session--from-alist
+                  '((sessionId . "middle") (origin . "subagent")
+                    (parentSessionId . "root") (agentAvailable . :json-false))))
+         (root (dsh-protocol-session--from-alist
+                '((sessionId . "root") (origin . "side")
+                  (parentSessionId . "source") (agentAvailable . t))))
+         (dsh-emacs--sessions (list middle root)))
+    (should-not (dsh-emacs-subagent-input-reason address))
+    (setf (dsh-protocol-session-agent-available middle) t
+          (dsh-protocol-session-agent-available root) :unavailable)
+    (should (string-match-p "unavailable" (dsh-emacs-subagent-input-reason address)))
+    (setq dsh-emacs--sessions (list middle))
+    (should (string-match-p "pending" (dsh-emacs-subagent-input-reason address)))
+    (setf (dsh-protocol-session-parent-session-id middle) "middle")
+    (should (string-match-p "pending" (dsh-emacs-subagent-input-reason address)))))
+
 (ert-deftest dsh-emacs-test-subagent-subagent-idle-parent-allows-input ()
   :tags '(dsh-unit)
   (let* ((parent (dsh-protocol-session--from-alist
@@ -298,14 +317,38 @@
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (m p _callback) (setq method m request p))))
           (dsh-emacs--submit-prompt "follow up" nil 'steer))
-        (ert-info ((format "%s" "subagent-submit-routes-to-parent-not-session"))
+        (ert-info ("subagent-submit-targets-child")
           (should (equal method "subagents/prompt"))
-          (should (equal (cdr (assq 'parentSessionId (cdr (assq 'request request)))) "p"))
+          (should (equal (cdr (assq 'childSessionId (cdr (assq 'request request)))) "c"))
           (should (equal (cdr (assq 'delivery (cdr (assq 'request request)))) "steer"))))
       (setq dsh-emacs--subagent-host-live nil)
       (dsh-emacs--subagent-input-update)
       (ert-info ((format "%s" "subagent-disconnected-input-closed"))
         (should buffer-read-only)))))
+
+(ert-deftest dsh-emacs-test-subagent-stop-from-picker-and-chat ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--sessions
+         (list (dsh-protocol-session--from-alist
+                '((sessionId . "child") (running . t)))))
+        (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (entry (dsh-protocol-subagent-entry--from-alist
+                '((id . "child") (mode . "continuable"))))
+        calls)
+    (cl-letf (((symbol-function 'dsh-emacs-subagent--read)
+               (lambda () (cons "parent" entry)))
+              ((symbol-function 'y-or-n-p) #'always)
+              ((symbol-function 'dsh-emacs--rpc-async)
+               (lambda (method args _callback) (push (cons method args) calls))))
+      (dsh-emacs-subagent-stop)
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (setq dsh-emacs--buffer-session "child"
+              dsh-emacs--buffer-subagent (dsh-emacs-subagent-address "parent" entry))
+        (dsh-emacs-interrupt-turn))
+      (should (equal calls
+                     '(("subagents/interruptByUser" (childSessionId . "child"))
+                       ("subagents/interruptByUser" (childSessionId . "child"))))))))
 
 (ert-deftest dsh-emacs-test-subagent-subagent-older-page-uses-durable-address ()
   :tags '(dsh-unit)

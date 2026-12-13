@@ -151,7 +151,7 @@
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
                        (push (list method params) calls)
-                       (when (string= method "session/modelCatalog")
+                       (when (string= method "models/catalog")
                          (funcall cb
                                   t
                                   '((current . ((provider . "p1") (model . "m0")))
@@ -216,7 +216,7 @@
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
                        (push (list method params) calls)
-                       (when (string= method "session/modelCatalog")
+                       (when (string= method "models/catalog")
                          (funcall
                           cb t
                           '((current . ((provider . "g1") (model . "m1")))
@@ -231,7 +231,7 @@
             (dsh-emacs-select-model)
             (let ((methods (mapcar #'car calls)))
               (ert-info ((format "%s" "select-model-empty-pick-keeps-current"))
-                (should (and (member "session/modelCatalog" methods)
+                (should (and (member "models/catalog" methods)
                              (not (member "session/selectModel" methods))
                              (cl-some (lambda (m) (string-prefix-p "Kept" m))
                                       msgs)))))))
@@ -250,7 +250,7 @@
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
                        (push (list method params) calls)
-                       (when (string= method "session/modelCatalog")
+                       (when (string= method "models/catalog")
                          (funcall
                           cb t
                           '((current . ((provider . "g1") (model . "m1")))
@@ -265,7 +265,7 @@
             (dsh-emacs-select-model)
             (let ((methods (mapcar #'car calls)))
               (ert-info ((format "%s" "select-model-unknown-pick-rejected"))
-                (should (and (member "session/modelCatalog" methods)
+                (should (and (member "models/catalog" methods)
                              (not (member "session/selectModel" methods))
                              (cl-some (lambda (m) (string-prefix-p "Unknown" m))
                                       msgs)))))))
@@ -302,7 +302,7 @@
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
                        (push (list method params) calls)
-                       (when (string= method "session/modelCatalog")
+                       (when (string= method "models/catalog")
                          (funcall
                           cb t
                           '((current . ((provider . "g1") (model . "m0")))
@@ -381,7 +381,7 @@
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
                        (push (list method params) calls)
-                       (when (string= method "session/modelCatalog")
+                       (when (string= method "models/catalog")
                          (funcall cb
                                   t
                                   '((current . ((provider . "g1") (model . "m1")))
@@ -393,7 +393,7 @@
             (dsh-emacs-select-model)
             (let ((methods (mapcar #'car calls)))
               (ert-info ((format "%s" "select-model-header-pick-rejected"))
-                (should (and (member "session/modelCatalog" methods)
+                (should (and (member "models/catalog" methods)
                              (not (member "session/selectModel" methods))))))))
       (kill-buffer buf))))
 
@@ -419,7 +419,7 @@
                      (lambda (method params cb)
                        (push (list method params) calls)
                        (cond
-                        ((string= method "session/modelCatalog")
+                        ((string= method "models/catalog")
                          (funcall
                           cb t
                           '((current . ((provider . "g1") (model . "m1")))
@@ -473,7 +473,7 @@
                      (lambda (method params cb)
                        (push (list method params) calls)
                        (cond
-                        ((string= method "session/modelCatalog")
+                        ((string= method "models/catalog")
                          (funcall
                           cb t
                           '((current . ((provider . "g1") (model . "m1")))
@@ -586,7 +586,7 @@
                      (lambda (method params cb)
                        (push (list method params) calls)
                        (cond
-                        ((string= method "session/modelCatalog")
+                        ((string= method "models/catalog")
                          (funcall
                           cb t
                           '((current . ((provider . "g1") (model . "m1")))
@@ -775,7 +775,7 @@
                      (lambda (method params cb)
                        (push (list method params) calls)
                        (funcall cb t
-                                (if (string= method "session/modelCatalog")
+                                (if (string= method "models/catalog")
                                     dir
                                   '((selected . ((provider . "p1")
                                                  (model . "m1")))))))))
@@ -874,7 +874,7 @@
                     ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method params cb)
                        (push (list method params) calls)
-                       (if (string= method "session/modelCatalog")
+                       (if (string= method "models/catalog")
                            (funcall
                             cb t
                             '((groups . [((id . "p1") (name . "DeepSeek")
@@ -1316,7 +1316,7 @@
                          (funcall
                           cb t
                           (cond
-                           ((string= method "session/modelCatalog")
+                           ((string= method "models/catalog")
                             '((current . ((provider . "g1") (model . "m1")))
                               (groups
                                . [((id . "g1") (name . "DeepSeek")

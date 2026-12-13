@@ -2034,7 +2034,7 @@
 
 ;; @ mirrors the session list's visible-session rule: archived ids (even when
 ;; the list cache does not know them), blank never-messaged sessions and
-;; subagent-origin sessions are not suggested, while a session the cache does
+;; subagents and side chats are not suggested, while a session the cache does
 ;; not know stays offered, so a cold list cache only degrades to the archive
 ;; registry.
 (ert-deftest dsh-emacs-test-reference-visible-candidates-follow-the-session-list ()
@@ -2047,6 +2047,10 @@
                           '((sessionId . "sub") (blank . :json-false)
                             (origin . "subagent")))
                          (dsh-protocol-session--from-alist
+                          '((sessionId . "side") (origin . "side")))
+                         (dsh-protocol-session--from-alist
+                          '((sessionId . "redo") (origin . "rewind")))
+                         (dsh-protocol-session--from-alist
                           '((sessionId . "archived") (blank . :json-false)))))
          (dsh-emacs--sessions sessions)
          (dsh-emacs--archived-sessions
@@ -2056,6 +2060,8 @@
           (list (cons "@live" '(:kind session :label "Live" :session-id "live"))
                 (cons "@blank" '(:kind session :label "Blank" :session-id "blank"))
                 (cons "@sub" '(:kind session :label "Sub" :session-id "sub"))
+                (cons "@side" '(:kind session :label "Side" :session-id "side"))
+                (cons "@redo" '(:kind session :label "Redo" :session-id "redo"))
                 (cons "@archived" '(:kind session :label "Archived"
                                     :session-id "archived"))
                 (cons "@gone" '(:kind session :label "Gone" :session-id "gone"))
@@ -2064,7 +2070,7 @@
                 (cons "@file.txt" '(:kind file :path "file.txt")))))
     (ert-info ((format "%s" "visible-candidates-follow-the-session-list"))
       (should (equal (mapcar #'car (dsh-emacs-reference--visible-candidates))
-                     '("@live" "@unknown" "@file.txt"))))
+                     '("@live" "@redo" "@unknown" "@file.txt"))))
     ;; The filter is live: a first message clears `blank' and restores the row
     ;; without refetching candidates.
     (setf (dsh-protocol-session-blank
@@ -2073,7 +2079,7 @@
           nil)
     (ert-info ((format "%s" "visible-candidates-restore-after-first-message"))
       (should (equal (mapcar #'car (dsh-emacs-reference--visible-candidates))
-                     '("@live" "@blank" "@unknown" "@file.txt"))))))
+                     '("@live" "@blank" "@redo" "@unknown" "@file.txt"))))))
 
 (ert-deftest dsh-emacs-test-reference-chip-guard-repairs-missing-advice ()
   :tags '(dsh-unit)

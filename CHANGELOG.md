@@ -16,13 +16,22 @@ minor) and stay undated until the release is cut.
   Send live chunks through `dsh-emacs-render-event`.
   (rationale: [postmortem/198](postmortem/198-transcript-replay.md))
 
-- **Target dsh 0.2.2-rc.1**: upgrade the server alongside this client. Batched
-  projection updates keep live state current, opening a chat explicitly requests
-  activation, and image reads retain the complete reference for display and retry.
-  The previous single-cell stream format is no longer consumed.
-  (rationale: [postmortem/190](postmortem/190-dsh-022-protocol-baseline.md))
+- **Upgrade the server to dsh 0.3.0-rc.1 alongside the client.**
+  Model and effort selection and both subagent stop commands now use the
+  new endpoints. The installer offers this exact version if the CLI is
+  missing. For an existing installation,
+  [upgrade and restart the server](README.md#upgrading-dsh). Batched
+  projections, explicit activation and complete image references remain
+  required.
+  (rationale: [postmortem/190](postmortem/190-dsh-022-protocol-baseline.md)
+  and [postmortem/201](postmortem/201-dsh-030-protocol-baseline.md))
 
 ### Added
+
+- **Choose a required preset without losing the draft.** When the server
+  has no default and offers choices, press `C-c C-c` to select one and
+  retry creation. `C-g` leaves the draft editable.
+  (rationale: [postmortem/201](postmortem/201-dsh-030-protocol-baseline.md))
 
 - **Reference installed plugins from the `@` menu**: the combined menu now
   lists installed plugin bundles after files and sessions. Picking one inserts
@@ -53,6 +62,16 @@ minor) and stay undated until the release is cut.
   intervening line once, reducing delays in long chats.
 
 ### Fixed
+
+- **Continue a nested child conversation when its root is available.**
+  A settled intermediate parent no longer locks the composer. History
+  still opens through the direct parent.
+  (rationale: [postmortem/201](postmortem/201-dsh-030-protocol-baseline.md))
+
+- **Find existing Rewind replacements in the session list, workspace switcher
+  and mentions.** Only delegated children get subagent command restrictions.
+  Side conversations stay out of top-level lists.
+  (rationale: [postmortem/201](postmortem/201-dsh-030-protocol-baseline.md))
 
 - **Keep refreshed sessions current.** A late parent availability check
   can no longer bring back a removed session or overwrite newer activity.

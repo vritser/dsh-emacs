@@ -4,6 +4,29 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-session-origin-visibility-and-command-guards ()
+  :tags '(dsh-unit)
+  (let* ((dsh-emacs--sessions
+          (mapcar #'dsh-protocol-session--from-alist
+                  '(((sessionId . "fork"))
+                    ((sessionId . "replacement") (origin . "rewind")
+                     (parentSessionId . "source"))
+                    ((sessionId . "aside") (origin . "side")
+                     (parentSessionId . "source"))
+                    ((sessionId . "child") (origin . "subagent")
+                     (parentSessionId . "root")))))
+         (dsh-emacs--archived-sessions nil)
+         (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal)))
+    (should (equal (mapcar #'dsh-protocol-session-session-id
+                           (cl-remove-if-not #'dsh-emacs-session--visible-p
+                                             dsh-emacs--sessions))
+                   '("fork" "replacement")))
+    (should-not (dsh-emacs-session--ancestors "replacement"))
+    (should (equal (dsh-emacs-session--ancestors "aside") '("source")))
+    (dolist (id '("fork" "replacement" "aside"))
+      (should-not (dsh-emacs-subagent-require 'mutate id)))
+    (should-error (dsh-emacs-subagent-require 'mutate "child") :type 'user-error)))
+
 (defun dsh-test--goto-marker (marker)
   "Move the buffer point and the selected window's point onto MARKER's line.
 A real GUI moves both together; tests that only `goto-char' would leave the

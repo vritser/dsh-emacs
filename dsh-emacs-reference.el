@@ -707,8 +707,8 @@ user has already started or a cache that is already populated."
 
 (defun dsh-emacs-reference--visible-candidates ()
   "Return cached suggestions excluding the sessions the session list hides.
-A session is hidden when it is archived, blank (never messaged) or of
-subagent origin, mirroring the list's visible-session rule.  The synced
+Hide archived sessions, subagents, side chats and noncurrent blank
+sessions, mirroring the list's visible-session rule.  The synced
 archive registry is consulted first, so an archived id disappears even
 when the list cache does not know it; a candidate whose session is
 unknown stays offered.  Keep the raw cache intact so unarchiving or a

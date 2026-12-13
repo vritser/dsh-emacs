@@ -1,7 +1,7 @@
 # dsh-emacs — an Emacs client for DeepSeek Harness
 
 [![CI](https://github.com/vritser/dsh-emacs/actions/workflows/ci.yml/badge.svg)](https://github.com/vritser/dsh-emacs/actions/workflows/ci.yml)
-[![dsh](https://img.shields.io/badge/dsh-0.2.2--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1)
+[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)
 
 Use [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`)
 from Emacs: streaming replies, tool calls, workspace sessions, subagent chats,
@@ -10,12 +10,12 @@ mandatory third-party Emacs packages.
 
 https://github.com/user-attachments/assets/9ee9fc66-1997-49b7-a921-5753690edafa
 
-The development version (**0.9.0 - Unreleased**) targets **dsh 0.2.2-rc.1**.
-The [protocol reference](docs/rpc.md) records the 2026-11-05 source audit and
-adaptations for batched projection updates, explicit session activation and
-image-reference reads. Browser-cookie authentication is retained. The last
-live E2E validation used **dsh 0.2.1-rc.2** with dsh-emacs 0.8.0; it does not
-validate this new baseline.
+The development version (**0.9.0 - Unreleased**) targets **dsh 0.3.0-rc.1**.
+Upgrade the server alongside the client. The model and effort pickers and
+subagent controls use the [new RPC endpoints](docs/rpc.md#08-030-migration).
+For a local server, use Node.js `^24.22.3 || >=26.13.1`. Emacs offers to
+install the CLI if it is missing. If you already have dsh, follow the
+[upgrade steps](#upgrading-dsh).
 
 ## Quick start
 
@@ -59,6 +59,8 @@ or expand available subagents.
 From a local project, the command locates its existing workspace; from a chat,
 it locates that session. `M-x dsh-emacs-open-session` picks from the cached
 session list. New sessions open an editable draft during ordinary startup.
+If the server has no default preset, press `C-c C-c` in the failed draft
+to [choose a preset](docs/customization.md#choosing-a-session-preset) and retry.
 During an explicit connect or service switch, wait for initialization to
 finish before opening or creating a chat.
 Opening an existing session in a fresh chat buffer completes only the latest
@@ -226,6 +228,25 @@ and managed-process ownership,
 and [Editing dsh configuration](docs/customization.md#editing-dsh-configuration)
 for local or TRAMP configuration files.
 
+### Upgrading dsh
+
+Run these commands on the machine that starts the server. If you use nvm,
+run `nvm install 26` first, or `nvm use 26` if a compatible version is
+already installed.
+
+```sh
+node --version
+npm install -g @deepseek-ai/dsh@0.3.0-rc.1
+dsh --version
+```
+
+Expect `0.3.0-rc.1`. Let active turns finish before restarting the server.
+
+- **Emacs-managed server** — [check which CLI Emacs finds](docs/customization.md#checking-the-local-cli),
+  then run `M-x dsh-emacs-server-restart`.
+- **External server** — restart it where you launched it. Supply the new
+  launch token if prompted.
+
 ## Documentation
 
 - [Customization](docs/customization.md) — options, history, workspaces, approvals
@@ -233,7 +254,7 @@ for local or TRAMP configuration files.
 - [Shell commands](docs/shell-commands.md) · [Model picker](docs/model-picker.md) · [Subagents](docs/subagents.md)
 - [Mode line](docs/modeline.md) · [UI styling](docs/ui-styling.md)
 - [Changelog](CHANGELOG.md) — release notes and breaking changes
-- [Architecture](docs/architecture.md) · [RPC protocol](docs/rpc.md)
+- [Architecture](docs/architecture.md) · [RPC protocol](docs/rpc.md) · [0.3.0 adoption](docs/rpc.md#13-client-adoption-for-030)
 
 ## Contributing
 

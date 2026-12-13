@@ -756,6 +756,18 @@ DSH_E2E_PRESET selects the preset; existing chats and connections are preserved.
                         (dsh-e2e--saved-auth-token)))
                 (dsh-e2e--rpc "session/list" (dsh-protocol-session-list-request))
                 (dsh-e2e--pass "health-check")
+                (let ((catalog (dsh-e2e--rpc "models/catalog" nil)))
+                  (dsh-e2e--check "model-catalog"
+                                  (vectorp (cdr (assq 'groups catalog)))))
+                ;; A missing target is an accepted no-op.  Use a fresh id
+                ;; so this probe can never stop a child in another chat.
+                (let* ((address (dsh-protocol-subagent-address-create
+                                 "unused" (dsh-emacs--rpc-id) "continuable"))
+                       (reply (dsh-e2e--rpc
+                               "subagents/interruptByUser"
+                               (dsh-protocol-subagent-stop-request address))))
+                  (dsh-e2e--check "interrupt-missing-child"
+                                  (eq t (cdr (assq 'accepted reply)))))
 
                 ;; The core control/projection stream is client-wide: the list
                 ;; or any chat ensures it, so a directly opened chat receives

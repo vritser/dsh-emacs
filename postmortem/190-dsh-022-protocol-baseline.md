@@ -1,5 +1,7 @@
 # 190 — Follow the dsh 0.2.2 wire protocol
 
+Target version superseded by [201](201-dsh-030-protocol-baseline.md).
+
 ## Background
 
 The protocol layer targeted dsh 0.2.1-rc.2 (`687f282` upstream).

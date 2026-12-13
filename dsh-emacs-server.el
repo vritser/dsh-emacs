@@ -16,7 +16,7 @@
 ;;   2. when it does not and the server is managed by this package
 ;;      (`dsh-emacs-server-auto-start'), locate the `dsh' CLI first — if it
 ;;      is missing, ask whether to install it with
-;;      `npm install -g @deepseek-ai/dsh';
+;;      `dsh-emacs-server-install-command';
 ;;   3. launch `dsh web --host H --port P --no-open' in the background and
 ;;      wait until it is ready.
 ;;
@@ -80,7 +80,7 @@ several seconds.  This bounds the blocking wait of
   :group 'dsh-emacs-server)
 
 (defcustom dsh-emacs-server-install-command
-  '("npm" "install" "-g" "@deepseek-ai/dsh")
+  '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.1")
   "Command (program + args) used to install the dsh CLI on demand.
 Run when the `dsh' executable is missing and the user accepts the install
 prompt.  Adapt the program to your package manager if npm is not how you
@@ -1007,7 +1007,7 @@ pending writes block disconnect.  Stop alone still settles expired responses."
          (record (list :origin origin :owner owner
                        :write (not (member method
                                            '("session/list" "session/page" "session/attachment"
-                                             "session/projections" "session/modelCatalog"
+                                             "session/projections" "models/catalog"
                                              "commands/list" "skills/list" "job/list"
                                              "agentPresets/list" "fileReferences/list"
                                              "sessionReferenceResolver/candidates"
@@ -1363,7 +1363,7 @@ file handling; dsh owns configuration loading and validation."
 Provider/model configuration lives in dsh itself — the web UI (Settings
 opens as a modal there) or its configuration files, which can be visited
 with `dsh-emacs-edit-config'.  The model picker reads the catalog via
-`session/modelCatalog'.  This command is the browser bridge:
+`models/catalog'.  This command is the browser bridge:
 changes made in the browser show up in dsh-emacs after a refresh (`g' in
 the session list, `C-c C-r' in a chat buffer).
 

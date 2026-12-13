@@ -29,7 +29,7 @@
 ;;                                                       archivedSessionIds)
 ;;                     ├─ dsh-protocol-workspace      (workspaceId sessionIds
 ;;                     │                               title path)
-;;   session/modelCatalog → dsh-protocol-model-directory     (current . groups)
+;;   models/catalog → dsh-protocol-model-directory     (current . groups)
 ;;                     ├─ dsh-protocol-model-selection (provider model
 ;;                     │                                 reasoningEffort)
 ;;                     └─ dsh-protocol-provider-group  (id name models)
@@ -366,15 +366,10 @@ decide whether the sample is usable and which estimate to display."
                                       (cdr (assq 'blank alist))))
                               (running (dsh-protocol--boolean
                                         (cdr (assq 'running alist))))
-                              ;; Sub-session markers: a subagent carries both
-                              ;; origin="subagent"
-                              ;; and parentSessionId; a fork child has only
-                              ;; parentSessionId (no origin)
+                              ;; A parent id alone does not imply delegation.
                               (parent-session-id
                                (cdr (assq 'parentSessionId alist)))
-                              ;; subagent session marker (server schema:
-                              ;; origin: literal("subagent")); when non-nil it
-                              ;; should be hidden from the session list
+                              ;; "subagent", "side", "rewind" or absent.
                               (origin (cdr (assq 'origin alist)))
                               ;; projections.values.title — dsh web's
                               ;; auto-summary title (same as the list row's
@@ -484,7 +479,7 @@ only; CREATED is nil there)."
   archived-session-ids)
 
 ;; ---------------------------------------------------------------------------
-;; session/modelCatalog
+;; models/catalog
 ;; ---------------------------------------------------------------------------
 
 (cl-defstruct (dsh-protocol-effort
@@ -578,7 +573,7 @@ The next selection is a future request choice, not the model last used."
                (:constructor dsh-protocol-model-directory--from-alist
                              (alist
                               &aux
-                              ;; `session/modelCatalog' has no session-scoped
+                              ;; `models/catalog' has no session-scoped
                               ;; `current'; its host `default' selection folds
                               ;; into CURRENT so the picker can keep treating
                               ;; it as the reference model.
@@ -593,7 +588,7 @@ The next selection is a future request choice, not the model last used."
                                         (cdr (assq 'groups alist)))))
                               (failures
                                (dsh-protocol--list (cdr (assq 'failures alist)))))))
-  "A `session/modelCatalog' (or legacy directory) value: CURRENT/`default'
+  "A `models/catalog' (or legacy directory) value: CURRENT/`default'
 selection, GROUPS by provider and unknown FAILURES.  The wire's
 `routableProviders' list is deliberately not carried — no consumer reads it."
   current
@@ -2329,20 +2324,16 @@ LIMIT bounds messages in one response; ROUNDS is the remaining round target."
                 ,@(when at-seq `((atSeq . ,at-seq)))))))
 
 (defun dsh-protocol-subagent-prompt-request (address id delivery text zone)
-  "Serialize ADDRESS, caller ID, DELIVERY, TEXT and ZONE for follow-up."
+  "Send ID, DELIVERY, TEXT and ZONE to the child identified by ADDRESS."
   `((request . ((requestId . ,id)
-                (parentSessionId . ,(dsh-protocol-subagent-address-parent address))
                 (childSessionId . ,(dsh-protocol-subagent-address-child address))
-                (mode . ,(dsh-protocol-subagent-address-mode address))
                 (delivery . ,delivery)
                 (content . [((type . "text") (text . ,text))])
                 (clientTimeZone . ,zone)))))
 
 (defun dsh-protocol-subagent-stop-request (address)
-  "Serialize the direct-parent stop ADDRESS."
-  `((parentSessionId . ,(dsh-protocol-subagent-address-parent address))
-    (childSessionId . ,(dsh-protocol-subagent-address-child address))
-    (mode . ,(dsh-protocol-subagent-address-mode address))))
+  "Serialize a user interrupt for the child identified by ADDRESS."
+  `((childSessionId . ,(dsh-protocol-subagent-address-child address))))
 
 (defun dsh-protocol-session-list--from-alist (alist)
   "Decode the session list ALIST."
@@ -2796,12 +2787,13 @@ prefer their result error, then a provider message or error at the root."
 
 (defun dsh-protocol-agent-preset-error--from-alist (value)
   "Return (PRESET . AVAILABLE) from an `agent-preset/*' error VALUE.
-PRESET is the rejected preset id; AVAILABLE lists the ids the server
-does provide, or nil when the error names none."
-  (let* ((details (dsh-protocol-rpc-error-details
-                   (dsh-protocol-rpc-error--from-alist value)))
+PRESET is nil when the host has no default.  AVAILABLE lists the ids
+the server provides, or nil when the error names none."
+  (let* ((err (dsh-protocol-rpc-error--from-alist value))
+         (details (dsh-protocol-rpc-error-details err))
          (preset (dsh-protocol--field 'agentPreset details)))
-    (when preset
+    (when (or preset (equal (dsh-protocol-rpc-error-code err)
+                            "agent-preset/no-default"))
       (cons preset
             (dsh-protocol--list (dsh-protocol--field 'available details))))))
 

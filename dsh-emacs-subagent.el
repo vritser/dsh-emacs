@@ -212,20 +212,31 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
   (cond
    ((not (equal (dsh-protocol-subagent-address-mode address) "continuable"))
     "Read-only subagent execution record")
-   ((not dsh-emacs--subagent-host-live) "Parent availability pending (disconnected)")
+   ((not dsh-emacs--subagent-host-live) "Root availability pending (disconnected)")
    (t
-    (let* ((parent (dsh-emacs--chat-session-item
-                    (dsh-protocol-subagent-address-parent address)))
-           (available (and parent (dsh-protocol-session-agent-available parent))))
-      (cond ((eq available t) nil)
-            ((eq available :unavailable) "Parent Agent unavailable")
-            (t "Parent availability pending; run dsh-emacs-subagent-refresh"))))))
+    ;; Inactive intermediates can be restored.  Only delegation links
+    ;; lead to the live root, even if it has its own fork or side source.
+    (let ((id (dsh-protocol-subagent-address-parent address))
+          (seen (list (dsh-protocol-subagent-address-child address)))
+          session available)
+      (while (and id (not (member id seen))
+                  (setq session (dsh-emacs--chat-session-item id)))
+        (push id seen)
+        (if (equal (dsh-protocol-session-origin session) "subagent")
+            (setq id (dsh-protocol-session-parent-session-id session))
+          (setq available (dsh-protocol-session-agent-available session)
+                id nil)))
+      (pcase available
+        ('t nil)
+        (:unavailable "Root Agent unavailable")
+        (_ "Root availability pending. Run dsh-emacs-subagent-refresh"))))))
 
 (defun dsh-emacs-subagent-require (action &optional session-id)
   "Check ACTION against the current child's capabilities or SESSION-ID."
   (let* ((address (bound-and-true-p dsh-emacs--buffer-subagent))
          (session (and session-id (dsh-emacs--chat-session-item session-id))))
-    (when (or address (and session (dsh-protocol-session-origin session)))
+    (when (or address (and session
+                           (equal (dsh-protocol-session-origin session) "subagent")))
       (pcase action
         ('send
          (when-let* ((reason (and address (dsh-emacs-subagent-input-reason address))))
@@ -491,7 +502,7 @@ Use the current completion frontend with no additional minibuffer keys."
       (user-error "This subagent is not known to be running"))
     (when (y-or-n-p (format "Stop %s? " (dsh-emacs-subagent--label entry)))
       (dsh-emacs--rpc-async
-       "subagents/interruptByParent" (dsh-protocol-subagent-stop-request address)
+       "subagents/interruptByUser" (dsh-protocol-subagent-stop-request address)
        (lambda (ok value)
          (if ok (message "Subagent stop requested")
            (message "Subagent stop failed: %s"

@@ -124,9 +124,10 @@ An ambiguous exact match stays editable: with both `a` and `ab` available,
 `TAB` at `@a` does not turn it into a chip. Pick a row or finish an unambiguous
 completion to accept the reference.
 
-Session suggestions mirror the session list: archived, blank (never-messaged)
-and subagent-origin sessions are not offered, in `@` completion or in the
-explicit menu. Archived ids are filtered through the synced archive registry,
+Session suggestions follow the session list's archive, blank and origin
+filters. Forks and existing Rewind replacements remain eligible. Known side
+conversations and subagents are hidden. See [session origins](rpc.md#sessionlist).
+Archived ids are filtered through the synced archive registry,
 so they stay hidden even before `session/list` has loaded; the other kinds use
 that cache, and a candidate whose session it does not know stays offered.
 Archive/unarchive updates are reflected the next time candidates are read,

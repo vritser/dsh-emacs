@@ -353,7 +353,9 @@ instead move point to the middle of the window."
     (while
         (and (setq parent
                    (let ((session (dsh-emacs--chat-session-item id)))
-                     (or (and session (dsh-protocol-session-origin session)
+                     (or (and session
+                              (member (dsh-protocol-session-origin session)
+                                      '("subagent" "side"))
                               (dsh-protocol-session-parent-session-id session))
                          (cl-loop for owner being the hash-keys of
                                   dsh-emacs--subagent-catalogs
@@ -642,16 +644,15 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
 
 (defun dsh-emacs-session--visible-p (session &optional current-session-id)
   "Non-nil when SESSION passes dsh web's visible-session rule.
-Mirrors the dsh web browser tree: the session is not archived, not of
-subagent origin, and not blank — unless it is the currently-open
-session (CURRENT-SESSION-ID, defaulting to `dsh-emacs--current-session'),
-which stays visible even while blank."
+Hide archived sessions, subagents and side conversations.  Blank sessions
+are hidden unless current (CURRENT-SESSION-ID, defaulting to
+`dsh-emacs--current-session')."
   (let* ((archived dsh-emacs--archived-sessions)
          (session-id (or (dsh-protocol-session-session-id session) ""))
          (current (or current-session-id dsh-emacs--current-session))
          (blank (dsh-protocol-session-blank session)))
     (not (or (and archived (gethash session-id archived))
-             (dsh-protocol-session-origin session)
+             (member (dsh-protocol-session-origin session) '("subagent" "side"))
              (and blank (not (equal session-id current)))))))
 
 (defun dsh-emacs-session--group-sessions (sessions workspaces)
@@ -678,9 +679,6 @@ Archived sessions are always excluded."
       (let* ((session-id (or (dsh-protocol-session-session-id session) ""))
              (ws (gethash session-id ws-by-session))
              (ws-id (and ws (dsh-protocol-workspace-workspace-id ws))))
-        ;; Skip archived sessions, subagent child sessions and blank
-        ;; (never-messaged) rows — blank rows match dsh web's browser tree:
-        ;; only the currently-open session stays visible among them.
         (when (dsh-emacs-session--visible-p session current)
           (push session recents)
           (if (and ws-id (or (null filter) (equal ws-id filter)))
@@ -1286,8 +1284,7 @@ session list and the follow/control projection frames)."
              (time-str (dsh-emacs-session--compact-time updated-at))
              (cwd-short (dsh-emacs-session--shorten-cwd cwd))
              (branch (dsh-emacs-session--git-branch cwd))
-             (kind (cond ((dsh-protocol-session-origin session)
-                          "subagent")
+             (kind (cond ((dsh-protocol-session-origin session))
                          ((dsh-protocol-session-parent-session-id session)
                           "child(fork)")
                          (t "root")))
@@ -1322,9 +1319,9 @@ session list and the follow/control projection frames)."
 
 (defun dsh-emacs-session-debug-ungrouped ()
   "Show every ungrouped session's id / kind / parent for dsh-web comparison.
-Ungrouped = not claimed by any workspace and not archived.  Kinds are
-`subagent' (origin=\"subagent\"), `child' (fork child: has parentSessionId
-but no origin) and `root'.  Blank rows are marked B; dsh web hides blank
+Ungrouped sessions have no workspace and are not archived.  Show the
+origin when present, otherwise `child' for older forks with a parent
+and `root' for other sessions.  Blank rows are marked B.  Web hides blank
 rows except the currently-open session."
   (interactive)
   (let ((ws-sessions (make-hash-table :test 'equal))
@@ -1338,7 +1335,7 @@ rows except the currently-open session."
              (archived (and dsh-emacs--archived-sessions
                             (gethash sid dsh-emacs--archived-sessions)))
              (blank (dsh-protocol-session-blank session))
-             (kind (cond ((dsh-protocol-session-origin session) "subagent")
+             (kind (cond ((dsh-protocol-session-origin session))
                          ((dsh-protocol-session-parent-session-id session) "child")
                          (t "root"))))
         (unless (or claimed archived)

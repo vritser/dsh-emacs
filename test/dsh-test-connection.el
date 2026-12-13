@@ -339,7 +339,7 @@
                  ((symbol-function 'url-retrieve)
                   (lambda (_url callback &rest _)
                     (setq received callback response (generate-new-buffer " *owned-read*")))))
-         (dsh-emacs--rpc-async "session/list" nil (lambda (&rest _) (cl-incf calls)))
+         (dsh-emacs--rpc-async "models/catalog" nil (lambda (&rest _) (cl-incf calls)))
          (setq timer (dsh-emacs--server-run-later 3600 nil (lambda () (cl-incf calls))))
          (should-not (dsh-emacs-disconnect))
          (should-not (buffer-live-p response))

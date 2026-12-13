@@ -390,8 +390,8 @@ without a title use their directory basename, and unassigned sessions show
 Set `dsh-emacs-session-recents-show-workspace` to nil to hide the prefix
 (default: t). Changes take effect on the next list redraw; `g` refreshes it.
 The `w` workspace filter hides Recents entirely; clearing the filter restores
-it. Recents excludes archived sessions,
-sessions of subagent origin and blank sessions other than the current one. Its rows
+it. Recents excludes archived sessions, subagents, side conversations and
+blank sessions other than the current one. Its rows
 retain their actual workspace context for commands such as `c`, `R` and `M`.
 Subagent expansion is shared between both occurrences of a session.
 
@@ -455,17 +455,32 @@ fetched when opening the list from a child. A cold list (nothing fetched yet) is
 fetched, and `g` refreshes on demand. Re-opening keeps the list's state:
 folded groups stay folded and an active `w` filter stays set.
 
+## Choosing a session preset
+
+Use `C` in the session list to choose a preset before creation, or set
+`dsh-emacs-default-preset` to an available ID. If that preset is missing
+or invalid, Emacs tries the host default once.
+
+When the host returns `agent-preset/no-default` with available IDs, the
+draft stays editable. Press `C-c C-c` to choose from those IDs and retry
+creation in the same workspace. `C-g` cancels the picker and preserves the
+draft. Creating the session leaves the text in the input area for you to send.
+
 ## Permission presets
 
 `M-x dsh-emacs-set-permission` switches the current session's permission
 preset (the sandbox mode + approval policy bundle). The candidate list comes
 from the host's process-level `permissionPresets/catalog`, each row showing
 the host's label and description, and the switch runs the `/permission`
-slash command — the namespace's only write path — so the result appears in
-the transcript as a command row and the mode line's `permission` segment
+slash command. Its result appears in the transcript as a command row.
+The mode line's `permission` segment
 follows the recorded event. The derived `custom` state is shown in the mode
 line when the effective knobs match no preset, but is never offered as a
 switch target.
+
+dsh 0.3.0-rc.1 also exposes `permissionPresets/set`. Emacs continues
+to use the command path described above. See [the RPC reference](rpc.md#419-permission-presets)
+for the difference in policy notifications.
 
 There is no default keybinding: the switch is deliberate and the mode-line
 segment already reports the current value. The segment itself is a shield
@@ -786,8 +801,9 @@ The full server bootstrap behavior lives in `dsh-emacs-server.el`:
 ```elisp
 (setq dsh-emacs-server-auto-start t)         ; spawn `dsh web --no-open' when nothing answers at `dsh-emacs-base-url'
 (setq dsh-emacs-server-start-on-init nil)    ; eager background start 1s after after-init-hook
-(setq dsh-emacs-server-wait-seconds ...)     ; how long to wait for the server to become ready
-(setq dsh-emacs-server-install-command "...") ; install command for a missing `dsh' CLI
+(setq dsh-emacs-server-wait-seconds 30)      ; how long to wait for the server to become ready
+(setq dsh-emacs-server-install-command
+      '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.1"))
 ```
 
 Remote deployments need nothing special: a non-loopback base URL is only probed
@@ -827,6 +843,28 @@ read APIs and cleanup retries. After disconnect, `M-x dsh-emacs` reconnects
 to the configured running service and prompts for a token if needed; background
 work remains offline. Changing `dsh-emacs-base-url` alone does not
 retire old work and is not a supported switch.
+
+### Checking the local CLI
+
+The [upgrade steps](../README.md#upgrading-dsh) replace the CLI in the
+active Node.js installation. The install prompt only appears when Emacs
+cannot find `dsh`. Changing `dsh-emacs-server-install-command` leaves an
+existing CLI untouched.
+
+In a local buffer, evaluate each expression with `M-:` to see the executable
+and version Emacs would use for a new server.
+
+```elisp
+(executable-find "dsh")
+(car (process-lines "dsh" "--version"))
+```
+
+If the first expression returns `nil` or the path points to an older nvm
+installation, compare it with `command -v dsh` in the upgraded shell.
+Emacs finds `dsh` through `exec-path`, and the npm launcher finds Node.js
+through `PATH`. Running `nvm use` in a terminal leaves an existing GUI or
+daemon's environment unchanged. Start Emacs from the upgraded shell or
+update both paths in its startup configuration.
 
 ### New session drafts
 

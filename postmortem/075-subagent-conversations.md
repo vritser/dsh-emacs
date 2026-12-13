@@ -1,7 +1,7 @@
 # 075 — Address child conversations through their direct parent
 
-Navigation UI superseded by [076](076-subagent-minibuffer.md). Protocol and
-capability decisions remain applicable.
+Navigation UI superseded by [076](076-subagent-minibuffer.md).
+Child control and input rules superseded by [201](201-dsh-030-protocol-baseline.md).
 
 ## Background
 
