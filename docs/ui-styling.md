@@ -404,6 +404,9 @@ Idle dots (`dsh-emacs-status-idle-face`, also the `New Session` placeholder)
 and muted text (`dsh-emacs-muted-face`: timestamps, reply footers, deliverable
 descriptions, subagent error notices) inherit `shadow` (grey in the default
 Emacs theme). Running dots (`dsh-emacs-status-running-face`) are orange.
+Once a turn settles, unread replies use `dsh-emacs-status-unread-face`
+(blue) and unread failures use `dsh-emacs-error-face` (red). Hover over
+the dot for the reminder text. See [reading reminders](customization.md#reading-reminders).
 
 | Face | Description |
 |---|---|

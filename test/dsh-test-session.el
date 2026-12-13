@@ -4,6 +4,91 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-session-reading-dots-refresh-both-rows ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((dsh-emacs--sessions
+           (dsh-emacs-test--session-items '(((sessionId . "chat") (cwd . "/tmp")))))
+          (dsh-emacs--workspaces nil)
+          (dsh-emacs--archived-sessions nil)
+          (dsh-emacs-session-recents-limit 1)
+          (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+          (dsh-emacs-events--readings (make-hash-table :test #'equal)))
+      (dolist (case '((0 :json-false dsh-emacs-status-unread-face)
+                      (0 t dsh-emacs-error-face)
+                      (1 t dsh-emacs-status-idle-face)))
+        (pcase-let ((`(,read ,failed ,face) case))
+          (puthash "chat" (dsh-protocol-reading--from-alist
+                           `((sessionId . "chat") (completedTurn . 1)
+                             (readTurn . ,read) (failed . ,failed)))
+                   dsh-emacs-events--readings)
+          (dsh-emacs-session--render)
+          (goto-char (point-min))
+          (dotimes (_ 2)
+            (search-forward "●")
+            (should (eq (get-text-property (1- (point)) 'face) face))))))))
+
+(ert-deftest dsh-emacs-test-session-manual-reading-round-trip ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-events--readings nil) sent)
+    (with-temp-buffer
+      (insert (propertize "session" 'dsh-emacs-session-id "s"))
+      (goto-char (point-min))
+      (should-error (dsh-emacs-session-toggle-unread) :type 'user-error)
+      (setq dsh-emacs-events--readings (make-hash-table :test #'equal))
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method args callback)
+                   (should (equal "sessionStatus/mark" method))
+                   (push args sent)
+                   (funcall callback t nil))))
+        (call-interactively (lookup-key dsh-emacs-session-mode-map "m"))
+        (should (equal (car sent) '((sessionId . "s") (action (type . "unread")))))
+        (should (eq (dsh-emacs-session--compute-status "s" nil) 'idle))
+        (puthash "s" (dsh-protocol-reading--from-alist
+                      '((sessionId . "s") (completedTurn . 9)
+                        (readTurn . 9) (manualUnread . t)))
+                 dsh-emacs-events--readings)
+        (should (eq (dsh-emacs-session--compute-status "s" nil) 'unread))
+        (dsh-emacs-session-toggle-unread)
+        (should (equal (car sent)
+                       '((sessionId . "s") (action (type . "read") (throughTurn . 9)))))))))
+
+(ert-deftest dsh-emacs-test-session-ack-only-displayed-completion ()
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (switch-to-buffer (current-buffer))
+      (setq dsh-emacs--buffer-session "s")
+      (let ((dsh-emacs-events--readings (make-hash-table :test #'equal))
+            (dsh-emacs--reading-timer nil)
+            focused visible sent)
+        (puthash "s" (dsh-protocol-reading--from-alist
+                      '((sessionId . "s") (completedTurn . 7) (readTurn . 4)
+                        (manualUnread . t)))
+                 dsh-emacs-events--readings)
+        (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) focused))
+                  ((symbol-function 'pos-visible-in-window-p) (lambda (&rest _) visible))
+                  ((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (method args _callback) (push (cons method args) sent)))
+                  ((symbol-function 'dsh-emacs--schedule-reading) #'ignore))
+          (dsh-emacs-render-info "Model error" "Timed out")
+          (setq dsh-emacs--completed-turn 6 focused t visible t)
+          (dsh-emacs--acknowledge-visible)
+          (dsh-emacs-render-event
+           '((type . "turn/end") (seq . 32) (data (turn . 7) (reason (kind . "done")))))
+          (setq visible nil)
+          (dsh-emacs--acknowledge-visible)
+          (setq visible t focused nil)
+          (dsh-emacs--acknowledge-visible)
+          (should-not sent)
+          (setq focused t)
+          (dsh-emacs--acknowledge-visible)
+          (dsh-emacs--acknowledge-visible)
+          (should (equal sent
+                         '(("sessionStatus/mark" (sessionId . "s")
+                            (action (type . "acknowledge") (throughTurn . 7)))))))))))
+
 (ert-deftest dsh-emacs-test-session-origin-visibility-and-command-guards ()
   :tags '(dsh-unit)
   (let* ((dsh-emacs--sessions
@@ -1502,8 +1587,11 @@ window's own point behind, which the session list now preserves per window."
          (running (dsh-protocol-session--from-alist
                    '((sessionId . "s-status2") (running . t)))))
     (ert-info ((format "%s" "session-status-ignores-absent-interaction-projection"))
-      (should (eq (dsh-emacs-session--compute-status with-bogus nil) 'idle))
-      (should (eq (dsh-emacs-session--compute-status running t) 'running))
+      (dolist (row (list with-bogus running))
+        (should (eq (dsh-emacs-session--compute-status
+                     (dsh-protocol-session-session-id row)
+                     (dsh-protocol-session-running row))
+                    (if (eq row running) 'running 'idle))))
       (should (not (fboundp 'dsh-protocol-session-pending-interaction))))))
 
 ;; Visual row reuse must preserve mutable inputs and current command targets.

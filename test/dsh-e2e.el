@@ -802,6 +802,22 @@ DSH_E2E_PRESET selects the preset; existing chats and connections are preserved.
                    nil
                    preset))
 
+                (dsh-e2e--check
+                 "reading-baseline"
+                 (dsh-e2e--wait-until (lambda () dsh-emacs-events--readings) 10))
+                (dolist (action '(unread read))
+                  (dsh-e2e--rpc
+                   "sessionStatus/mark"
+                   (dsh-protocol-reading-request dsh-e2e--session-id action 0))
+                  (dsh-e2e--check
+                   (format "reading-%s" action)
+                   (dsh-e2e--wait-until
+                    (lambda ()
+                      (when-let* ((record (gethash dsh-e2e--session-id
+                                                   dsh-emacs-events--readings)))
+                        (eq (dsh-protocol-reading-manual record) (eq action 'unread))))
+                    10)))
+
                 (dsh-emacs-open-session dsh-e2e--session-id)
                 (setq dsh-e2e--chat dsh-emacs--current-buffer)
                 (dsh-e2e--check

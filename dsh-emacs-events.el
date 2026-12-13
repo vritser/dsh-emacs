@@ -11,8 +11,8 @@
 ;; WebSocket, `/api/remote.mux'.  A chat buffer opens a `session/follow'
 ;; stream whose snapshot seeds the transcript and whose `event' items
 ;; render live; a client-wide core connection opens
-;; `session/control' + `workspace/follow' + `$events'.  This module
-;; implements the small RFC 6455 client needed by those endpoints directly
+;; `session/control', `workspace/follow', `sessionStatus/follow' and `$events'.
+;; This module implements the small RFC 6455 client for those endpoints
 ;; on top of `open-network-stream', then routes each decoded frame:
 ;; follow items to the chat renderer, control/workspace frames to the
 ;; shared caches, and `$events' frames to session-list updates plus the
@@ -59,8 +59,8 @@ the late snapshot projections must not replace those newer live values.")
   "Return a fresh client stream id for a `/api/remote.mux' logical stream."
   (format "emacs-%d-%d" (random 999999) (truncate (float-time))))
 
-;; A client-wide core `/api/remote.mux' connection carries `$events' +
-;; `session/control' + `workspace/follow' logical streams.  It is not scoped
+;; A client-wide core `/api/remote.mux' connection carries the event,
+;; control, reading and workspace streams.  It is not scoped
 ;; to one buffer: the session list or any live chat keeps it alive, and it is
 ;; torn down only when neither remains (see
 ;; `dsh-emacs-events--host-maybe-disconnect').  Workspace/session/archive
@@ -230,9 +230,8 @@ through `dsh-emacs-events--lost' instead of surfacing a write error."
 (defun dsh-emacs-events--send-handshake (process)
   "Send the WebSocket upgrade request for PROCESS.
 Every logical Remote stream is multiplexed over one `/api/remote.mux'
-socket; the caller opens its specific stream (a chat's
-`session/follow', the session list's `session/control' +
-`workspace/follow' + `$events') right after the handshake."
+socket.  The caller opens a chat's `session/follow' or the core streams
+right after the handshake."
   (let* ((dsh-emacs--server-work-owner (process-get process 'dsh-server-owner))
          (_owner (dsh-emacs--server-capture-owner))
          (url (url-generic-parse-url dsh-emacs-base-url))
@@ -586,8 +585,7 @@ handlers on the process so the owner can retry cleanup."
   "Send the `session/follow' open frame for PROCESS's chat stream.
 The follow endpoint needs the session the chat buffer is attached to
 (process property `dsh-emacs-follow-session', set at connect).  No-op for
-connections without a session (the core list connection opens
-`session/control' + `workspace/follow' + `$events' instead).
+connections without a session (see `dsh-emacs-events--host-open').
 
 `assistantStream: true' opts into the process-local `assistant-stream'
 frames (dsh 0.1.5).  They are the only incremental text source left:
@@ -1431,7 +1429,7 @@ If a close handler fails, keep the retired process handle for a retry."
         (dsh-emacs--ml-busy-clear)))))
 
 ;;; ---------------------------------------------------------------------------
-;;; Core connection (`session/control' + `workspace/follow' + `$events')
+;;; Core connection (control, workspace, events and reading reminders)
 ;;; --- workspace/session/archive changes
 ;;; ---------------------------------------------------------------------------
 
@@ -1636,10 +1634,43 @@ Unknown trailing ids (a workspace appearing in the payload before its
       (setf (dsh-protocol-session-running item) running)))
   (dsh-emacs-events--host-summary-changed session-id 'status))
 
+(defvar dsh-emacs-events--readings nil
+  "Current Host reading records by session id, nil until a baseline arrives.")
+
+(declare-function dsh-emacs--schedule-reading "dsh-emacs" (&rest _))
+
+(defun dsh-emacs-events--reset-readings ()
+  "Detach the current Host's reading reminders and focus observer."
+  (when dsh-emacs-events--readings
+    (setq dsh-emacs-events--readings nil)
+    (remove-function after-focus-change-function #'dsh-emacs--schedule-reading)))
+
+(defun dsh-emacs-events--reading-frame (frame)
+  "Apply one decoded mux FRAME from the independent reading stream."
+  (if (equal (dsh-protocol-mux-frame-type frame) "item")
+      (pcase-let ((`(,kind . ,records)
+                   (dsh-protocol-reading-frame--from-alist
+                    (dsh-protocol-mux-frame-value frame))))
+        (when (eq kind 'baseline)
+          (unless dsh-emacs-events--readings
+            (add-function :after after-focus-change-function
+                          #'dsh-emacs--schedule-reading))
+          (setq dsh-emacs-events--readings (make-hash-table :test #'equal)))
+        (when dsh-emacs-events--readings
+          (dolist (record records)
+            (puthash (dsh-protocol-reading-id record) record
+                     dsh-emacs-events--readings))
+          (dsh-emacs--schedule-reading)))
+    ;; An unavailable optional stream must not take the core down with it.
+    (dsh-emacs-events--reset-readings)
+    (message "Session reading reminders unavailable: %s"
+             (dsh-emacs-rpc-error-text (dsh-protocol-mux-frame-error frame))))
+  (dsh-emacs-events--host-repaint))
+
 (defun dsh-emacs-events--host-dispatch (process json)
   "Route one decoded `/api/remote.mux' message from PROCESS.
-The client-wide core connection multiplexes the `session/control',
-`workspace/follow' and `$events' logical streams.  Server frames arrive as
+Route reading baselines by stream id before the other core streams.
+The control, workspace and event streams send server frames as
 `item' (value = a control/workspace/$events logical frame), `error' or
 `end'; the logical frame `type' routes to the shared caches and chat
 buffers (see `dsh-emacs-events--host-item')."
@@ -1647,6 +1678,12 @@ buffers (see `dsh-emacs-events--host-item')."
       (let ((frame (dsh-protocol-mux-frame--from-alist
                     (dsh-protocol-read-json json))))
         (pcase (dsh-protocol-mux-frame-type frame)
+          ((guard (and (processp process)
+                       (dsh-protocol-mux-frame-stream-id frame)
+                       (equal (process-get process 'dsh-reading-stream)
+                              (dsh-protocol-mux-frame-stream-id frame))))
+           (when (eq process dsh-emacs-events--host-process)
+             (dsh-emacs-events--reading-frame frame)))
           ("item" (dsh-emacs-events--host-item
                    process (dsh-protocol-mux-frame-value frame)))
           ("error"
@@ -1928,6 +1965,7 @@ a chat needs the stream."
     (when (eq process dsh-emacs-events--host-process)
       (setq dsh-emacs-events--host-ready nil
             dsh-emacs-events--client-id nil)
+      (dsh-emacs-events--reset-readings)
       (when (memq dsh-emacs--connection-status '(initial connected))
         (setq dsh-emacs--connection-session-status 'stale))
       (dsh-emacs-subagent-host-reset)
@@ -2028,8 +2066,8 @@ closing the last chat closes it."
 The core connection is client-wide, not list-owned: the session list or
 any live chat ensures it, so a chat opened directly still receives
 `session/control' queue projections and `$events' question/approval
-waterfalls.  It opens the `session/control', `workspace/follow' and
-`$events' logical streams after the handshake
+waterfalls.  It opens the control, workspace, event and reading streams
+after the handshake
 \(`dsh-emacs-events--host-open') and repaints the list when it is open.
 
 Already connected is a no-op: opening the list and every chat activation
@@ -2104,8 +2142,9 @@ contract as `dsh-emacs-events-connect'."
 (defun dsh-emacs-events--host-open (process)
   "Open the core logical streams on PROCESS after its handshake.
 `session/control' and `workspace/follow' carry the whole-host control and
-workspace state; `$events' broadcasts host events and (later milestone)
-waterfalls.  Each stream uses a fresh stream id; the `workspace/follow'
+workspace state.  `$events' broadcasts host events and waterfalls.
+`sessionStatus/follow' tracks reading reminders independently.
+Each stream uses a fresh stream id.  The `workspace/follow'
 stream id is recorded on PROCESS so a later re-baseline
 (`dsh-emacs-events--core-workspace-rebaseline') can retire it before
 re-opening (never two live workspace streams on one socket)."
@@ -2120,11 +2159,14 @@ re-opening (never two live workspace streams on one socket)."
                    (dsh-emacs--refresh-continuation :reset)
                    (dsh-emacs--session-questions-apply nil))))
              dsh-emacs--chat-buffers)
-    (cl-loop for endpoint in '("session/control" "workspace/follow" "$events")
+    (cl-loop for endpoint in '("session/control" "workspace/follow" "$events"
+                               "sessionStatus/follow")
              for stream-id = (dsh-emacs-events--stream-id)
              for json = (dsh-protocol-mux-open-json stream-id endpoint nil)
              when (equal endpoint "workspace/follow")
              do (process-put process 'dsh-emacs-host-ws-stream-id stream-id)
+             when (equal endpoint "sessionStatus/follow")
+             do (process-put process 'dsh-reading-stream stream-id)
              always (dsh-emacs-events--send
                      process (dsh-emacs-events--frame 1 json)))))
 
@@ -2171,6 +2213,7 @@ the retired process handle so another call can finish cleanup."
   (let ((process dsh-emacs-events--host-process))
     (setq dsh-emacs-events--host-ready nil
           dsh-emacs-events--client-id nil)
+    (dsh-emacs-events--reset-readings)
     (dsh-emacs-events--retire-process process)
     (when (eq process dsh-emacs-events--host-process)
       (setq dsh-emacs-events--host-process nil))

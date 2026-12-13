@@ -317,6 +317,7 @@ as described in the guide.
 | Model catalog | `session/modelCatalog` moved to `models/catalog` with `args: {}`. Default initialization and its errors moved to `models/*` too (§4.29). | Both pickers use the new read, which disconnect can cancel. Ordinary sessions retain `session/selectModel`. |
 | Child controls | `subagents/interruptByUser` replaces `interruptByParent`. Prompt and stop authorize the target child (§4.14). | Both stop paths send the child ID. Only history and follow need the direct parent and mode. Input checks root availability. |
 | Child model | `subagents/selectModelByUser` changes the child's next selection (§4.14). | Both [pickers](model-picker.md) use the child's own selection and leave the parent unchanged. |
+| Reading state | `sessionStatus/follow` and `sessionStatus/mark` share in-memory records (§4.30). | The list shows [unread replies and failures](customization.md#reading-reminders). Automatic acknowledgement preserves manual reminders. |
 | Session identity | `origin` can be `subagent`, `side` or `rewind`. An ordinary fork omits it. | Top-level lists exclude side conversations and subagents. Only delegated children get subagent command restrictions (§4.1). |
 | Presets | A deployment with a roster but no default can return `agent-preset/no-default` with `available`. | The draft offers the returned choices on manual retry. |
 | Retry | `conversationContinuation` identifies an eligible failed turn. A queued empty array requests continuation. | The matching error offers [manual continuation](customization.md#continuing-a-failed-generation). A `retry` message appears as a short notice. |
@@ -584,14 +585,15 @@ The server replies per stream:
   unary-shaped stream that never reads an uplink drops unread items; overflowing
   the carrier's bounded queue is `gateway/uplink-overflow`. None of the streams
   dsh-emacs opens (`session/follow`, `session/control`, `workspace/follow`,
-  `$events`) takes an uplink. The client sends only
+  `sessionStatus/follow`, `$events`) takes an uplink. The client sends only
   `open` and `cancel` for them.
 - The host pings every 2s; a client that misses 2 pongs in a row is terminated.
   Close codes: host 1003/1008/1011 (final frame undeliverable), client 1000
   (dispose)/4000 (proactive reconnect)/4002 (invalid frame).
 
 **This connection is the single multiplexing carrier for all streams**: one WS
-carries the Emacs core streams `$events`, `session/control` and `workspace/follow`. Emacs opens a separate
+can simultaneously carry `$events`, `session/control`, `workspace/follow`
+and `sessionStatus/follow` (the Emacs core streams). Emacs opens a separate
 socket for each chat's `session/follow`. Practical points (already implemented in the
 client, for reference in later changes):
 
@@ -3150,10 +3152,23 @@ The [migration table](#08-030-migration) covers existing commands. ERT
 exercises the pickers, cancellation on disconnect, child request shapes,
 nested input, session visibility, preset recovery and repeated projections.
 
+The [default E2E suite](../test/dsh-e2e.el) passed 37 checks on an isolated
+0.3.0-rc.1 Web server with Node.js 26.15.0. These included the model
+catalog, reading baseline and marks, interrupting a missing child, prompt
+confirmation and a fresh follow snapshot on the same socket. Live delegation, running-status
+checks, timed questions and model-generated Plan review require separate
+provider-backed runs.
+
 A separate test with a local simulated provider ended the first model
 stream early. The real host marked the failure eligible. Pressing `RET`
 on the error row submitted the retry, and the second request completed.
 The draft and staged attachment stayed in the composer.
+
+A second graphical probe with a local simulated provider verified that a
+background completion stayed unread until its transcript became visible.
+The [manual reminder](customization.md#reading-reminders) remained set after
+switching chats. In a local child, both [pickers](model-picker.md) changed
+the next selection. Passive reads confirmed the model and then the effort.
 
 ### Optional integrations
 

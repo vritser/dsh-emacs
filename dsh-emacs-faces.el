@@ -762,6 +762,13 @@ dsh web derives it client-side from live approval/question waterfalls.  Kept
 so a user customization is not lost if that derivation is added later."
   :group 'dsh-emacs-faces)
 
+(defface dsh-emacs-status-unread-face
+  '((((background light)) :foreground "#2563eb" :weight bold)
+    (((background dark)) :foreground "#60a5fa" :weight bold)
+    (t :inherit link))
+  "Unread session indicator."
+  :group 'dsh-emacs-faces)
+
 (defface dsh-emacs-status-idle-face
   '((t :inherit shadow))
   "Idle status indicator (muted)."

@@ -79,7 +79,9 @@ The PTC mode preset ID is now `ptc`. If your configuration sets
 
 Idle session dots, the `New Session` placeholder and muted text (timestamps,
 reply footers, deliverable descriptions, subagent error notices) use the
-theme's `shadow` face (grey by default); running session dots are orange.
+theme's `shadow` face (grey by default). Running session dots are orange.
+Blue means unread and red means an unread failure. Press `m` on a session
+to [toggle its reading reminder](docs/customization.md#reading-reminders).
 
 ### Essential keys
 
@@ -242,6 +244,8 @@ dsh --version
 ```
 
 Expect `0.3.0-rc.1`. Let active turns finish before restarting the server.
+Restarting clears [reading reminders](docs/customization.md#reading-reminders)
+for all clients connected to that server.
 
 - **Emacs-managed server** — [check which CLI Emacs finds](docs/customization.md#checking-the-local-cli),
   then run `M-x dsh-emacs-server-restart`.

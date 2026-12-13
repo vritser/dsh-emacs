@@ -39,6 +39,7 @@
 ;;   D       delete session (if the API supports it)
 ;;   /       search filter
 ;;   i       show session details
+;;   m       toggle the session's unread reminder
 ;;   W       create workspace (from a directory)
 ;;   R       rename current workspace
 ;;   u       unregister current workspace
@@ -51,6 +52,10 @@
 (require 'subr-x)
 (require 'hl-line)
 (require 'dsh-emacs-faces)
+(require 'dsh-emacs-protocol)
+(require 'dsh-emacs-server)
+
+(defvar dsh-emacs-events--readings)
 
 ;; These commands are defined in dsh-emacs.el, which loads this module to
 ;; install the session-list keymap.  Declare the cross-file API so native
@@ -76,7 +81,6 @@
 (declare-function dsh-emacs-archive-session "dsh-emacs" (session-id))
 (declare-function dsh-emacs-unarchive-session "dsh-emacs" (session-id))
 (declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
-(declare-function dsh-emacs-server-ensure "dsh-emacs-server" ())
 (declare-function dsh-emacs-create-workspace "dsh-emacs" (path))
 (declare-function dsh-emacs-rename-workspace "dsh-emacs" (workspace-id new-title))
 (declare-function dsh-emacs-delete-workspace "dsh-emacs" (workspace-id))
@@ -147,6 +151,7 @@ retained.  Every render replaces the table, dropping rows no longer visible.")
     (define-key map "f" #'dsh-emacs-fork-session-at-point)
     (define-key map "w" #'dsh-emacs-session-filter-workspace)
     (define-key map "i" #'dsh-emacs-session-show-info)
+    (define-key map "m" #'dsh-emacs-session-toggle-unread)
     (define-key map "W" #'dsh-emacs-create-workspace)
     (define-key map "R" #'dsh-emacs-rename-workspace-at-point)
     (define-key map "D" #'dsh-emacs-delete-workspace-at-point)
@@ -979,8 +984,7 @@ SHOW-WORKSPACE prefixes the title with its workspace in a Recents row."
          (catalog (and cell (dsh-protocol-subagent-cell-value cell)))
          (state (gethash session-id dsh-emacs--subagent-catalogs))
          (expanded (member session-id dsh-emacs-session--expanded-subagents))
-         ;; Compute status from projections
-         (status (dsh-emacs-session--compute-status session running))
+         (status (dsh-emacs-session--compute-status session-id running))
 
          ;; Format fields: the display title is the auto-generated summary
          ;; (`values.title') like dsh web; blank sessions show "New Session".
@@ -1113,19 +1117,43 @@ WIDTH display columns without splitting a wide character."
         (concat str (make-string (- width w) ?\s))
       (truncate-string-to-width str width))))
 
-(defun dsh-emacs-session--compute-status (_session running)
-  "Compute session status: `running' or `idle'.
-RUNNING is the `session/list' row's authoritative run flag.  The list wire
-carries no per-session \"interaction pending\" state: dsh web holds that in a
-client-side registry that the `approval/request' and
-`user-questions/request' waterfall claimants fill in while a request is
-live, and this client cannot mirror it from the same place — a waterfall
-whose session has no open chat buffer is handed back to the host with
-`next' (see `dsh-emacs-events--host-dispatch'), so no client state exists
-for it.  dsh-emacs shows `running' rather than inventing a state from data
-the wire does not send; `approval/asked' -> `approval/decided' event pairs
-are the per-session source available later, if one is wanted."
-  (if running 'running 'idle))
+(defun dsh-emacs-session--compute-status (id running)
+  "Return ID's display status.  RUNNING takes precedence over reminders."
+  (let ((record (and dsh-emacs-events--readings
+                     (gethash id dsh-emacs-events--readings))))
+    (cond
+     (running 'running)
+     ((and record
+           (or (dsh-protocol-reading-manual record)
+               (> (dsh-protocol-reading-completed record)
+                  (dsh-protocol-reading-read record))))
+      (if (dsh-protocol-reading-failed record) 'failed 'unread))
+     (t 'idle))))
+
+(defun dsh-emacs-session--mark (id action &optional turn)
+  "Request ACTION on ID through TURN.  The reading stream owns the result."
+  (dsh-emacs--rpc-async
+   "sessionStatus/mark" (dsh-protocol-reading-request id action turn)
+   (lambda (ok value)
+     (unless ok
+       (message "Could not update reading status: %s"
+                (dsh-emacs-rpc-error-text value))))))
+
+(defun dsh-emacs-session-toggle-unread ()
+  "Toggle the reading reminder for the session at point."
+  (interactive)
+  (unless dsh-emacs-events--readings
+    (user-error "Session reading status is unavailable"))
+  (when-let* ((child (get-text-property (point) 'dsh-emacs-subagent))
+              ((equal (dsh-protocol-subagent-entry-mode (cdr child)) "external")))
+    (user-error "External subagents have no local reading status"))
+  (let* ((id (or (dsh-emacs-session-id-at-point)
+                 (user-error "No session at point")))
+         (record (gethash id dsh-emacs-events--readings)))
+    ;; Even a running session may have a reminder for its previous turn.
+    (if (eq (dsh-emacs-session--compute-status id nil) 'idle)
+        (dsh-emacs-session--mark id 'unread)
+      (dsh-emacs-session--mark id 'read (dsh-protocol-reading-completed record)))))
 
 (defun dsh-emacs-session--git-branch (cwd)
   "Get current git branch in CWD, or nil."
@@ -1137,9 +1165,13 @@ are the per-session source available later, if one is wanted."
 
 (defun dsh-emacs-session--status-dot (status)
   "Return a colored dot for STATUS.
-STATUS is `running' or `idle' (see `dsh-emacs-session--compute-status')."
+See `dsh-emacs-session--compute-status' for reminder precedence."
   (pcase status
     ('running (propertize "●" 'face 'dsh-emacs-status-running-face))
+    ('unread (propertize "●" 'face 'dsh-emacs-status-unread-face
+                         'help-echo "Unread"))
+    ('failed (propertize "●" 'face 'dsh-emacs-error-face
+                         'help-echo "Unread failure"))
     (_        (propertize "●" 'face 'dsh-emacs-status-idle-face))))
 
 ;;; ---------------------------------------------------------------------------
@@ -1280,7 +1312,7 @@ session list and the follow/control projection frames)."
              (updated-at (dsh-protocol-session-updated-at session))
              (title (dsh-emacs-session--title session))
              (preset (or (dsh-protocol-session-agent-preset session) ""))
-             (status (dsh-emacs-session--compute-status session running))
+             (status (dsh-emacs-session--compute-status session-id running))
              (time-str (dsh-emacs-session--compact-time updated-at))
              (cwd-short (dsh-emacs-session--shorten-cwd cwd))
              (branch (dsh-emacs-session--git-branch cwd))
@@ -1291,6 +1323,8 @@ session list and the follow/control projection frames)."
              (info (format "%s %s | %s | %s%s | %s | [%s]"
                            (pcase status
                              ('running "⟳")
+                             ('unread "Unread")
+                             ('failed "Unread failure")
                              (_ "·"))
                            (or title "Untitled")
                            cwd-short

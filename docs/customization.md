@@ -345,6 +345,7 @@ These default keys apply in the session list opened by `M-x dsh-emacs`:
 | `RET` | Open the session or subagent under point; on a group header, toggle folding |
 | `c` / `C` | Create a session / create with a chosen agent preset |
 | `r` | Rename the session under point |
+| `m` | [Mark the session read or unread](#reading-reminders) |
 | `f` | Fork the session through its latest completed turn |
 | `d` | Archive the session without deleting it |
 | `u` | Restore an archived session (pick from the archive set) |
@@ -546,6 +547,22 @@ the manager's `C-c e`), and `✕` deletes it (the manager's `C-c d`). Before the
 server confirms a newly queued item, its preview has no action cells. Sending
 an item with attachments while idle reports an error and leaves it queued.
 `C-c C-q` manages the whole queue and applies the same send-now restriction.
+
+## Reading reminders
+
+In the session list, press `m` (`dsh-emacs-session-toggle-unread`) to mark
+an unread session read or leave a reminder on a read session. A blue dot
+indicates an unread completion, a red dot an unread failure. An orange
+running dot takes priority until the turn ends. Recents and workspace
+rows show the same state.
+
+Emacs acknowledges a completed turn when the end of the transcript is
+visible in the selected chat with frame focus. A background buffer or a
+window scrolled back in history keeps the reminder. Automatic acknowledgement
+preserves a manual reminder. Press `m` again to clear it.
+
+Clients connected to the same Host share reading records. Restarting the
+Host clears them. The list remains usable if the reading stream is unavailable.
 
 ## Continuing a failed generation
 

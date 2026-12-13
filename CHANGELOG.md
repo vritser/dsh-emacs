@@ -33,6 +33,11 @@ minor) and stay undated until the release is cut.
   applies to that child and leaves the parent and global default alone.
   (rationale: [postmortem/203](postmortem/203-child-model-selection.md))
 
+- **Track unread replies across clients.** Blue session dots show unread
+  replies and red dots show unread failures. Press `m` in the session list
+  to mark a session read or keep a reminder until you clear it.
+  (rationale: [postmortem/204](postmortem/204-reading-reminders.md))
+
 - **Continue a failed generation.** Click `继续生成` below a recoverable
   error, press `RET` on it, or run `M-x dsh-emacs-continue-generation`.
   The button stays visible when you fold the details and shows only text

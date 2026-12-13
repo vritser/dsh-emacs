@@ -4,6 +4,43 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-events-readings-replace-without-touching-directory ()
+  :tags '(dsh-unit)
+  (let* ((core (dsh-test--event-process :name "readings" :noquery t))
+         (after-focus-change-function nil)
+         (dsh-emacs-events--host-process core)
+         (dsh-emacs-events--readings nil)
+         (dsh-emacs--workspaces '(keep))
+         (dsh-emacs--sessions-buffer (generate-new-buffer-name " *no-list*")))
+    (unwind-protect
+        (cl-flet ((deliver (item)
+                    (dsh-emacs-events--host-dispatch
+                     core (dsh-protocol-write-json
+                           `((type . "item") (streamId . "r") (value . ,item))))))
+          (process-put core 'dsh-reading-stream "r")
+          (deliver '((type . "baseline")
+                     (items . [((sessionId . "s") (completedTurn . 5)
+                                (readTurn . 2) (manualUnread . :json-false)
+                                (failed . t))])))
+          (should (eq (dsh-emacs-session--compute-status "s" nil) 'failed))
+          (should after-focus-change-function)
+          (should (eq (dsh-emacs-session--compute-status "s" t) 'running))
+          (deliver '((type . "changed")
+                     (state (sessionId . "s") (completedTurn . 6)
+                            (readTurn . 2) (failed . :json-false))))
+          (should (eq (dsh-emacs-session--compute-status "s" nil) 'unread))
+          (deliver '((type . "baseline") (items . [])))
+          (should (eq (dsh-emacs-session--compute-status "s" nil) 'idle))
+          (should (equal dsh-emacs--workspaces '(keep)))
+          (should-not (process-get core 'dsh-control-baseline))
+          (should-not (process-get core 'dsh-workspace-baseline))
+          (dsh-emacs-events--host-dispatch
+           core "{\"type\":\"end\",\"streamId\":\"r\"}")
+          (should-not dsh-emacs-events--readings)
+          (should-not after-focus-change-function)
+          (should (process-live-p core)))
+      (delete-process core))))
+
 (ert-deftest dsh-emacs-test-events-continuation-retired-on-removal-or-core-loss ()
   :tags '(dsh-unit)
   (with-temp-buffer

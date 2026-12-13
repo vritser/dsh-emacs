@@ -2029,6 +2029,40 @@ Control baselines stay raw for per-session decoding; ready/cancel payloads are
 ids, and unknown frames retain their original object."
   type payload)
 
+(cl-defstruct (dsh-protocol-reading
+               (:constructor dsh-protocol--make-reading))
+  "One complete Host reading record, indexed by session ID."
+  id completed read manual failed)
+
+(defun dsh-protocol-reading--from-alist (alist)
+  "Decode ALIST before installing it in the live reminder table."
+  (let ((id (dsh-protocol--field 'sessionId alist))
+        (completed (dsh-protocol--field 'completedTurn alist))
+        (read (dsh-protocol--field 'readTurn alist)))
+    (unless (and (stringp id) (natnump completed) (natnump read))
+      (error "Invalid session reading record"))
+    (dsh-protocol--make-reading
+     :id id :completed completed :read read
+     :manual (dsh-protocol--boolean (dsh-protocol--field 'manualUnread alist))
+     :failed (dsh-protocol--boolean (dsh-protocol--field 'failed alist)))))
+
+(defun dsh-protocol-reading-frame--from-alist (frame)
+  "Decode FRAME to (baseline . RECORDS) or (changed RECORD)."
+  (pcase (dsh-protocol--field 'type frame)
+    ("baseline"
+     (cons 'baseline (mapcar #'dsh-protocol-reading--from-alist
+                             (dsh-protocol--objects
+                              (dsh-protocol--field 'items frame)))))
+    ("changed"
+     (list 'changed (dsh-protocol-reading--from-alist
+                     (dsh-protocol--field 'state frame))))))
+
+(defun dsh-protocol-reading-request (id action &optional turn)
+  "Encode ACTION for session ID, through the observed TURN for read actions."
+  `((sessionId . ,id)
+    (action . ((type . ,(symbol-name action))
+               ,@(unless (eq action 'unread) `((throughTurn . ,turn)))))))
+
 (defun dsh-protocol-core-item--from-alist (frame)
   "Decode a core FRAME without applying cache or interaction changes.
 A baseline with non-nil items is a workspace baseline, including the empty

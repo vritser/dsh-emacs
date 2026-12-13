@@ -1780,10 +1780,56 @@ and prompt \"save?\".  Restore the flag without invalidating the mode line
 after every text or property edit; session statistics refresh separately."
   (restore-buffer-modified-p nil))
 
+(defvar-local dsh-emacs--completed-turn nil
+  "Latest turn that reached the end of this transcript, excluding older pages.")
+
+(defvar-local dsh-emacs--acknowledged-record nil
+  "Reading record for which this chat already attempted an acknowledgement.")
+
+(defvar dsh-emacs--reading-timer nil
+  "One deferred visibility check for the selected chat.")
+
+(defun dsh-emacs--pending-reading ()
+  "Return the unseen completion matching this chat's rendered turn."
+  (when-let* ((id dsh-emacs--buffer-session)
+              (records dsh-emacs-events--readings)
+              (record (gethash id records))
+              (turn dsh-emacs--completed-turn)
+              ((and (not (eq record dsh-emacs--acknowledged-record))
+                    (equal turn (dsh-protocol-reading-completed record))
+                    (> turn (dsh-protocol-reading-read record)))))
+    record))
+
+(defun dsh-emacs--acknowledge-visible ()
+  "Acknowledge a completed turn only after its transcript tail is visible."
+  (setq dsh-emacs--reading-timer nil)
+  (let ((window (selected-window)))
+    (with-current-buffer (window-buffer window)
+      (when-let* ((record (dsh-emacs--pending-reading))
+                  ((and (frame-focus-state) (not (buffer-narrowed-p))))
+                  (tail (dsh-emacs-render--input-insert-point))
+                  ((and (> tail (point-min))
+                        (pos-visible-in-window-p (1- tail) window))))
+        (setq dsh-emacs--acknowledged-record record)
+        ;; Unlike an explicit read, this preserves a manual reminder.
+        (dsh-emacs-session--mark dsh-emacs--buffer-session 'acknowledge
+                                 dsh-emacs--completed-turn)))))
+
+(defun dsh-emacs--schedule-reading (&rest _)
+  "Coalesce stream and window changes until redisplay can show the reply."
+  (when (and (not dsh-emacs--reading-timer)
+             (with-current-buffer (window-buffer (selected-window))
+               (dsh-emacs--pending-reading)))
+    (setq dsh-emacs--reading-timer
+          (run-with-idle-timer 0 nil #'dsh-emacs--acknowledge-visible))))
+
 (define-derived-mode dsh-emacs-mode fundamental-mode "DSH"
   "DeepSeek Harness chat mode.
 \\{dsh-emacs-mode-map}"
   (setq-local dsh-emacs--server-buffer-owner (dsh-emacs--server-capture-owner))
+  (dolist (hook '(window-selection-change-functions window-buffer-change-functions
+                  window-scroll-functions post-command-hook))
+    (add-hook hook #'dsh-emacs--schedule-reading nil t))
   (setq-local mode-name '(:eval (dsh-emacs-modeline--mode-name)))
   (setq buffer-read-only nil)
   (setq truncate-lines nil)
@@ -1947,6 +1993,8 @@ An interrupted turn still retires its prompts without a completion notice."
   (let ((finished (cl-intersection requests dsh-emacs--turn-awaiting
                                    :test #'equal))
         (reason (dsh-protocol-execution-event-reason execution)))
+    (setq dsh-emacs--completed-turn (dsh-protocol-execution-event-turn execution))
+    (dsh-emacs--schedule-reading)
     (dolist (id finished)
       (setq dsh-emacs--turn-awaiting (delete id dsh-emacs--turn-awaiting))
       ;; A turn may fail before recording a message.  If HTTP is still
@@ -2758,6 +2806,9 @@ Interactive calls set RECONNECT.  The service must already be running."
   (dsh-emacs-skill--disconnect)
   (dsh-emacs-subagent--disconnect)
   (dsh-emacs-input--disconnect)
+  (when dsh-emacs--reading-timer
+    (cancel-timer dsh-emacs--reading-timer)
+    (setq dsh-emacs--reading-timer nil))
   (cl-incf dsh-emacs--session-list-fetch-generation)
   (setq dsh-emacs--sessions nil dsh-emacs--workspaces nil
         dsh-emacs--agent-presets nil dsh-emacs--archived-sessions nil

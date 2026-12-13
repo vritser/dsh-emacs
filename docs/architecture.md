@@ -1091,6 +1091,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `models/catalog` | Read the deployment catalog for both pickers. Disconnect can cancel this read. |
 | `session/selectModel` | Switch the session's model |
 | `subagents/selectModelByUser` | Set one continuable child's model and effort |
+| `sessionStatus/mark` | Set or clear a reminder, or acknowledge a visible turn |
 | `session/rename` | Rename a session (its display title) |
 | `session/attachment` | Fetch a stored image attachment (ref + base64 data) |
 | `workspace/create` / `rename` / `delete` / `insertBefore` / `archiveSession` / `unarchiveSession` | Mutate a workspace or a session's workspace membership (archive has no delete; unarchive is its dsh 0.1.6 inverse) |
@@ -1805,7 +1806,10 @@ gate in `dsh-emacs-events.el`. See
   rendering. Bounded network batches do not bound the total cost of the
   requested round range; staged pages still publish in one synchronous render.
 - **Core connection**: a client-wide `/api/remote.mux` connection opens
-  `session/control` + `workspace/follow` + `$events`.  `session/control`
+  `session/control`, `workspace/follow`, `sessionStatus/follow` and `$events`.
+  The reading stream has its own stream ID and replaces its complete table
+  on reconnect. It can be unavailable without blocking the directory.
+  `session/control`
   delivers whole-host projection baselines and increments (since dsh 0.1.7
   that record carries the `inbox` cell the queue mirror is derived from; the
   0.1.6 `queues`/`jobs` records are gone); `workspace/follow` seeds and then
@@ -1817,6 +1821,20 @@ gate in `dsh-emacs-events.el`. See
   it closes when the last owner goes away and is self-healing: synchronous
   connect failures are reported and retried without aborting chat
   activation, and dropping out of chat mode releases the chat's ownership.
+
+## Session reading reminders
+
+The core consumes complete records keyed by session ID. A new baseline
+replaces the table, including when empty. Closing the reading stream drops
+the records and removes its focus observer. The session list derives dots
+from the records and the independent running flag. Its `m` command waits
+for the stream to reflect a write.
+
+The chat coordinator tracks the latest completed turn rendered outside
+older pages. An idle check after stream, window or focus changes compares
+that turn to the Host record and checks visibility of the transcript tail.
+Automatic acknowledgements preserve manual reminders. See
+[204](../postmortem/204-reading-reminders.md).
 
 ## History browsing (`dsh-emacs-history.el`)
 
