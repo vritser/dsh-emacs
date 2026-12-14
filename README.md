@@ -49,11 +49,18 @@ After disconnecting, run `M-x dsh-emacs` to reconnect to the configured service.
 
 ## Using it
 
-`M-x dsh-emacs` opens the session list with **Recents** first: the 15 most
-recently updated visible sessions with workspace labels, followed by their
-usual workspace groups.
+`M-x dsh-emacs` opens the session list. Press `p` on a top-level session to
+pin or unpin it across Emacs and Web. Use `k` or `C-p` to move up.
+By default, **Pinned** appears above **Recents** when populated. Pinned
+sessions also lead their own workspace, most recently pinned first.
+Set [`dsh-emacs-session-pin-display`](docs/customization.md#renaming-and-grouping)
+to `both` (default), `group`, `workspace` or `nil` to choose where pins appear.
+
+**Recents** shows the 15 most recently updated visible sessions outside
+the Pinned group. All sessions keep their usual workspace rows.
 Set `dsh-emacs-session-recents-limit` to change the count (zero hides Recents).
-Set `dsh-emacs-session-recents-show-workspace` to nil to hide workspace labels.
+Set `dsh-emacs-session-recents-show-workspace` to nil to hide workspace labels
+in both shortcut groups.
 Press `RET` to open a session, `c` to create one, and `TAB` to fold a group
 or expand available subagents.
 From a local project, the command locates its existing workspace; from a chat,

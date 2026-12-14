@@ -22,6 +22,34 @@
 (require 'face-remap)
 (require 'dsh-emacs)
 
+(ert-deftest dsh-emacs-gui-pinned-session-keeps-status-dot ()
+  "Show a pushpin only in the workspace row and retain both status dots."
+  (skip-unless (and (display-graphic-p) (image-type-available-p 'svg)))
+  (let ((dsh-emacs--sessions
+         (list (dsh-protocol-session--from-alist
+                '((sessionId . "a") (cwd . "/tmp") (running . t)))))
+        (dsh-emacs--workspaces nil)
+        (dsh-emacs--pinned-sessions nil)
+        (dsh-emacs-session-pin-display 'both))
+    (dsh-emacs-events--host-set-pinned '("a"))
+    (save-window-excursion
+      (with-temp-buffer
+        (switch-to-buffer (current-buffer))
+        (dsh-emacs-session--render)
+        (goto-char (point-min))
+        (search-forward "● ")
+        (should (equal '(:pinned "a") (get-text-property (point) 'dsh-emacs-row-id)))
+        (should (eq 'dsh-emacs-status-running-face
+                    (get-text-property (- (point) 2) 'face)))
+        (should-not (get-text-property (point) 'display))
+        (search-forward "● ")
+        (should (equal "a" (get-text-property (point) 'dsh-emacs-row-id)))
+        (should (eq 'dsh-emacs-status-running-face
+                    (get-text-property (- (point) 2) 'face)))
+        (let ((image (get-text-property (point) 'display)))
+          (should (eq 'svg (plist-get (cdr image) :type)))
+          (should (> (car (image-size image t)) 0)))))))
+
 (ert-deftest dsh-emacs-gui-goal-row-short-goal-stays-on-one-visual-line ()
   "Text scaling must not wrap short goals through expanded padding."
   (should (display-graphic-p))

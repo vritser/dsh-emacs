@@ -196,6 +196,9 @@ succeeds.")
 (defvar dsh-emacs--archived-sessions nil
   "Set of archived session IDs (hash table).")
 
+(defvar dsh-emacs--pinned-sessions nil
+  "Session ID to pin rank, starting at zero for the most recent pin.")
+
 (defvar dsh-emacs--current-session nil
   "Globally active session (the last opened one).
 
@@ -1616,8 +1619,8 @@ title prompt is prefilled with the session's current title."
 The 0.1.2 protocol has no `workspace/list' RPC: the list state comes from
 the `workspace/follow' logical stream (a baseline frame on open).  A
 refresh re-opens that stream on the live core connection (retiring the
-previous one first); the fresh baseline seeds
-`dsh-emacs--workspaces'/`dsh-emacs--archived-sessions' and repaints.
+previous one first).  The fresh baseline replaces workspaces, archives
+and pin ranks and repaints the list.
 When no core connection is open it is started, and the connect's own
 `workspace/follow' baseline (opened by `dsh-emacs-events--host-open' once
 the handshake completes) repaints — no immediate re-baseline is attempted
@@ -2455,8 +2458,8 @@ created.  Without a match, retain the active-session navigation below.
 
 The cursor lands on the invoking chat's session row (the last opened
 session outside a chat), not on whatever row the buffer was showing.
-`dsh-emacs-session-jump-target' chooses its Recents or workspace occurrence:
-opening the list is an explicit
+`dsh-emacs-session-jump-target' chooses its shortcut or workspace row.
+Opening the list is an explicit
 \"where am I\" request, whereas a plain refresh (`g', events,
 auto-refresh) keeps the row you are on.  The list is populated
 asynchronously, so when that session is not in the cache yet the jump
@@ -2812,6 +2815,7 @@ Interactive calls set RECONNECT.  The service must already be running."
   (cl-incf dsh-emacs--session-list-fetch-generation)
   (setq dsh-emacs--sessions nil dsh-emacs--workspaces nil
         dsh-emacs--agent-presets nil dsh-emacs--archived-sessions nil
+        dsh-emacs--pinned-sessions nil
         dsh-emacs--current-session nil dsh-emacs--current-buffer nil)
   (clrhash dsh-emacs--chat-buffers))
 

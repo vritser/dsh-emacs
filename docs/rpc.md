@@ -1194,9 +1194,11 @@ frame carry the same field name. The reconnect baseline is the baseline frame.
 stream generation, used when previously visible workspaces lose access. Replace
 items, archive ids and pin ids together; it is not a new opening baseline or a
 series of deletion tombstones. Non-owner baselines and increments filter both
-workspaces and contained session ids. Emacs replaces its workspace and
-archive caches and replays the replacement in order during a list refresh.
-It does not yet track pins.
+workspaces and contained session ids. Emacs replaces workspaces, archives
+and ordered pins together and replays changes in order during a list refresh.
+Session-list `p` calls `workspace/pinSession` or `workspace/unpinSession`.
+Only the stream updates pin ranks so a late RPC reply cannot undo a newer
+pin change from Web.
 
 ### 4.5 directoryPicker.*
 
@@ -3160,9 +3162,10 @@ The [migration table](#08-030-migration) covers existing commands. ERT
 exercises the pickers, cancellation on disconnect, child request shapes,
 nested input, session visibility, preset recovery and repeated projections.
 
-The [default E2E suite](../test/dsh-e2e.el) passed 38 checks on an isolated
+The [default E2E suite](../test/dsh-e2e.el) passed 40 checks on an isolated
 0.3.0-rc.1 Web server with Node.js 26.15.0. These included the model
-catalog, reading baseline and marks, interrupting a missing child, prompt
+catalog, reading baseline and marks, pinning and unpinning through the
+workspace stream, interrupting a missing child, prompt
 confirmation, reading that prompt through `session/events` and a fresh follow
 snapshot on the same socket. Live delegation, running-status
 checks, timed questions and model-generated Plan review require separate

@@ -25,8 +25,7 @@
 ;;                             has-more execution plan assistant projections)
 ;;   session/list   → dsh-protocol-session             (sessionId title cwd
 ;;                                                       agentPreset updatedAt)
-;;   workspace/follow baseline → dsh-protocol-workspace-list (items
-;;                                                       archivedSessionIds)
+;;   workspace/follow baseline → dsh-protocol-workspace-list (items, archives, pins)
 ;;                     ├─ dsh-protocol-workspace      (workspaceId sessionIds
 ;;                     │                               title path)
 ;;   models/catalog → dsh-protocol-model-directory     (current . groups)
@@ -449,10 +448,14 @@ decide whether the sample is usable and which estimate to display."
                                               (dsh-protocol--field 'items alist))))
                               (archived-session-ids
                                (dsh-protocol--list
-                                (dsh-protocol--field 'archivedSessionIds alist))))))
-  "The `workspace/follow' baseline value: ITEMS plus the ARCHIVED-SESSION-IDS."
+                                (dsh-protocol--field 'archivedSessionIds alist)))
+                              (pinned-session-ids
+                               (dsh-protocol--list
+                                (dsh-protocol--field 'pinnedSessionIds alist))))))
+  "Workspace registry snapshot with archives and most recent pins first."
   items
-  archived-session-ids)
+  archived-session-ids
+  pinned-session-ids)
 
 (cl-defstruct (dsh-protocol-workspace-result
                (:constructor dsh-protocol-workspace-result--from-alist
@@ -2097,6 +2100,8 @@ wire array []; absent/null items retain the control-baseline route."
                  (dsh-protocol--field 'workspaceIds frame)))
        ("archived" (dsh-protocol--list
                     (dsh-protocol--field 'archivedSessionIds frame)))
+       ("pinned" (dsh-protocol--list
+                  (dsh-protocol--field 'pinnedSessionIds frame)))
        ("ready" (dsh-protocol--field 'clientId frame))
        ("emit" (dsh-protocol-session-notice--from-alist frame))
        ("waterfall" (dsh-protocol-waterfall--from-alist frame))
@@ -2203,6 +2208,10 @@ Request background activation and assistant frames; omit a nil message bound."
 
 (defun dsh-protocol-workspace-archive-session-request (session)
   "Encode archiving or unarchiving SESSION in the workspace registry."
+  `((request . ((sessionId . ,session)))))
+
+(defun dsh-protocol-workspace-pin-session-request (session)
+  "Encode pinning or unpinning SESSION in the workspace registry."
   `((request . ((sessionId . ,session)))))
 
 (defun dsh-protocol-workspace-create-request (path)

@@ -10,6 +10,10 @@ minor) and stay undated until the release is cut.
 
 ### Breaking Changes
 
+- **Use `k` or `C-p` to move up in the session list.** The `p` key now
+  toggles pinning for the session at point.
+  (rationale: [postmortem/206](postmortem/206-session-pinning.md))
+
 - **Update direct calls to `dsh-emacs-render-history-events`.** Pass just
   the records for a snapshot, or the records and an exclusive sequence
   bound for an older page. The renderer manages insertion and following.
@@ -27,6 +31,11 @@ minor) and stay undated until the release is cut.
   and [postmortem/201](postmortem/201-dsh-030-protocol-baseline.md))
 
 ### Added
+
+- **Pin sessions across Emacs and Web.** Press `p` on a top-level session.
+  Pins appear above Recents and first in their workspaces by default.
+  `dsh-emacs-session-pin-display` lets you show either view, both or neither.
+  (rationale: [postmortem/206](postmortem/206-session-pinning.md))
 
 - **Review multi-file patches in the transcript.** Expand an `apply_patch`
   row with `RET` to see the recorded changes for each file and the total

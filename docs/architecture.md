@@ -894,8 +894,8 @@ protocol field changes stay in the decoder. Covered payloads:
   decoded name to the target chat; absent/empty values leave the old segment
   unchanged. This value is independent of the selectable preset catalog.
 - `workspace/follow` baseline → `dsh-protocol-workspace-list` (items,
-  archived-session-ids) → `dsh-protocol-workspace` (workspaceId, sessionIds,
-  title, path, createdAt, updatedAt)
+  archived-session-ids, pinned-session-ids) → `dsh-protocol-workspace`
+  (workspaceId, sessionIds, title, path, createdAt, updatedAt)
 - `workspace/create` / `rename` / `delete` / `insertBefore` →
   `dsh-protocol-workspace-result` (workspace, created)
 - `models/catalog` → `dsh-protocol-model-directory` → `provider-group` →
@@ -1818,7 +1818,10 @@ gate in `dsh-emacs-events.el`. See
   delivers whole-host projection baselines and increments (since dsh 0.1.7
   that record carries the `inbox` cell the queue mirror is derived from; the
   0.1.6 `queues`/`jobs` records are gone); `workspace/follow` seeds and then
-  updates or replaces the workspace caches. `$events` carries the
+  updates or replaces the workspace caches. The event handler indexes
+  ordered pins by session ID and replays full pin sets across refreshes.
+  The session list uses these ranks for Pinned and workspace ordering.
+  See [206](../postmortem/206-session-pinning.md). `$events` carries the
   session list's live changes (`api-session/added|removed|status|activity`
   emits) and the approval/question waterfalls.  The session list or any live
   chat keeps this connection alive, so a chat opened directly (without the

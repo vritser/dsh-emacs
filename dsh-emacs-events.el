@@ -124,6 +124,7 @@ generation and a new clientId.")
 (defvar dsh-emacs--sessions-buffer)
 (defvar dsh-emacs--workspaces)
 (defvar dsh-emacs--archived-sessions)
+(defvar dsh-emacs--pinned-sessions)
 ;; Owned by dsh-emacs-render.el (`defvar-local', default 0); the dispatch
 ;; seq gate reads it without loading order guarantees.
 (defvar dsh-emacs--anchor-seq)
@@ -1490,6 +1491,8 @@ repaint themselves here; the drain batches them and repaints once."
      (dsh-emacs-events--host-reorder-workspaces (cadr frame)))
     (:set-archived
      (dsh-emacs-events--host-set-archived (cadr frame)))
+    (:set-pinned
+     (dsh-emacs-events--host-set-pinned (cadr frame)))
     (:session-added
      (dsh-emacs-events--host-session-added (cadr frame)))
     (:session-removed
@@ -1586,8 +1589,7 @@ Unknown trailing ids (a workspace appearing in the payload before its
 (defun dsh-emacs-events--host-set-archived (archived-ids)
   "Replace the archived-session set with ARCHIVED-IDS."
   (setq dsh-emacs--archived-sessions
-        (dsh-emacs--normalize-archived archived-ids))
-  (dsh-emacs-events--host-repaint))
+        (dsh-emacs--normalize-archived archived-ids)))
 
 (defun dsh-emacs-events--host-summary-changed (session-id change)
   "Refresh commands and views after a summary CHANGE for SESSION-ID."
@@ -1740,7 +1742,12 @@ retires a pending waterfall by `eventId'."
        (dsh-emacs-events--host-frame-record (list :reorder-workspaces value)))
       ("archived"
        (dsh-emacs-events--host-set-archived value)
-       (dsh-emacs-events--host-frame-record (list :set-archived value)))
+       (dsh-emacs-events--host-frame-record (list :set-archived value))
+       (dsh-emacs-events--host-repaint))
+      ("pinned"
+       (dsh-emacs-events--host-set-pinned value)
+       (dsh-emacs-events--host-frame-record (list :set-pinned value))
+       (dsh-emacs-events--host-repaint))
       ("ready"
        ;; $events ready: this generation's clientId.  Each reconnect yields a
        ;; new generation/clientId; the old generation's still-queued waterfalls
@@ -1829,12 +1836,21 @@ retires a pending waterfall by `eventId'."
   (and (hash-table-p dsh-emacs--chat-buffers)
        (gethash session-id dsh-emacs--chat-buffers)))
 
+(defun dsh-emacs-events--host-set-pinned (ids)
+  "Replace the complete pin order with IDS from the workspace stream."
+  (let ((ranks (make-hash-table :test #'equal)))
+    (cl-loop for id in ids for rank from 0 do (puthash id rank ranks))
+    (setq dsh-emacs--pinned-sessions ranks)))
+
 (defun dsh-emacs-events--host-workspace-baseline (baseline)
-  "Replace both caches from a workspace BASELINE or a live replacement."
-  (pcase-let (((cl-struct dsh-protocol-workspace-list items archived-session-ids)
+  "Replace registry caches from a workspace BASELINE or a live replacement."
+  (pcase-let (((cl-struct dsh-protocol-workspace-list items
+                         archived-session-ids pinned-session-ids)
                baseline))
     (setq dsh-emacs--workspaces items)
-    (dsh-emacs-events--host-set-archived archived-session-ids)))
+    (dsh-emacs-events--host-set-pinned pinned-session-ids)
+    (dsh-emacs-events--host-set-archived archived-session-ids)
+    (dsh-emacs-events--host-repaint)))
 
 (defun dsh-emacs-events--host-control-baseline (process value)
   "Seed the projection caches from a `session/control' baseline VALUE.
@@ -2177,7 +2193,7 @@ re-opening (never two live workspace streams on one socket)."
   "Ask the core connection to resend the `workspace/follow' baseline.
 The 0.1.2 protocol has no `workspace/list' RPC: a re-baseline re-opens the
 `workspace/follow' stream on the live core socket, whose fresh baseline
-seeds the workspace/archive caches.  Because `dsh-emacs-events--host-item'
+seeds workspaces, archives and pins.  Because `dsh-emacs-events--host-item'
 dispatches on logical frame type and ignores `streamId', a second live
 `workspace/follow' stream would feed the same caches as the one opened at
 connect — a stale `order'/'remove' from the retired stream could revert a

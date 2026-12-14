@@ -1087,6 +1087,8 @@
               "{\"request\":{\"sessionId\":\"s\",\"attachment\":{\"attachmentId\":\"image-2\",\"mediaType\":\"image/png\",\"bytes\":70,\"width\":1,\"height\":1}}}")
              (dsh-protocol-workspace-archive-session-request ("s")
               "{\"request\":{\"sessionId\":\"s\"}}")
+             (dsh-protocol-workspace-pin-session-request ("s")
+              "{\"request\":{\"sessionId\":\"s\"}}")
              (dsh-protocol-workspace-create-request ("/project")
               "{\"request\":{\"path\":\"/project\"}}")
              (dsh-protocol-workspace-rename-request ("w" "Workspace")

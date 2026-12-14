@@ -20,8 +20,8 @@
 ;;     ● stray-session                             1d
 ;;
 ;; Each row shows a status dot, a title and a relative time; sessions are
-;; grouped by workspace, with recent sessions repeated in a leading Recents
-;; group.  The title is the session's auto summary
+;; grouped by workspace, with Pinned and Recents shortcuts above the groups.
+;; The title is the session's auto summary
 ;; (`projections.values.title', same as dsh web: condensed from the first
 ;; user message); a blank session shows "New Session".  Details appear in
 ;; the minibuffer via the `i' key.
@@ -40,6 +40,7 @@
 ;;   /       search filter
 ;;   i       show session details
 ;;   m       toggle the session's unread reminder
+;;   p       pin or unpin a session
 ;;   W       create workspace (from a directory)
 ;;   R       rename current workspace
 ;;   u       unregister current workspace
@@ -86,6 +87,7 @@
 (declare-function dsh-emacs-delete-workspace "dsh-emacs" (workspace-id))
 (declare-function dsh-emacs-move-workspace "dsh-emacs" (workspace-id before-workspace-id))
 (declare-function dsh-emacs-events-host-connect "dsh-emacs-events" ())
+(declare-function dsh-emacs-events--host-baselines-ready-p "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-maybe-disconnect "dsh-emacs-events" ())
 
 ;; Defvars for cross-file caches owned by dsh-emacs.el, so native
@@ -93,6 +95,7 @@
 (defvar dsh-emacs--sessions)
 (defvar dsh-emacs--workspaces)
 (defvar dsh-emacs--archived-sessions)
+(defvar dsh-emacs--pinned-sessions)
 (defvar dsh-emacs--current-session)
 ;; Declare-only forward forms for buffer-local filter state defined further
 ;; down (the header/render uses near the top precede their `defvar-local').
@@ -131,7 +134,7 @@ command in the list cancels pending project and session targets.")
 
 (defvar-local dsh-emacs-session--row-cache nil
   "Visual rows emitted by the last successful render of this list buffer.
-Each row id maps to (DISPLAY-INPUTS . ROW); Recents titles use scoped ids.
+Each row id maps to (DISPLAY-INPUTS . ROW); shortcuts use scoped ids.
 No session or command metadata is
 retained.  Every render replaces the table, dropping rows no longer visible.")
 
@@ -161,7 +164,7 @@ retained.  Every render replaces the table, dropping rows no longer visible.")
     (define-key map "j" #'next-line)
     (define-key map "k" #'previous-line)
     (define-key map "n" #'next-line)
-    (define-key map "p" #'previous-line)
+    (define-key map "p" #'dsh-emacs-session-toggle-pin)
     map)
   "Keymap for session list mode.")
 
@@ -174,8 +177,20 @@ active workspace filter)."
                  (number :tag "Seconds"))
   :group 'dsh-emacs)
 
+(defcustom dsh-emacs-session-pin-display 'both
+  "Where to show pinned sessions, most recently pinned first.
+`group' adds a Pinned group before Recents and excludes pins from Recents.
+`workspace' marks pins and sorts them first within their own groups.
+`both' enables both views.  Nil hides pins without changing server state.
+A workspace filter hides both shortcut groups."
+  :type '(choice (const :tag "Pinned group and workspace" both)
+                 (const :tag "Pinned group only" group)
+                 (const :tag "Workspace only" workspace)
+                 (const :tag "Hide pins" nil))
+  :group 'dsh-emacs)
+
 (defcustom dsh-emacs-session-recents-limit 15
-  "Maximum sessions in the first Recents group; zero hides the group.
+  "Maximum sessions in Recents; zero hides the group.
 Sessions are ordered by their latest update, newest first, and remain
 listed in their workspace as well.  Recents is hidden while a workspace
 filter is active and otherwise follows the list's usual visibility rules."
@@ -183,7 +198,7 @@ filter is active and otherwise follows the list's usual visibility rules."
   :group 'dsh-emacs)
 
 (defcustom dsh-emacs-session-recents-show-workspace t
-  "Whether Recents rows prefix their titles with the workspace name.
+  "Whether Pinned and Recents rows prefix titles with the workspace name.
 Untitled workspaces use their directory basename; unassigned sessions
 show Ungrouped.  Takes effect on the next session-list redraw."
   :type 'boolean
@@ -191,19 +206,18 @@ show Ungrouped.  Takes effect on the next session-list redraw."
 
 (defcustom dsh-emacs-session-jump-target 'recents
   "Preferred occurrence of the active session when opening the list.
-With `recents', jump to Recents when present, otherwise its workspace.
+With `recents', prefer Pinned or Recents, then the workspace row.
 With `workspace', always jump to its workspace (or Ungrouped) row.
 Explicit project navigation and plain refreshes are unaffected."
-  :type '(choice (const :tag "Recents, then workspace" recents)
+  :type '(choice (const :tag "Pinned or Recents, then workspace" recents)
                  (const :tag "Workspace" workspace))
   :group 'dsh-emacs)
 
 (defcustom dsh-emacs-workspaces-collapsed-by-default nil
   "Whether workspace groups start collapsed in the session list.
-This applies to real workspaces and the Ungrouped bucket; Recents starts
+This applies to real workspaces and Ungrouped.  Pinned and Recents start
 expanded.  `TAB' or `RET' on a group header overrides the default for the
-current session-list
-buffer; `dsh-emacs-collapse-workspaces' and
+current session-list buffer; `dsh-emacs-collapse-workspaces' and
 `dsh-emacs-expand-workspaces' change all groups in that buffer."
   :type 'boolean
   :group 'dsh-emacs)
@@ -275,6 +289,11 @@ parks on the first session row rather than on the first header."
 Prefer following rows, then preceding rows from nearest to farthest.
 Only use the first new row when none of the old candidates survive."
   (or (dsh-emacs-session--row-pos 'dsh-emacs-row-id id)
+      ;; Pinning moves the shortcut while its workspace row stays put.
+      (when (and (consp id) (memq (car id) '(:recents :pinned)))
+        (dsh-emacs-session--row-pos
+         'dsh-emacs-row-id
+         (cons (if (eq (car id) :pinned) :recents :pinned) (cdr id))))
       (let* ((tail (member id row-order))
              (before (cl-subseq row-order 0 (- (length row-order)
                                               (length tail)))))
@@ -287,7 +306,7 @@ Only use the first new row when none of the old candidates survive."
   "Capture the view of every window displaying the current buffer.
 Returns a list of (WINDOW ID START-ID . START-OFFSET), where ID is the id of
 the row under that window's point (`dsh-emacs-row-id': a session id, a
-Recents-scoped id, or a group id for a header or empty New Session row).
+shortcut-scoped id, or a group id for a header or empty New Session row).
 START-ID is the id of the row at the top of the window and START-OFFSET
 how far into that row the window starts.
 
@@ -508,7 +527,7 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
         (dsh-emacs-session--render-group group)))))
 
 (defun dsh-emacs-session--render ()
-  "Render Recents followed by the session list's workspace groups."
+  "Render shortcuts followed by the session list's workspace groups."
   (let* ((sessions dsh-emacs--sessions)
          (workspaces dsh-emacs--workspaces)
          (jump-workspace
@@ -571,7 +590,7 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
         (let ((owner (cl-find-if
                       (lambda (group)
                         (and (or (eq dsh-emacs-session-jump-target 'recents)
-                                 (not (eq (plist-get group :group-id) :recents)))
+                                 (not (plist-get group :group-id)))
                              (cl-find-if
                               (lambda (session)
                                 (equal (or (car (last ancestors)) jump-id)
@@ -580,8 +599,8 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
                       groups)))
           (when owner
             (setq jump-row-id
-                  (if (eq (plist-get owner :group-id) :recents)
-                      (list :recents jump-id)
+                  (if-let* ((shortcut (plist-get owner :group-id)))
+                      (list shortcut jump-id)
                     jump-id))
             (let ((group-id (or (plist-get owner :group-id)
                                 (plist-get owner :workspace-id) :ungrouped)))
@@ -661,19 +680,23 @@ are hidden unless current (CURRENT-SESSION-ID, defaulting to
              (and blank (not (equal session-id current)))))))
 
 (defun dsh-emacs-session--group-sessions (sessions workspaces)
-  "Group SESSIONS by WORKSPACES, with a leading Recents shortcut group.
+  "Group SESSIONS by WORKSPACES, with Pinned and Recents shortcuts.
 Returns a list of plists: (:label LABEL :workspace-id WS-ID :sessions MEMBERS),
-in workspace order (WS-ID is nil for synthetic groups).  Recents also carries
-:group-id `:recents' and :workspaces, a session-id to workspace map.
-When `dsh-emacs-session--filter-ws-id' is set, only that workspace's
-group is returned; Recents and the ungrouped bucket are suppressed.
+in workspace order (WS-ID is nil for synthetic groups).  Shortcuts also
+carry :group-id and :workspaces, a session-id to workspace map.
+When `dsh-emacs-session--filter-ws-id' is set, return only that workspace.
 Archived sessions are always excluded."
   ;; Map session ids to their owning workspaces for grouping and row commands.
   (let ((ws-by-session (make-hash-table :test 'equal))
         (filter dsh-emacs-session--filter-ws-id)
+        (group-pins (and (memq dsh-emacs-session-pin-display '(both group))
+                         dsh-emacs--pinned-sessions))
+        (workspace-pins (and (memq dsh-emacs-session-pin-display '(both workspace))
+                             dsh-emacs--pinned-sessions))
         (current dsh-emacs--current-session)
         (groups nil)
         (ungrouped nil)
+        (pinned nil)
         (recents nil))
     (dolist (ws workspaces)
       (dolist (sid (dsh-protocol-workspace-session-ids ws))
@@ -685,7 +708,10 @@ Archived sessions are always excluded."
              (ws (gethash session-id ws-by-session))
              (ws-id (and ws (dsh-protocol-workspace-workspace-id ws))))
         (when (dsh-emacs-session--visible-p session current)
-          (push session recents)
+          (unless filter
+            (if (and group-pins (gethash session-id group-pins))
+                (push session pinned)
+              (push session recents)))
           (if (and ws-id (or (null filter) (equal ws-id filter)))
               (let ((entry (assoc ws-id groups)))
                 (if entry
@@ -705,16 +731,17 @@ Archived sessions are always excluded."
                           (dsh-emacs-session--workspace-basename
                            (dsh-protocol-workspace-path ws))))
                (members (dsh-emacs-session--sort-by-recency
-                         (cdr (assoc ws-id groups)))))
+                         (cdr (assoc ws-id groups)) workspace-pins)))
           (when (or members (null filter) (equal ws-id filter))
             (push (list :label title :workspace-id ws-id :sessions members)
                   result))))
       (when ungrouped
         (push (list :label "Ungrouped" :workspace-id nil
-                    :sessions (dsh-emacs-session--sort-by-recency ungrouped))
+                    :sessions (dsh-emacs-session--sort-by-recency
+                               ungrouped workspace-pins))
               result))
       (setq result (nreverse result))
-      (when (and (null filter) recents (> dsh-emacs-session-recents-limit 0))
+      (when (and recents (> dsh-emacs-session-recents-limit 0))
         (push (list :label "Recents" :group-id :recents
                     :workspaces ws-by-session
                     :sessions (cl-subseq
@@ -722,16 +749,26 @@ Archived sessions are always excluded."
                                0 (min dsh-emacs-session-recents-limit
                                       (length recents))))
               result))
+      (when pinned
+        (push (list :label "Pinned" :group-id :pinned :workspaces ws-by-session
+                    :sessions (dsh-emacs-session--sort-by-recency pinned group-pins))
+              result))
       result)))
 
-(defun dsh-emacs-session--sort-by-recency (sessions)
-  "Sort SESSIONS by updatedAt descending (newest first)."
+(defun dsh-emacs-session--sort-by-recency (sessions &optional pins)
+  "Sort SESSIONS newest first, optionally placing ranked PINS ahead."
   (sort (copy-sequence sessions)
         (lambda (a b)
-          (let ((ta (or (dsh-protocol-session-updated-at a) 0))
-                (tb (or (dsh-protocol-session-updated-at b) 0)))
-            (> (if (numberp ta) ta (string-to-number ta))
-               (if (numberp tb) tb (string-to-number tb)))))))
+          (let ((pa (and pins (gethash (dsh-protocol-session-session-id a) pins)))
+                (pb (and pins (gethash (dsh-protocol-session-session-id b) pins))))
+            (cond
+             (pa (or (null pb) (< pa pb)))
+             (pb nil)
+             (t
+              (let ((ta (or (dsh-protocol-session-updated-at a) 0))
+                    (tb (or (dsh-protocol-session-updated-at b) 0)))
+                (> (if (numberp ta) ta (string-to-number ta))
+                   (if (numberp tb) tb (string-to-number tb))))))))))
 
 (defun dsh-emacs-session--workspace-basename (path)
   "Return the basename of PATH, or PATH when empty."
@@ -743,7 +780,8 @@ Archived sessions are always excluded."
   "Render a GROUP plist header and its session rows."
   (let* ((label (plist-get group :label))
          (ws-id (plist-get group :workspace-id))
-         (group-id (or (plist-get group :group-id) ws-id :ungrouped))
+         (shortcut (plist-get group :group-id))
+         (group-id (or shortcut ws-id :ungrouped))
          (members (plist-get group :sessions))
          (count (length members))
          (collapsed (dsh-emacs-session--workspace-collapsed-p group-id)))
@@ -771,27 +809,26 @@ Archived sessions are always excluded."
       (if members
           (dolist (session members)
             (let* ((start (point))
-                   (recent-p (eq group-id :recents))
-                   (workspace (and recent-p
+                   (workspace (and shortcut
                                    (gethash
                                     (dsh-protocol-session-session-id session)
                                     (plist-get group :workspaces)))))
               (dsh-emacs-session--render-session
                session 2
-               (if recent-p
+               (if shortcut
                    (and workspace (dsh-protocol-workspace-workspace-id workspace))
                  ws-id)
-               (if recent-p
+               (if shortcut
                    (and workspace
                         (or (dsh-protocol-workspace-title workspace)
                             (dsh-emacs-session--workspace-basename
                              (dsh-protocol-workspace-path workspace))))
                  (and ws-id label))
-               nil (and recent-p dsh-emacs-session-recents-show-workspace))
-              ;; Recents is a second occurrence of the same subtree.  Scope
+               nil shortcut)
+              ;; A shortcut is a second occurrence of the same subtree.  Scope
               ;; row identities, including child notices, so reconciliation,
               ;; xref markers and window focus cannot switch occurrences.
-              (when recent-p
+              (when shortcut
                 (let ((end (point)))
                   (save-excursion
                     (goto-char start)
@@ -800,7 +837,7 @@ Archived sessions are always excluded."
                             (id (get-text-property (point) 'dsh-emacs-row-id)))
                         (forward-line 1)
                         (put-text-property row-start (point) 'dsh-emacs-row-id
-                                           (list :recents id)))))))))
+                                           (list shortcut id)))))))))
         ;; Empty workspace: show a New Session row (like dsh web's blank
         ;; row) so `c' can create a session inside this workspace.
         (let ((start (point)))
@@ -826,8 +863,8 @@ Archived sessions are always excluded."
 
 (defvar-local dsh-emacs-session--workspace-fold-overrides nil
   "Alist of group ids and their buffer-local collapsed states.
-Real workspaces use their server ids; synthetic groups use `:ungrouped'
-and `:recents'.")
+Real workspaces use their server ids; synthetic groups use `:ungrouped',
+`:pinned' and `:recents'.")
 
 (defun dsh-emacs-session--workspace-collapsed-p (group-id)
   "Return non-nil when GROUP-ID should render collapsed."
@@ -835,7 +872,7 @@ and `:recents'.")
                              dsh-emacs-session--workspace-fold-overrides)))
       (cdr override)
     (if (eq dsh-emacs-session--workspace-fold-default :inherit)
-        (and (not (eq group-id :recents))
+        (and (not (memq group-id '(:pinned :recents)))
              dsh-emacs-workspaces-collapsed-by-default)
       dsh-emacs-session--workspace-fold-default)))
 
@@ -855,7 +892,7 @@ Sessions without a nonempty child catalog are left unchanged."
     (dsh-emacs-session-toggle-workspace)))
 
 (defun dsh-emacs-session-toggle-workspace ()
-  "Fold or unfold the workspace, Ungrouped or Recents header at point."
+  "Fold or unfold the group header at point."
   (interactive)
   (let ((group-id (get-text-property
                    (point) 'dsh-emacs-workspace-group-id)))
@@ -872,14 +909,14 @@ Sessions without a nonempty child catalog are left unchanged."
     (dsh-emacs-session--render)))
 
 (defun dsh-emacs-collapse-workspaces ()
-  "Collapse every group, including Recents, in the current session list."
+  "Collapse every group in the current session list."
   (interactive)
   (setq dsh-emacs-session--workspace-fold-default t
         dsh-emacs-session--workspace-fold-overrides nil)
   (dsh-emacs-session--render))
 
 (defun dsh-emacs-expand-workspaces ()
-  "Expand every group, including Recents, in the current session list."
+  "Expand every group in the current session list."
   (interactive)
   (setq dsh-emacs-session--workspace-fold-default nil
         dsh-emacs-session--workspace-fold-overrides nil)
@@ -962,9 +999,17 @@ rows, otherwise the generated summary title, else a cwd-derived name."
      ((and inferred (not (string-empty-p inferred))) inferred)
      (t (dsh-emacs-session--generate-name session)))))
 
+(defconst dsh-emacs-session--pin-svg
+  (concat "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' "
+          "viewBox='0 0 16 16' fill='none' stroke='currentColor' "
+          "stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'>"
+          "<path transform='rotate(40 8 8)' "
+          "d='M5 2h6M6 2v5l-2 2v1h8V9l-2-2V2M8 10v5'/></svg>")
+  "Pushpin shown beside a pinned workspace title.")
+
 (defun dsh-emacs-session--render-session (session &optional indent workspace-id
                                                   workspace-title child
-                                                  show-workspace)
+                                                  shortcut)
   "Render a single SESSION row, optionally indented by INDENT spaces.
 When WORKSPACE-ID is given (rendering inside a workspace group), the row
 carries `dsh-emacs-workspace-id' / `dsh-emacs-workspace-title' text
@@ -972,10 +1017,10 @@ properties as well, so commands like `c' (new session) started on ANY row
 of that workspace create the session inside it — matching dsh web, where
 the workspace context applies to the whole group.
 CHILD is (DIRECT-PARENT . CATALOG-ENTRY); SESSION may be nil for a cold child.
-SHOW-WORKSPACE prefixes the title with its workspace in a Recents row."
+SHORTCUT is the Pinned or Recents group id for a shortcut row."
   (let* ((session-id (if child (dsh-protocol-subagent-entry-id (cdr child))
                        (or (dsh-protocol-session-session-id session) "")))
-         (cache-id (if show-workspace (list :recents session-id) session-id))
+         (cache-id (if shortcut (list shortcut session-id) session-id))
          (activity (and child (dsh-emacs-subagent--activity session-id)))
          (running (if child (equal activity "running")
                     (dsh-protocol-session-running session)))
@@ -990,7 +1035,20 @@ SHOW-WORKSPACE prefixes the title with its workspace in a Recents row."
          ;; (`values.title') like dsh web; blank sessions show "New Session".
          (title-str
           (concat
-           (when show-workspace
+           (when (and (not shortcut) (not child)
+                      (memq dsh-emacs-session-pin-display '(both workspace))
+                      dsh-emacs--pinned-sessions
+                      (gethash session-id dsh-emacs--pinned-sessions))
+             (let ((image (and (display-graphic-p) (image-type-available-p 'svg)
+                               (create-image
+                                dsh-emacs-session--pin-svg 'svg t
+                                :ascent 'center :height 1.0
+                                :foreground (face-foreground
+                                             'dsh-emacs-muted-face nil t)))))
+               (concat (propertize (if image " " "PIN") 'display image
+                                   'face 'dsh-emacs-muted-face 'help-echo "Pinned")
+                       " ")))
+           (when (and shortcut dsh-emacs-session-recents-show-workspace)
              (propertize (format "[%s] " (or workspace-title "Ungrouped"))
                          'face 'dsh-emacs-muted-face))
            (propertize (if child (dsh-emacs-subagent--label (cdr child))
@@ -1138,6 +1196,25 @@ WIDTH display columns without splitting a wide character."
      (unless ok
        (message "Could not update reading status: %s"
                 (dsh-emacs-rpc-error-text value))))))
+
+(defun dsh-emacs-session-toggle-pin ()
+  "Pin or unpin the root session at point across clients."
+  (interactive)
+  (let ((id (dsh-emacs-session-id-at-point)))
+    (when (or (null id) (get-text-property (point) 'dsh-emacs-subagent))
+      (user-error "Select a top-level session to pin or unpin"))
+    (unless (dsh-emacs-events--host-baselines-ready-p)
+      (user-error "Workspace pin state is unavailable"))
+    ;; Only workspace/follow writes the cache.  An HTTP reply may arrive
+    ;; after a newer change from another client.
+    (let ((pinned (gethash id dsh-emacs--pinned-sessions)))
+      (dsh-emacs--rpc-async
+       (if pinned "workspace/unpinSession" "workspace/pinSession")
+       (dsh-protocol-workspace-pin-session-request id)
+       (lambda (ok value)
+         (if ok
+             (message (if pinned "Session unpinned" "Session pinned"))
+           (message "Could not update pin: %s" (dsh-emacs-rpc-error-text value))))))))
 
 (defun dsh-emacs-session-toggle-unread ()
   "Toggle the reading reminder for the session at point."

@@ -926,6 +926,20 @@ DSH_E2E_PRESET selects the preset; existing chats and connections are preserved.
                    `((request . ((sessionId . ,dsh-e2e--session-id)))))
                   (dsh-e2e--pass "cancel-session")
 
+                  (with-temp-buffer
+                    (insert (propertize "chat" 'dsh-emacs-session-id
+                                        dsh-e2e--session-id))
+                    (goto-char (point-min))
+                    (dolist (rank '(0 nil))
+                      (dsh-emacs-session-toggle-pin)
+                      (dsh-e2e--check
+                       (if rank "workspace-pin" "workspace-unpin")
+                       (dsh-e2e--wait-until
+                        (lambda ()
+                          (equal rank (gethash dsh-e2e--session-id
+                                               dsh-emacs--pinned-sessions)))
+                        10))))
+
                   ;; Exercise the gap-recovery transport, including the old
                   ;; stream's end frame racing the new opening snapshot.
                   (let ((process dsh-emacs--event-process)

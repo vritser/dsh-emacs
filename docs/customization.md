@@ -136,8 +136,9 @@ The most commonly used options, straight in your config:
 (setq dsh-emacs-render-image-thumbnail-lines 4)     ; height of one transcript image thumbnail, in text lines (dsh web uses 64px tiles); a lone image uses the same gallery style
 (setq dsh-emacs-session-auto-refresh-interval nil) ; seconds between automatic session-list refreshes (nil = off)
 (setq dsh-emacs-session-jump-target 'recents)      ; recents (default) or workspace: chat-to-list jump destination
-(setq dsh-emacs-session-recents-limit 15)          ; latest updated sessions in the leading Recents group (0 = hide)
-(setq dsh-emacs-session-recents-show-workspace t)  ; prefix Recents titles with [workspace] (nil = hide)
+(setq dsh-emacs-session-pin-display 'both)         ; both, group, workspace or nil
+(setq dsh-emacs-session-recents-limit 15)          ; recently updated sessions (0 = hide Recents)
+(setq dsh-emacs-session-recents-show-workspace t)  ; prefix Pinned and Recents titles with [workspace]
 (setq dsh-emacs-workspaces-collapsed-by-default nil) ; workspace and Ungrouped groups start expanded (t = collapsed); TAB/RET overrides a group in the current list buffer
 (setq dsh-emacs-composer-goal-actions t)             ; show pause/resume/edit/clear buttons on the Goal Row (nil = hide them; C-c C-g keys still work; C-c C-g a / dsh-emacs-goal-actions-toggle toggles the current buffer)
 (setq dsh-emacs-reference-auto-complete t)          ; typing "@" in the input pops the file/session/plugin reference menu (TAB and M-x dsh-emacs-reference always work; see docs/reference.md)
@@ -346,6 +347,8 @@ These default keys apply in the session list opened by `M-x dsh-emacs`:
 | `c` / `C` | Create a session / create with a chosen agent preset |
 | `r` | Rename the session under point |
 | `m` | [Mark the session read or unread](#reading-reminders) |
+| `p` | [Pin or unpin a top-level session](#renaming-and-grouping) |
+| `k` / `C-p` | Move up one line |
 | `f` | Fork the session through its latest completed turn |
 | `d` | Archive the session without deleting it |
 | `u` | Restore an archived session (pick from the archive set) |
@@ -383,24 +386,39 @@ The same `session/rename` RPC is available without leaving a chat buffer:
 picker), prefilled with its current title; outside a chat buffer it asks for
 the session with completion.
 
-`Recents` leads the list with the 15 most recently updated visible sessions,
-newest first. `dsh-emacs-session-recents-limit` changes the count; zero hides
-the group. Each recent row prefixes its title with `[workspace]`; workspaces
-without a title use their directory basename, and unassigned sessions show
-`Ungrouped`. The same sessions remain in their workspace or `Ungrouped` group.
-Set `dsh-emacs-session-recents-show-workspace` to nil to hide the prefix
-(default: t). Changes take effect on the next list redraw; `g` refreshes it.
-The `w` workspace filter hides Recents entirely; clearing the filter restores
-it. Recents excludes archived sessions, subagents, side conversations and
-blank sessions other than the current one. Its rows
-retain their actual workspace context for commands such as `c`, `R` and `M`.
+Press `p` (`dsh-emacs-session-toggle-pin`) on a top-level session to pin
+or unpin it. Emacs and Web share the server's pin order, newest pin first.
+Use `dsh-emacs-session-pin-display` to control where pins appear.
+
+| Value | Above Recents | Within workspaces and Ungrouped |
+|---|---|---|
+| `'both` (default) | Pinned group | Pins first, with a pushpin |
+| `'group` | Pinned group | Usual update order |
+| `'workspace` | No group | Pins first, with a pushpin |
+| `nil` | No group | Usual update order |
+
+Terminals and frames without SVG support show `PIN` in place of the pushpin.
+The display option leaves server pins and the `p` command intact.
+Pinned disappears when empty. Its sessions keep their workspace rows and
+do not take slots in Recents. With the Pinned group disabled, Recents
+includes pinned sessions in normal update order.
+
+Recents shows the 15 most recently updated eligible sessions by default.
+Set `dsh-emacs-session-recents-limit` to change the count or zero to hide
+Recents. Both shortcut groups prefix titles with `[workspace]`, using the
+directory basename for untitled workspaces or `Ungrouped` for unassigned
+sessions. Set `dsh-emacs-session-recents-show-workspace` to nil to hide the
+prefix. Changes take effect on the next list redraw, including `g`.
+The `w` workspace filter hides both shortcut groups. Both exclude archived
+sessions, subagents, side conversations and blank sessions other than the
+current one. Rows retain their workspace context for `c`, `R` and `M`.
 Subagent expansion is shared between both occurrences of a session.
 
 Workspace and `Ungrouped` groups start expanded by default. Set
 `dsh-emacs-workspaces-collapsed-by-default` to non-nil to start those groups
-collapsed; Recents initially stays expanded. `TAB` or `RET` on any group
+collapsed. Pinned and Recents initially stay expanded. `TAB` or `RET` on any group
 header overrides its fold state. `M-x dsh-emacs-collapse-workspaces` and
-`M-x dsh-emacs-expand-workspaces` fold or unfold every group, including Recents.
+`M-x dsh-emacs-expand-workspaces` fold or unfold every group.
 
 Subagents start collapsed beneath their parent session. `TAB` on a session
 row expands its direct children; repeat on a child to reveal nested children.
@@ -435,12 +453,11 @@ which controls new-session creation only.
 Opening the list from a chat (`M-x dsh-emacs`, `C-c C-l`) puts the cursor on
 that chat's session row, even after switching back from a more recently
 opened chat, and scrolls it into view. `dsh-emacs-session-jump-target` chooses
-the occurrence: `recents` (default) preserves the preference for Recents when
-present, falling back to the canonical workspace or `Ungrouped` session row
-when absent (including when Recents is disabled); `workspace` always selects
-that canonical session row, not the workspace header. For example, set
+which row to select. The default `recents` prefers the Pinned or Recents
+row when present and falls back to the workspace or `Ungrouped` session row.
+The `workspace` setting always selects the latter. Set
 `(setq dsh-emacs-session-jump-target 'workspace)` to return to project context
-even when the session also appears in Recents. This option does not change
+even when the session also appears in a shortcut group. This option does not change
 explicit project-root workspace navigation described above. For a subagent,
 its ancestors and the containing group are expanded.
 When a session sits in a folded group, the group
@@ -553,7 +570,7 @@ an item with attachments while idle reports an error and leaves it queued.
 In the session list, press `m` (`dsh-emacs-session-toggle-unread`) to mark
 an unread session read or leave a reminder on a read session. A blue dot
 indicates an unread completion, a red dot an unread failure. An orange
-running dot takes priority until the turn ends. Recents and workspace
+running dot takes priority until the turn ends. Pinned, Recents and workspace
 rows show the same state.
 
 Emacs acknowledges a completed turn when the end of the transcript is
