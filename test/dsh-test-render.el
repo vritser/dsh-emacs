@@ -2892,5 +2892,417 @@ so the turn owns a foldable activity."
       (should-not opened)
       (should (equal notice "dsh: the notified session is no longer available")))))
 
+;;; workspace/changes: Host summary row
+;;;
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-row ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (let (urls)
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (url callback &optional _missing-404)
+                   (push url urls)
+                   (funcall callback
+                            '((turn . 1) (cwd . "/workspace")
+                              (total . 2) (added . 5) (deleted . 1)
+                              (files . [((path . "a.el") (display . "a.el")
+                                        (added . 3) (deleted . 1))
+                                       ((path . "b.el") (display . "b.el")
+                                        (added . 2) (deleted . 0))]))))))
+        (dsh-emacs-render-event
+         '((type . "assistant/message") (seq . 1)
+           (data . ((turn . 1) (step . 1)
+                    (message . ((content . [((type . "text")
+                                             (text . "closing reply"))])))))))
+        (should-not (string-match-p "Changed files" (buffer-string)))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+        (should-not (string-match-p "Changed files" (buffer-string)))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 3)
+           (data . ((turn . 1) (reason . ((kind . "completed")))))))
+        (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+          (should (= 1 (length urls)))
+          (should (string-match-p
+                   "/api/changes.summary\\?sessionId=sess&seq=2" (car urls)))
+          (should (string-match-p (regexp-quote "Changed files · 2 files  +5 -1") text))
+          (should (string-match-p
+                   (regexp-quote "closing reply\n\n● Changed files") text))
+          (should-not (string-match-p "a\\.el" text)))
+        (let ((full (buffer-string)))
+          (should (memq 'dsh-emacs-tool-icon-face
+                        (ensure-list
+                         (get-text-property (string-match "● Changed files" full)
+                                            'face full))))
+          (should (memq 'dsh-emacs-tool-title-face
+                        (ensure-list
+                         (get-text-property (string-match "Changed files" full)
+                                            'face full)))))
+        (goto-char (point-min))
+        (search-forward "Changed files")
+        (dsh-emacs-ui-toggle-fragment)
+        (let* ((full (buffer-string))
+               (text (buffer-substring-no-properties (point-min) (point-max)))
+               (path (string-match "a\\.el" full))
+               (counts (string-match "+3 -1" full)))
+          (should (string-match-p (regexp-quote "a.el  +3 -1") text))
+          (should (equal '(file . "/workspace/a.el")
+                         (get-text-property path 'dsh-emacs-reference-ref full)))
+          (should (memq 'dsh-emacs-reference-face
+                        (ensure-list (get-text-property path 'face full))))
+          (should (memq 'dsh-emacs-tool-success-face
+                        (ensure-list (get-text-property counts 'face full)))))))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-arrives-after-turn-end ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (let (callback)
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (_url cb &optional _missing-404) (setq callback cb))))
+        (dsh-emacs-render-event
+         '((type . "assistant/message") (seq . 1)
+           (data . ((turn . 1) (step . 1)
+                    (message . ((content . [((type . "text")
+                                             (text . "closing reply"))])))))))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 2)
+           (data . ((turn . 1) (reason . ((kind . "completed")))))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 3) (data . ((turn . 1)))))
+        (should-not (string-match-p "Changed files" (buffer-string)))
+        (funcall callback
+                 '((turn . 1) (cwd . "/workspace")
+                   (total . 1) (added . 2) (deleted . 1)
+                   (files . [((path . "late.el") (display . "late.el")
+                             (added . 2) (deleted . 1))])))))
+    (should (string-match-p (regexp-quote "Changed files · 1 file  +2 -1")
+                            (buffer-substring-no-properties
+                             (point-min) (point-max))))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-missing-or-disabled ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (cl-letf (((symbol-function 'dsh-emacs--http-get)
+               (lambda (_url callback &optional _missing-404) (funcall callback nil))))
+      (dsh-emacs-render-event
+       '((type . "assistant/message") (seq . 1)
+         (data . ((turn . 1) (step . 1)
+                  (message . ((content . [((type . "text")
+                                           (text . "closing reply"))])))))))
+      (dsh-emacs-render-event
+       '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+      (dsh-emacs-render-event
+       '((type . "turn/end") (seq . 3)
+         (data . ((turn . 1) (reason . ((kind . "completed"))))))))
+    (should-not (string-match-p "Changed files" (buffer-string))))
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (let ((dsh-emacs-show-workspace-changes nil)
+          (called nil))
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (&rest _) (setq called t))))
+        (dsh-emacs-render-event
+         '((type . "assistant/message") (seq . 1)
+           (data . ((turn . 1) (step . 1)
+                    (message . ((content . [((type . "text")
+                                             (text . "closing reply"))])))))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 3)
+           (data . ((turn . 1) (reason . ((kind . "completed"))))))))
+      (should-not called)
+      (should-not (string-match-p "Changed files" (buffer-string))))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-superseding-announcement ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (let* ((responses
+            (list '((turn . 1) (cwd . "/workspace")
+                    (total . 1) (added . 3) (deleted . 1)
+                    (files . [((path . "old.el") (display . "old.el")
+                              (added . 3) (deleted . 1))]))
+                  '((turn . 1) (cwd . "/workspace")
+                    (total . 1) (added . 9) (deleted . 2)
+                    (files . [((path . "new.el") (display . "new.el")
+                              (added . 9) (deleted . 2))])))))
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (_url callback &optional _missing-404)
+                   (funcall callback (pop responses)))))
+        (dsh-emacs-render-event
+         '((type . "assistant/message") (seq . 1)
+           (data . ((turn . 1) (step . 1)
+                    (message . ((content . [((type . "text")
+                                             (text . "closing reply"))])))))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 3)
+           (data . ((turn . 1) (reason . ((kind . "completed")))))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 4) (data . ((turn . 1))))))
+      (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+        (should (= 1 (how-many "Changed files" (point-min) (point-max))))
+        (should (string-match-p (regexp-quote "Changed files · 1 file  +9 -2") text))
+        (should (string-match-p
+                 (regexp-quote "closing reply\n\n● Changed files") text))
+        (should-not (string-match-p "old.el" text))))))
+
+
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-reorders-on-new-announcement ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (dsh-emacs-modeline-setup)
+    (let* ((responses
+            (list '((turn . 1) (cwd . "/workspace")
+                    (total . 1) (added . 1) (deleted . 0)
+                    (files . [((path . "old.el") (display . "old.el")
+                              (added . 1) (deleted . 0))]))
+                  '((turn . 1) (cwd . "/workspace")
+                    (total . 1) (added . 9) (deleted . 2)
+                    (files . [((path . "new.el") (display . "new.el")
+                              (added . 9) (deleted . 2))]))))
+            (dsh-emacs-reply-footer-items '(copy)))
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (_url callback &optional _missing-404)
+                   (funcall callback (pop responses)))))
+        (dsh-emacs-render-event
+         '((type . "assistant/message") (seq . 1)
+           (data . ((turn . 1) (step . 1)
+                    (message . ((content . [((type . "text")
+                                             (text . "closing reply"))])))))))
+        (dsh-emacs-render-event
+         '((type . "deliverables/presented") (seq . 4)
+           (data . ((turn . 1) (callId . "c1")
+                    (files . [((path . "delivered.md")
+                              (description . "Delivered"))])))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 5)
+           (data . ((turn . 1) (reason . ((kind . "completed")))))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 6) (data . ((turn . 1))))))
+      (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
+             (changed (string-match "Changed files" text))
+             (delivered (string-match "Deliverables" text)))
+        (should (= 1 (how-many "Changed files" (point-min) (point-max))))
+        (should (string-match-p (regexp-quote "Changed files · 1 file  +9 -2")
+                                text))
+        (should (string-match-p
+                 (regexp-quote
+                  "closing reply\n\n● Deliverables · 1 file\n● Changed files")
+                 text))
+        (should-not (string-match-p "old.el" text))
+        (should (< delivered changed))))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-stay-in-their-turn ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (let ((dsh-emacs-reply-footer-items nil)
+          (dsh-emacs-fold-work-details nil)
+          callback)
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (_url cb &optional _missing-404)
+                   (setq callback cb))))
+        (dsh-emacs-render-event
+         '((type . "turn/start") (seq . 1) (data . ((turn . 1)))))
+        (dsh-emacs-render-event
+         '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 3)
+           (data . ((turn . 1) (reason . ((kind . "interrupted")))))))
+        (dsh-emacs-render-event
+         '((type . "turn/start") (seq . 4) (data . ((turn . 2)))))
+        (dsh-emacs-render-event
+         '((type . "assistant/message") (seq . 5)
+           (data . ((turn . 2) (step . 1)
+                    (message . ((content . [((type . "text")
+                                             (text . "SECOND"))])))))))
+        (dsh-emacs-render-event
+         '((type . "turn/end") (seq . 6)
+           (data . ((turn . 2) (reason . ((kind . "completed"))))))))
+      (funcall callback
+               '((turn . 1) (cwd . "/workspace")
+                 (total . 1) (added . 2) (deleted . 1)
+                 (files . [((path . "first.el") (display . "first.el")
+                           (added . 2) (deleted . 1))]))))
+    (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
+           (changed (string-match "Changed files" text))
+           (second (string-match "SECOND" text)))
+      (should changed)
+      (should second)
+      (should (< changed second)))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-stale-row-not-replayed ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (cl-letf (((symbol-function 'dsh-emacs--http-get)
+               (lambda (_url callback &optional _missing-404)
+                 (funcall callback
+                          '((turn . 1) (cwd . "/workspace")
+                            (total . 1) (added . 2) (deleted . 1)
+                            (files . [((path . "a.el") (display . "a.el")
+                                      (added . 2) (deleted . 1))]))))))
+      (dsh-emacs-render-event
+       '((type . "assistant/message") (seq . 1)
+         (data . ((turn . 1) (step . 1)
+                  (message . ((content . [((type . "text")
+                                           (text . "closing reply"))])))))))
+      (dsh-emacs-render-event
+       '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+      (dsh-emacs-render-event
+       '((type . "turn/end") (seq . 3)
+         (data . ((turn . 1) (reason . ((kind . "completed"))))))))
+    (let ((state (dsh-emacs-render--reply-state 1)))
+      (should (equal 3 (plist-get state :end-seq)))
+      (should-not (plist-get state :changes-pending)))
+    ;; Simulate a trim: the row is gone and the turn's bounds collapsed to
+    ;; the buffer start, but the cached state still has the summary.
+    (dsh-emacs-ui-delete-fragment
+     (dsh-emacs-render--make-namespace) "changes-1")
+    (let ((state (dsh-emacs-render--reply-state 1)))
+      (setf (plist-get state :tail-rows) nil
+            (plist-get state :tail-anchor) (copy-marker (point-min) nil)
+            (plist-get state :tail-end) (copy-marker (point-min) nil)))
+    ;; An empty snapshot batch must not resurrect the pruned row.
+    (dsh-emacs-render-history-events nil)
+    (should-not (string-match-p
+                 "Changed files"
+                 (buffer-substring-no-properties (point-min) (point-max))))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-history ()
+  :tags '(dsh-unit)
+  (dolist (complete '(t nil))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "sess")
+      (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                 (lambda (_url callback &optional _missing-404)
+                   (funcall callback
+                            '((turn . 1) (cwd . "/workspace")
+                              (total . 1) (added . 2) (deleted . 1)
+                              (files . [((path . "replay.el")
+                                        (display . "replay.el")
+                                        (added . 2) (deleted . 1))]))))))
+        (dsh-emacs-render-history-events
+         (delq nil
+               (list
+                (list (cons 'event
+                            '((type . "assistant/message") (seq . 1)
+                              (data . ((turn . 1) (step . 1)
+                                       (message . ((content . [((type . "text")
+                                                                (text . "closing reply"))]))))))))
+                (list (cons 'event
+                            '((type . "workspace/changes") (seq . 2)
+                              (data . ((turn . 1))))))
+                (when complete
+                  (list (cons 'event
+                              '((type . "turn/end") (seq . 3)
+                                (data . ((turn . 1)
+                                         (reason . ((kind . "completed")))))))))))))
+      (should (string-match-p
+               (regexp-quote "Changed files · 1 file  +2 -1")
+               (buffer-substring-no-properties (point-min) (point-max)))))))
+
+(ert-deftest dsh-emacs-test-render-workspace-changes-stays-before-footer ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "sess")
+    (let ((dsh-emacs-reply-footer-items '(copy)))
+      (dsh-emacs-render-event
+       '((type . "assistant/message") (seq . 1)
+         (data . ((turn . 1) (step . 1)
+                  (message . ((content . [((type . "text")
+                                           (text . "closing reply"))])))))))
+      (dsh-emacs-render-event
+       '((type . "turn/end") (seq . 2)
+         (data . ((turn . 1) (reason . ((kind . "completed")))))))
+      (let ((state (dsh-emacs-render--reply-state 1)))
+        (setf (plist-get state :changes-seq) 3
+              (plist-get state :changes-summary)
+              (dsh-protocol-workspace-changes-summary--from-alist
+               '((turn . 1) (cwd . "/workspace")
+                 (total . 1) (added . 1) (deleted . 0)
+                 (files . [((path . "a.el") (display . "a.el")
+                           (added . 1) (deleted . 0))])))
+              (plist-get state :tail-end) (copy-marker (point-max) t))
+        (dsh-emacs-render--flush-changes 1)))
+    (let ((full (buffer-string)))
+      (should (string-match-p "Changed files" full))
+      (should (string-match-p "Copy" full))
+      (should (< (string-match "Changed files" full)
+                 (string-match "Copy" full))))))
+
+(ert-deftest dsh-emacs-test-render-turn-tail-rows-follow-event-sequence ()
+  :tags '(dsh-unit)
+  (dolist (case '((4 . 2) (2 . 4)))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "sess")
+      (dsh-emacs-modeline-setup)
+      (let ((dsh-emacs-reply-footer-items '(copy))
+            (changes-seq (car case))
+            (deliverables-seq (cdr case)))
+        (cl-letf (((symbol-function 'dsh-emacs--http-get)
+                   (lambda (_url callback &optional _missing-404)
+                     (funcall callback
+                              '((turn . 1) (cwd . "/workspace")
+                                (total . 1) (added . 1) (deleted . 0)
+                                (files . [((path . "changed.el")
+                                          (display . "changed.el")
+                                          (added . 1) (deleted . 0))]))))))
+          (dsh-emacs-render-event
+           '((type . "assistant/message") (seq . 1)
+             (data . ((turn . 1) (step . 1)
+                      (message . ((content . [((type . "text")
+                                               (text . "closing reply"))])))))))
+          (dsh-emacs-render-event
+           `((type . "deliverables/presented") (seq . ,deliverables-seq)
+             (data . ((turn . 1) (callId . "c1")
+                      (files . [((path . "delivered.md")
+                                (description . "Delivered"))])))))
+          (dsh-emacs-render-event
+           `((type . "workspace/changes") (seq . ,changes-seq)
+             (data . ((turn . 1)))))
+          (dsh-emacs-render-event
+           '((type . "turn/end") (seq . 5)
+             (data . ((turn . 1) (reason . ((kind . "completed"))))))))
+        (let* ((full (buffer-string))
+               (changed (string-match "Changed files" full))
+               (delivered (string-match "Deliverables" full))
+               (footer (string-match "Copy" full)))
+          (ert-info ((format "turn-tail-order-changes-%s-deliverables-%s"
+                             changes-seq deliverables-seq))
+            (should changed)
+            (should delivered)
+            (should footer)
+            (if (< changes-seq deliverables-seq)
+                (should (< changed delivered))
+              (should (< delivered changed)))
+            (should (< changed footer))
+            (should (< delivered footer))
+            ;; The first tail row owns the group's leading blank.
+            (should (string-match-p
+                     "closing reply\n\n● \\(Changed files\\|Deliverables\\)"
+                     full))))))))
+
 (provide 'dsh-test-render)
 ;;; dsh-test-render.el ends here

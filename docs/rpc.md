@@ -346,6 +346,7 @@ actual handlers at the two tags.
 | HTTP GET/HEAD | `/api/file?path=<absolute>` | S→C | Read one bounded file response by absolute path (regular files only; `content-type` inferred from the extension; §10.2) |
 | HTTP GET | `/api/present.host` | C→S | Deliverable desktop-capability probe: `{name, available, fileManager}` (§10) |
 | HTTP POST | `/api/present.open?sessionId&seq&index` | C→S | Open/reveal a delivered file on the host desktop; args carry `action: 'open'\|'reveal'` (§10) |
+| HTTP GET | `/api/changes.summary?sessionId&seq` | C→S | Host summary for a `workspace/changes` event: `{turn,cwd,total,added,deleted,files:[{path,display,added,deleted,binary?,oversized?}]}`; 404 when no summary (§10.5) |
 | HTTP POST | `/api/session/uploadFileBinary?sessionId[&name]` | C→S | Raw byte upload (`content-type: application/octet-stream`, streaming body); replies `{ok, value:{receiptId, file}}` or `{ok:false, error}` (§4.17) |
 | HTTP GET | `/`, `/assets/*` | S→C | Frontend static assets (public); the root path handles the browser session login exchange (§1.3) |
 
@@ -357,8 +358,9 @@ actual handlers at the two tags.
   `/api/session.export` 400/404/500, the upload route 400/405/415); unary Remote
   and `/$events/result` are always 200 + envelope (including business errors).
 - Only Remote (including `$events/result`), `/api/file`, `/api/session.export`,
-  `/api/present.host`, `/api/present.open`, and `/api/session/uploadFileBinary`
-  are claimed; an unclaimed `/api/*` POST returns **404** (`not found`). Non-POST
+  `/api/present.host`, `/api/present.open`, `/api/changes.summary`, and
+  `/api/session/uploadFileBinary` are claimed; an unclaimed `/api/*` POST
+  returns **404** (`not found`). Non-POST
   RPC paths are likewise 404 (exact routes match by their own method).
 - The default request body limit is **300 MiB** (`DEFAULT_MAX_REQUEST_BODY_BYTES`,
   reserving for base64 inflation of the 200 MiB aggregate image limit + envelope
@@ -2449,8 +2451,13 @@ turn-trigger row (postmortem/159).
 a single `Deliverables · N files` line, collapsed by default (turnTail position;
 expanded, it lists one indented line per path, click to open, with no body
 background; the same path takes the latest description, and `write`/`edit` changes
-are not merged in — their tool cards are already shown). `system/message` is still
-not rendered.
+are not merged in — their tool cards are already shown). A `workspace/changes`
+event announces the Host-recorded summary; the client fetches
+`/api/changes.summary` and renders a collapsed `Changed files · N files` row
+in the turn tail, ordered with Deliverables by the announcing events' sequence
+(the reply footer stays last), with per-file `+A -D` (or `binary`/`oversized`)
+and clickable paths resolved against the summary `cwd`. It fetches no diff
+route. `system/message` is still not rendered.
 
 **Execution feedback**: `assistant/attempt` alone carries no cause. The renderer
 correlates `llm/retry` with the preceding unresolved attempt in the same turn
@@ -2502,10 +2509,10 @@ an offloaded image is shown, the client still renders the block from its
 `attachment` ref (the attachment bytes remain durable); image offload changes
 what the *model* sees, not what the transcript holds.
 
-**0.1.7 additions and the dispatcher**: the two new durable events
-(`developer/message`, `workspace/changes`) likewise have no renderer and fall
-through `dsh-emacs-render-event`'s `_ → nil` default; neither is part of the
-conversation surface a transcript needs. `turn/end` with
+**0.1.7 additions and the dispatcher**: `developer/message` still has no
+renderer and falls through `dsh-emacs-render-event`'s `_ → nil` default;
+`workspace/changes` is consumed and renders the Host's changed-files row
+(§10.5, postmortem/207). `turn/end` with
 `reason.kind === 'forked'` reaches the client only in a fork child's seed prefix,
 where the client already renders seed history without special-casing the closer
 (the turn simply shows as ended). The breaking part of 0.1.7 is **not** in the
@@ -2756,6 +2763,26 @@ body: raw bytes
   against a 0.2.0 host confirmed the stored `name`/`bytes` match what was posted and
   that a forged receipt is refused with `session/attachment-invalid` before the prompt
   is admitted.
+
+### 10.5 Workspace changes (0.1.7)
+
+A `workspace/changes` event (`{turn}`, §7.3) announces that the Host recorded a
+turn's workspace file changes. The summary is served by an authenticated GET
+route and is kept only while the Session lives; a 404 therefore means the
+summary is unavailable (the client shows no row, not an error):
+
+```
+GET /api/changes.summary?sessionId=<id>&seq=<event-seq>
+→ {turn, cwd, total, added, deleted,
+   files: [{path, display, added, deleted, binary?, oversized?}]}
+```
+
+`cwd` is the directory the turn started in; `path` is relative to it and
+`display` is the workspace-relative path web shows. `total` can exceed
+`files.length` when the Host truncates the listing. The web review surface also
+uses `/api/changes.diff` (per-file comparison) and `/api/changes.open` (native
+open); dsh-emacs consumes only the summary and opens the file through its
+reference-file link.
 
 ---
 

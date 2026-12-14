@@ -48,7 +48,7 @@
 ;; propertizes a standalone file path for the deliverables row's link.
 (declare-function dsh-emacs-reference-fontify "dsh-emacs-reference"
                   (string &optional references))
-(declare-function dsh-emacs-reference-file-link "dsh-emacs-reference" (path))
+(declare-function dsh-emacs-reference-file-link "dsh-emacs-reference" (path &optional value))
 
 ;; Defined in dsh-emacs-command.el, loaded by dsh-emacs.el.  Chips the
 ;; catalog-confirmed `/name' gestures of a user message, and re-chips one from
@@ -243,6 +243,15 @@ stopped turns keep their replies visible and their status row non-foldable.
 Active turns stay open.  RET or click toggles a disclosure independently
 of individual cards.  Set to nil and reopen the chat buffer for a flat
 transcript without task or activity disclosures."
+  :type 'boolean
+  :group 'dsh-emacs-render)
+
+(defcustom dsh-emacs-show-workspace-changes t
+  "Whether to show a turn's changed-files row.
+When the Host records workspace changes for a turn it appends a
+`workspace/changes' event; the client fetches the Host's file summary and
+renders a collapsed row at the turn tail.  Set to nil to consume the event
+without fetching or rendering the summary."
   :type 'boolean
   :group 'dsh-emacs-render)
 
@@ -1178,6 +1187,11 @@ requeued id again.")
 
 (defvar dsh-emacs-render--footer-dirty nil
   "Turn numbers changed during the current history batch.")
+
+(defvar dsh-emacs-render--batch-tail-turns nil
+  "Turns with changes/deliverables events in the current history batch.
+Let-bound by `dsh-emacs-render-history-events' so pending tail work cannot
+revisit stale turn state from earlier pages.")
 
 (defvar-local dsh-emacs--command-blocks (make-hash-table :test 'equal)
   "Map from node id to (NS BLOCK-ID LABEL ICON [DONE]) for command rows.
@@ -4169,30 +4183,44 @@ process.  Their final answer, if any, remains outside that outer fold."
     (when overlay (dsh-emacs-ui-delete-work-details overlay)))
   (when-let* ((header (plist-get state :work-header)))
     (dsh-emacs-ui-delete-fragment (car header) (cdr header)))
-  (dolist (key '(:work-start :work-end))
+  (dolist (key '(:work-start :work-end :tail-anchor :tail-end))
     (when-let* ((marker (plist-get state key)))
       (set-marker marker nil)
       (setf (plist-get state key) nil)))
   (setf (plist-get state :work-overlay) nil
         (plist-get state :work-header) nil
-        (plist-get state :activity-overlays) nil))
+        (plist-get state :activity-overlays) nil
+        (plist-get state :tail-rows) nil))
+
+(defun dsh-emacs-render--new-reply-state ()
+  "Return an empty per-turn reply state plist."
+  (list :start-seq nil :start-time nil :end-seq nil
+        :end-time nil :reply-seq nil :text nil :messages nil
+        :work-overlay nil :work-header nil
+        :activity-overlays nil :tool-names nil
+        :end-code nil
+        :changes-seq nil :changes-summary nil :changes-pending nil
+        :deliverables-seq nil
+        :tail-anchor nil :tail-end nil :tail-rows nil))
+
+(defun dsh-emacs-render--reply-state (turn)
+  "Return TURN's reply state, creating an empty entry when absent."
+  (unless dsh-emacs-render--reply-turns
+    (setq dsh-emacs-render--reply-turns (make-hash-table :test 'eql)))
+  (or (gethash turn dsh-emacs-render--reply-turns)
+      (let ((state (dsh-emacs-render--new-reply-state)))
+        (puthash turn state dsh-emacs-render--reply-turns)
+        state)))
 
 (defun dsh-emacs-render--note-reply-event (event &optional start)
   "Merge decoded reply EVENT, with START preceding its rendered content.
 The earliest loaded event bounds visible work even without `turn/start'."
   (when (and event (integerp (dsh-protocol-reply-event-turn event))
              (integerp (dsh-protocol-reply-event-seq event)))
-    (unless dsh-emacs-render--reply-turns
-      (setq dsh-emacs-render--reply-turns (make-hash-table :test 'eql)))
     (let* ((turn (dsh-protocol-reply-event-turn event))
            (seq (dsh-protocol-reply-event-seq event))
            (type (dsh-protocol-reply-event-type event))
-           (state (or (gethash turn dsh-emacs-render--reply-turns)
-                      (list :start-seq nil :start-time nil :end-seq nil
-                            :end-time nil :reply-seq nil :text nil :messages nil
-                            :work-overlay nil :work-header nil
-                            :activity-overlays nil :tool-names nil
-                            :end-code nil))))
+           (state (dsh-emacs-render--reply-state turn)))
       (when (and start (not (equal type "turn/end"))
                  (< seq (or (plist-get state :work-start-seq)
                             most-positive-fixnum)))
@@ -4372,6 +4400,18 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
          (requests (or (plist-get dsh-emacs-render--turn :requests)
                        (list (plist-get dsh-emacs-render--turn :candidate)))))
     (when (integerp turn)
+      (let* ((state (dsh-emacs-render--reply-state turn))
+             (at (or (dsh-emacs-render--input-insert-point) (point-max)))
+             (end-seq (and execution
+                           (dsh-protocol-execution-event-seq execution))))
+        (when (integerp end-seq)
+          (setf (plist-get state :end-seq) end-seq))
+        (dolist (key '(:tail-anchor :tail-end))
+          (when-let* ((old (plist-get state key)))
+            (set-marker old nil)))
+        (setf (plist-get state :tail-anchor) (copy-marker at nil)
+              (plist-get state :tail-end) (copy-marker at nil))
+        (dsh-emacs-render--flush-changes turn))
       (dsh-emacs-render--flush-deliverables turn))
     (setq dsh-emacs-render--turn nil)
     (when execution
@@ -4811,14 +4851,20 @@ before its `turn/end').  Returns the event seq."
                 #'dsh-protocol-deliverables-p
                 #'dsh-protocol-deliverables--from-alist event))
          (turn (dsh-protocol-deliverables-turn view))
-         (files (dsh-protocol-deliverables-files view)))
+         (files (dsh-protocol-deliverables-files view))
+         (seq (dsh-protocol-deliverables-seq view)))
     (when (and (integerp turn) files)
+      (when dsh-emacs-render--footer-batch
+        (cl-pushnew turn dsh-emacs-render--batch-tail-turns))
+      (setf (plist-get (dsh-emacs-render--reply-state turn)
+                       :deliverables-seq)
+            seq)
       (let ((cell (assq turn dsh-emacs-render--turn-deliverables)))
         (if cell
             (setcdr cell (dsh-emacs-render--deliverables-merge
                           (cdr cell) files))
           (push (cons turn files) dsh-emacs-render--turn-deliverables))))
-    (dsh-protocol-deliverables-seq view)))
+    seq))
 
 (defun dsh-emacs-render--deliverable-line (file)
   "Return one deliverables body line for FILE, a (PATH . DESCRIPTION) cell.
@@ -4843,30 +4889,124 @@ transcript text."
              files
              "\n"))
 
+(defun dsh-emacs-render--tail-first-row (rows)
+  "Return the smallest-keyed ROWS entry, or nil."
+  (car (sort (copy-sequence rows) (lambda (a b) (< (car a) (car b))))))
+
+(defun dsh-emacs-render--tail-set-gap (namespace block-id gap)
+  "Set BLOCK-ID's leading tail gap to GAP, preserving its other state."
+  (when-let* ((block (dsh-emacs-ui-find-block namespace block-id)))
+    (when-let* ((state (get-text-property (car block) 'dsh-emacs-ui-state)))
+      (let ((model (copy-alist state)))
+        (setf (map-elt model :padding-above) gap)
+        (dsh-emacs-ui-update-fragment model)))))
+
+(defun dsh-emacs-render--tail-insert (turn key block-id model &optional expanded)
+  "Insert or update TURN's tail row BLOCK-ID, sorted by durable KEY.
+KEY is the sequence of the event that announced the row, so rows follow the
+session log even when a summary arrives late; a nil KEY sorts after keyed
+rows.  A re-announcement with a new sequence moves the row to its new position,
+preserving EXPANDED and the group's leading gap.  The reply footer and the
+turn-tail markers bound the group, so a late row never falls below them."
+  (let* ((namespace (dsh-emacs-render--make-namespace))
+         (state (dsh-emacs-render--reply-state turn))
+         (block (dsh-emacs-ui-find-block namespace block-id))
+         (key (or key most-positive-fixnum))
+         (rows (plist-get state :tail-rows))
+         (old-row (cl-find block-id rows :key #'cdr :test #'equal))
+         (first (dsh-emacs-render--tail-first-row rows))
+         (new-first (or (null first) (< key (car first)))))
+    (cond
+     ((and block old-row (not (equal (car old-row) key)))
+      (let* ((old (get-text-property (car block) 'dsh-emacs-ui-state))
+             (old-expanded (and old
+                                (not (eq (map-elt old :collapsed) t)))))
+        (dsh-emacs-render--tail-forget turn block-id)
+        (dsh-emacs-ui-delete-fragment namespace block-id)
+        (dsh-emacs-render--tail-insert
+         turn key block-id model old-expanded)))
+     (block
+      ;; A re-announcement at the same sequence only replaces the text; keep
+      ;; the group gap and fold state it owns.
+      (when-let* ((old (get-text-property
+                        (car block) 'dsh-emacs-ui-state)))
+        (setf (map-elt model :padding-above)
+              (map-elt old :padding-above)))
+      (dsh-emacs-ui-update-fragment model)
+      (unless old-row
+        (setf (plist-get state :tail-rows)
+              (append rows (list (cons key block-id))))))
+     (t
+      (when new-first
+        (setf (map-elt model :padding-above) t))
+      (let* ((later-rows
+              (cl-remove-if-not (lambda (row) (> (car row) key)) rows))
+             (anchor
+              (or (cl-loop for row in later-rows
+                           for target = (dsh-emacs-ui-find-block
+                                         namespace (cdr row))
+                           when target return (car target))
+                  (when-let* ((footer
+                               (dsh-emacs-ui-find-block
+                                namespace (format "reply-footer-%s" turn))))
+                    (car footer))
+                  (let ((end (plist-get state :tail-end)))
+                    (and (markerp end) (marker-buffer end) end))
+                  (plist-get state :tail-anchor)
+                  (copy-marker (or (dsh-emacs-render--input-insert-point)
+                                   (point-max))
+                               nil))))
+        (let ((advancing (and (markerp anchor)
+                              (eq anchor (plist-get state :tail-end)))))
+          (when advancing
+            (set-marker-insertion-type anchor t))
+          (unwind-protect
+              (dsh-emacs-ui-update-fragment model :insert-before anchor
+                                            :expanded expanded)
+            (when advancing
+              (set-marker-insertion-type anchor nil))))
+        (setf (plist-get state :tail-rows)
+              (append rows (list (cons key block-id))))
+        (when (and new-first first)
+          (dsh-emacs-render--tail-set-gap namespace (cdr first) nil)))))
+    block-id))
+
+(defun dsh-emacs-render--tail-forget (turn block-id)
+  "Drop BLOCK-ID from TURN's registered tail rows.
+When it owned the group's leading blank, the next first row inherits it."
+  (when-let* ((state (and dsh-emacs-render--reply-turns
+                          (gethash turn dsh-emacs-render--reply-turns))))
+    (let* ((rows (plist-get state :tail-rows))
+           (first (dsh-emacs-render--tail-first-row rows))
+           (remaining (cl-remove-if (lambda (row) (equal (cdr row) block-id))
+                                    rows)))
+      (setf (plist-get state :tail-rows) remaining)
+      (when (and first (equal (cdr first) block-id))
+        (when-let* ((new-first (dsh-emacs-render--tail-first-row remaining)))
+          (dsh-emacs-render--tail-set-gap
+           (dsh-emacs-render--make-namespace) (cdr new-first) t))))))
+
 (defun dsh-emacs-render--deliverables-row (turn files)
-  "Render TURN's FILES, a (PATH . DESCRIPTION) list, as one green row.
+  "Build TURN's FILES, a (PATH . DESCRIPTION) list, as one green row.
 A green dot and green title lead the collapsed row (the produced/delivered
 marker, `dsh-emacs-deliverable-dot-face' / `-text-face'); expanding shows one
 indented line per file, with no body background."
   (let ((count (length files)))
-    (dsh-emacs-ui-update-fragment
-     (dsh-emacs-ui-make-fragment
-      :namespace-id (dsh-emacs-render--make-namespace)
-      :block-id (format "deliverables-%s" turn)
-      :label-left (concat
-                   (propertize "● " 'face 'dsh-emacs-deliverable-dot-face)
-                   (propertize
-                    (format "Deliverables · %d file%s" count
-                            (if (= count 1) "" "s"))
-                    'face (dsh-emacs-render--row-label-face
-                           'dsh-emacs-deliverable-text-face)))
-      :body (dsh-emacs-render--deliverables-body files)
-      :style 'minimal
-      :status 'deliverables
-      :header-face (dsh-emacs-render--row-chrome-face
-                    'dsh-emacs-deliverable-text-face))
-     :create-new t :expanded nil
-     :insert-before (dsh-emacs-render--input-insert-point))))
+    (dsh-emacs-ui-make-fragment
+     :namespace-id (dsh-emacs-render--make-namespace)
+     :block-id (format "deliverables-%s" turn)
+     :label-left (concat
+                  (propertize "● " 'face 'dsh-emacs-deliverable-dot-face)
+                  (propertize
+                   (format "Deliverables · %d file%s" count
+                           (if (= count 1) "" "s"))
+                   'face (dsh-emacs-render--row-label-face
+                          'dsh-emacs-deliverable-text-face)))
+     :body (dsh-emacs-render--deliverables-body files)
+     :style 'minimal
+     :status 'deliverables
+     :header-face (dsh-emacs-render--row-chrome-face
+                   'dsh-emacs-deliverable-text-face))))
 
 (defun dsh-emacs-render--flush-deliverables (&optional turn)
   "Render pending deliverables rows and clear them.
@@ -4879,11 +5019,177 @@ is then the tail."
                      (and cell (list cell)))
                  (reverse dsh-emacs-render--turn-deliverables))))
     (dolist (cell cells)
-      (dsh-emacs-render--deliverables-row (car cell) (cdr cell))))
+      (let* ((cell-turn (car cell))
+             (state (dsh-emacs-render--reply-state cell-turn)))
+        (dsh-emacs-render--tail-insert
+         cell-turn (plist-get state :deliverables-seq)
+         (format "deliverables-%s" cell-turn)
+         (dsh-emacs-render--deliverables-row cell-turn (cdr cell))))))
   (if (integerp turn)
       (setq dsh-emacs-render--turn-deliverables
             (assq-delete-all turn dsh-emacs-render--turn-deliverables))
     (setq dsh-emacs-render--turn-deliverables nil)))
+
+;;; ---------------------------------------------------------------------------
+;;; Renderer: workspace/changes (Host-computed changed files)
+;;;
+
+(defun dsh-emacs-render--changes-summary-url (session-id seq)
+  "Return the authenticated summary URL for SESSION-ID's change event SEQ."
+  (format "%s/api/changes.summary?sessionId=%s&seq=%s"
+          (dsh-emacs--server-base-url)
+          (url-hexify-string session-id) seq))
+
+(defun dsh-emacs-render--changes-counts (added deleted)
+  "Return colored +ADDED -DELETED counters for a changed-files row."
+  (concat (propertize (format "+%d" added) 'face 'dsh-emacs-tool-success-face)
+          " "
+          (propertize (format "-%d" deleted) 'face 'dsh-emacs-tool-error-face)))
+
+(defun dsh-emacs-render--changes-file-line (file cwd)
+  "Return one body line for changed FILE listed relative to CWD.
+The display path is clickable with the file's absolute path as the target,
+so a turn that started in another directory still opens the right buffer."
+  (let* ((path (dsh-protocol-changed-file-path file))
+         (display (dsh-protocol-changed-file-display file))
+         (absolute (if (and (stringp cwd) (not (file-name-absolute-p path)))
+                       (expand-file-name path cwd)
+                     path))
+         (link (dsh-emacs-reference-file-link display absolute))
+         (counts (cond
+                  ((dsh-protocol-changed-file-binary file)
+                   (propertize "binary" 'face 'dsh-emacs-muted-face))
+                  ((dsh-protocol-changed-file-oversized file)
+                   (propertize "oversized" 'face 'dsh-emacs-muted-face))
+                  (t
+                   (dsh-emacs-render--changes-counts
+                    (dsh-protocol-changed-file-added file)
+                    (dsh-protocol-changed-file-deleted file))))))
+    (concat "  " link "  " counts)))
+
+(defun dsh-emacs-render--changes-body (files cwd)
+  "Compose the expanded changed FILES as indented, clickable lines."
+  (mapconcat (lambda (file) (dsh-emacs-render--changes-file-line file cwd))
+             files "\n"))
+
+(defun dsh-emacs-render--changes-row (turn summary)
+  "Build TURN's changed-files SUMMARY as a collapsed tail row."
+  (let* ((files (dsh-protocol-workspace-changes-summary-files summary))
+         (total (dsh-protocol-workspace-changes-summary-total summary))
+         (added (dsh-protocol-workspace-changes-summary-added summary))
+         (deleted (dsh-protocol-workspace-changes-summary-deleted summary))
+         (cwd (dsh-protocol-workspace-changes-summary-cwd summary))
+         (label (format "Changed files · %d file%s"
+                        total (if (= total 1) "" "s"))))
+    (dsh-emacs-ui-make-fragment
+     :namespace-id (dsh-emacs-render--make-namespace)
+     :block-id (format "changes-%s" turn)
+     :label-left (concat
+                  (propertize "● " 'face 'dsh-emacs-tool-icon-face)
+                  (propertize label
+                              'face (dsh-emacs-render--row-label-face
+                                     'dsh-emacs-tool-title-face))
+                  "  " (dsh-emacs-render--changes-counts added deleted))
+     :body (dsh-emacs-render--changes-body files cwd)
+     :style 'minimal
+     :status 'changes
+     :header-face (dsh-emacs-render--row-chrome-face
+                   'dsh-emacs-tool-title-face))))
+
+(defun dsh-emacs-render--delete-changes-row (turn)
+  "Remove TURN's changed-files row when the Host has no summary."
+  (let ((block-id (format "changes-%s" turn)))
+    (dsh-emacs-ui-delete-fragment
+     (dsh-emacs-render--make-namespace) block-id)
+    (dsh-emacs-render--tail-forget turn block-id)))
+
+(defun dsh-emacs-render--fetch-changes (turn seq)
+  "Fetch and store TURN's change summary announced by event SEQ."
+  (if (and dsh-emacs-show-workspace-changes
+           (stringp dsh-emacs--buffer-session)
+           (not (string-empty-p dsh-emacs--buffer-session)))
+      (dsh-emacs--http-get
+       (dsh-emacs-render--changes-summary-url dsh-emacs--buffer-session seq)
+       (lambda (value)
+         (when-let* ((state (and dsh-emacs-render--reply-turns
+                                 (gethash turn dsh-emacs-render--reply-turns)))
+                     ((eql seq (plist-get state :changes-seq))))
+           (setf (plist-get state :changes-summary)
+                 (dsh-protocol-workspace-changes-summary--from-alist value)
+                 (plist-get state :changes-pending) nil)
+           (if (and dsh-emacs-show-workspace-changes
+                    (plist-get state :changes-summary)
+                    (dsh-protocol-workspace-changes-summary-files
+                     (plist-get state :changes-summary)))
+               (dsh-emacs-render--flush-changes turn)
+             (dsh-emacs-render--delete-changes-row turn))))
+       t)
+    (when-let* ((state (and dsh-emacs-render--reply-turns
+                            (gethash turn dsh-emacs-render--reply-turns))))
+      (setf (plist-get state :changes-pending) nil))))
+
+(defun dsh-emacs-render--flush-changes (turn)
+  "Render TURN's changed-files row once its summary is available.
+No row is created until the Host serves at least one listed file."
+  (let* ((state (and dsh-emacs-render--reply-turns
+                     (gethash turn dsh-emacs-render--reply-turns)))
+         (summary (plist-get state :changes-summary))
+         (files (and summary
+                     (dsh-protocol-workspace-changes-summary-files summary)))
+         (tail-ready
+          (or (plist-get state :tail-anchor)
+              (plist-get state :tail-end)
+              (dsh-emacs-ui-find-block
+               (dsh-emacs-render--make-namespace)
+               (format "reply-footer-%s" turn)))))
+    (when (and state files tail-ready)
+      (dsh-emacs-render--tail-insert
+       turn (plist-get state :changes-seq) (format "changes-%s" turn)
+       (dsh-emacs-render--changes-row turn summary)))))
+
+(defun dsh-emacs-render--flush-pending-tails ()
+  "Place turn tails cut before `turn/end' in the current history batch.
+Only turns whose changes/deliverables events appeared in this batch are
+visited, so a replay cannot resurrect rows from stale pruned state."
+  (when dsh-emacs-render--reply-turns
+    (dolist (turn (sort (delete-dups
+                         (copy-sequence dsh-emacs-render--batch-tail-turns))
+                        #'<))
+      (when-let* ((state (gethash turn dsh-emacs-render--reply-turns)))
+        (unless (or (plist-get state :end-seq)
+                    (plist-get state :tail-anchor))
+          (let ((at (or (dsh-emacs-render--input-insert-point)
+                        (point-max))))
+            (setf (plist-get state :tail-anchor) (copy-marker at nil)
+                  (plist-get state :tail-end) (copy-marker at nil))))
+        (dsh-emacs-render--flush-changes turn)))))
+
+(defun dsh-emacs-render-workspace-changes (event)
+  "Consume a `workspace/changes' EVENT and fetch its Host summary.
+The latest announcement wins; the summary is fetched asynchronously and
+rendered at the turn tail by `dsh-emacs-render--flush-changes'.  Return the
+event sequence so replay advances."
+  (let* ((view (dsh-protocol--struct
+                #'dsh-protocol-workspace-changes-p
+                #'dsh-protocol-workspace-changes--from-alist event))
+         (seq (and view (dsh-protocol-workspace-changes-seq view)))
+         (turn (and view (dsh-protocol-workspace-changes-turn view))))
+    (when (and (integerp seq) (integerp turn)
+               dsh-emacs-show-workspace-changes)
+      (when dsh-emacs-render--footer-batch
+        (cl-pushnew turn dsh-emacs-render--batch-tail-turns))
+      (let ((state (dsh-emacs-render--reply-state turn)))
+        (when (> seq (or (plist-get state :changes-seq) -1))
+          (setf (plist-get state :changes-seq) seq
+                (plist-get state :changes-summary) nil
+                (plist-get state :changes-pending) t)
+          (condition-case err
+              (dsh-emacs-render--fetch-changes turn seq)
+            (error
+             (setf (plist-get state :changes-pending) nil)
+             (message "Workspace changes unavailable: %s"
+                      (error-message-string err)))))))
+    seq))
 
 (defun dsh-emacs-render-command-label (name &optional _args)
   "Return the display string for slash command NAME.
@@ -5201,6 +5507,8 @@ REFERENCES supplies session links for a replayed user message."
              (setq seq (dsh-emacs-render--note-inbox-splice event)))
             ("deliverables/presented"
              (setq seq (dsh-emacs-render-deliverables event)))
+            ("workspace/changes"
+             (setq seq (dsh-emacs-render-workspace-changes event)))
             (_ nil))
           (unless replacement
             (dsh-emacs-render--note-attempt-outcome execution))
@@ -5243,6 +5551,13 @@ Keep the state needed by running calls and late question answers."
                   (not (gethash (cons (car entry) (cadr entry)) live)))
          (remhash id dsh-emacs--command-blocks)))
      dsh-emacs--command-blocks)))
+
+(defun dsh-emacs-render--tail-state-visible-p (turn)
+  "Return non-nil when TURN still has any rendered tail row or footer."
+  (let ((namespace (dsh-emacs-render--make-namespace)))
+    (or (dsh-emacs-ui-find-block namespace (format "changes-%s" turn))
+        (dsh-emacs-ui-find-block namespace (format "deliverables-%s" turn))
+        (dsh-emacs-ui-find-block namespace (format "reply-footer-%s" turn)))))
 
 (defun dsh-emacs-render--trim-buffer ()
   "Trim old transcript content when the buffer exceeds `dsh-emacs-max-buffer-size'.
@@ -5303,10 +5618,25 @@ draft.  The size limit is soft in all three cases."
                (dsh-emacs-render--release-work-details state))
              (when (and (plist-get state :end-seq)
                         (null (plist-get state :work-start))
+                        (not (plist-get state :changes-pending))
+                        (not (dsh-emacs-render--tail-state-visible-p turn))
                         (or (null (plist-get state :reply-seq))
                             (not (text-property-any
                                   (point-min) (point-max) 'dsh-emacs-message-seq
                                   (plist-get state :reply-seq)))))
+               (remhash turn dsh-emacs-render--reply-turns))
+             (when (and (null (plist-get state :work-start))
+                        (not (plist-get state :changes-pending))
+                        (let ((anchor (plist-get state :tail-anchor)))
+                          (or (and anchor (<= anchor (point-min)))
+                              (and (null anchor)
+                                   (plist-get state :end-seq))))
+                        (or (null (plist-get state :reply-seq))
+                            (not (text-property-any
+                                  (point-min) (point-max) 'dsh-emacs-message-seq
+                                  (plist-get state :reply-seq))))
+                        (not (dsh-emacs-render--tail-state-visible-p turn)))
+               (dsh-emacs-render--release-work-details state)
                (remhash turn dsh-emacs-render--reply-turns)))
            dsh-emacs-render--reply-turns))
         (dsh-emacs-render--prune-cards)))))
@@ -5355,6 +5685,7 @@ snapshot cursor on return and cannot recover a dropped tail."
          (entries (if (vectorp events) (append events nil) events))
          (dsh-emacs-render--footer-batch (current-buffer))
          (dsh-emacs-render--footer-dirty nil)
+         (dsh-emacs-render--batch-tail-turns nil)
          (dsh-emacs--history-page before-seq)
          (refs-map (dsh-emacs-render--recall-refs-by-message-seq entries))
          (rendered 0))
@@ -5391,13 +5722,14 @@ snapshot cursor on return and cannot recover a dropped tail."
                              dsh-emacs-render--reply-turns)
                     (maphash
                      (lambda (_turn state)
-                       (dolist (key '(:work-start :work-end))
+                       (dolist (key '(:work-start :work-end :tail-anchor))
                          (when-let* ((marker (plist-get state key))
                                      ((= marker dsh-emacs--history-insert-marker)))
                            (push marker work-boundaries)
                            (set-marker-insertion-type marker t))))
                      dsh-emacs-render--reply-turns))
                   (dolist (entry entries) (consume entry))
+                  (dsh-emacs-render--flush-pending-tails)
                   (dsh-emacs-render--flush-deliverables))
               (dolist (marker work-boundaries)
                 (set-marker-insertion-type marker nil))
@@ -5407,6 +5739,7 @@ snapshot cursor on return and cannot recover a dropped tail."
         (cl-loop for entry in entries for n from 1
                  do (consume entry)
                  when (zerop (% n 5)) do (sit-for 0))
+        (dsh-emacs-render--flush-pending-tails)
         (dsh-emacs-render--flush-deliverables)))
     (dolist (turn dsh-emacs-render--footer-dirty)
       (let ((state (gethash turn dsh-emacs-render--reply-turns)))

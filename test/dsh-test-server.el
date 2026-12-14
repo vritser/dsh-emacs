@@ -1380,6 +1380,35 @@
 ;; cannot tell that the token changed, so it keeps sending the dead cookie and
 ;; every RPC 401s until Emacs restarts. On a "401 carrying our cookie" it should
 ;; clear the cache (the next call mints again / asks again).
+(ert-deftest dsh-emacs-test-server-http-get-quiet-on-404 ()
+  :tags '(dsh-unit)
+  (let (messages value)
+    (cl-letf (((symbol-function 'dsh-emacs--server-capture-owner)
+               (lambda () (cons 1 "http://example.test")))
+              ((symbol-function 'dsh-emacs--server-current-p)
+               (lambda (&rest _) t))
+              ((symbol-function 'dsh-emacs--server-auth-header)
+               (lambda (&optional _) nil))
+              ((symbol-function 'url-retrieve)
+               (lambda (_url callback &rest _)
+                 (with-temp-buffer
+                   (insert "HTTP/1.1 404 Not Found\r\n\r\n")
+                   (funcall callback '(:error (error http 404))))))
+              ((symbol-function 'message)
+               (lambda (format-string &rest args)
+                 (push (apply #'format format-string args) messages))))
+      (dsh-emacs--http-get "http://example.test/api/changes.summary"
+                           (lambda (result) (setq value result))
+                           t))
+    (should-not value)
+    (should-not messages)))
+
+(ert-deftest dsh-emacs-test-server-http-not-found-p-detects-404 ()
+  :tags '(dsh-unit)
+  (should (dsh-emacs--http-not-found-p '(error http 404)))
+  (should-not (dsh-emacs--http-not-found-p '(error http 401)))
+  (should-not (dsh-emacs--http-not-found-p nil)))
+
 (ert-deftest dsh-emacs-test-server-auth-http-401-p-detects-http-401 ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--server-auth-cookie "dsh-auth-STALE=v1.old"))

@@ -1540,5 +1540,49 @@
       (should (equal 3 (nth 1 (car (dsh-protocol-history-human-rounds
                                     records))))))))
 
+(ert-deftest dsh-emacs-test-protocol-workspace-changes ()
+  :tags '(dsh-unit)
+  (let ((event (dsh-protocol-workspace-changes--from-alist
+                '((type . "workspace/changes") (seq . 9)
+                  (data . ((turn . 3)))))))
+    (should (= 9 (dsh-protocol-workspace-changes-seq event)))
+    (should (= 3 (dsh-protocol-workspace-changes-turn event))))
+  (should-not (dsh-protocol-workspace-changes--from-alist
+               '((type . "workspace/changes") (data . ((turn . "3"))))))
+  (should-not (dsh-protocol-workspace-changes--from-alist
+               '((type . "deliverables/presented") (data . ((turn . 3))))))
+  (let* ((alist '((turn . 3) (cwd . "/workspace")
+                  (total . 2) (added . 5) (deleted . 1)
+                  (files . [((path . "a.el") (display . "a.el")
+                            (added . 3) (deleted . 1))
+                           ((path . "b.bin") (display . "b.bin")
+                            (added . 0) (deleted . 0) (binary . t))])))
+         (summary (dsh-protocol-workspace-changes-summary--from-alist alist))
+         (files (dsh-protocol-workspace-changes-summary-files summary)))
+    (should (= 3 (dsh-protocol-workspace-changes-summary-turn summary)))
+    (should (equal "/workspace"
+                   (dsh-protocol-workspace-changes-summary-cwd summary)))
+    (should (= 5 (dsh-protocol-workspace-changes-summary-added summary)))
+    (should (= 2 (length files)))
+    (should (equal "a.el" (dsh-protocol-changed-file-path (car files))))
+    (should (dsh-protocol-changed-file-binary (cadr files))))
+  (should (dsh-protocol-workspace-changes-summary--from-alist
+           '((turn . 3) (cwd . "/w") (total . 0) (added . 0) (deleted . 0)
+             (files . []))))
+  (should-not (dsh-protocol-workspace-changes-summary--from-alist
+               '((turn . 3) (cwd . "/w") (total . 1) (added . 1) (deleted . 0)
+                 (files . [((path . "a") (display . "a")
+                            (added . -1) (deleted . 0))]))))
+  (should-not (dsh-protocol-workspace-changes-summary--from-alist
+               '((turn . 3) (cwd . "/w") (total . 1) (added . 1) (deleted . 0)
+                 (files . ["not-a-file"]))))
+  (let ((summary
+         (dsh-protocol-workspace-changes-summary--from-alist
+          (dsh-protocol-read-json
+           "{\"turn\":3,\"cwd\":\"/w\",\"total\":1,\"added\":1,\"deleted\":0,\"files\":[{\"path\":\"a\",\"display\":\"a\",\"added\":1,\"deleted\":0,\"binary\":false}]}"))))
+    (should summary)
+    (should-not (dsh-protocol-changed-file-binary
+                 (car (dsh-protocol-workspace-changes-summary-files summary))))))
+
 (provide 'dsh-test-protocol)
 ;;; dsh-test-protocol.el ends here

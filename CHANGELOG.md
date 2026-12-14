@@ -32,6 +32,11 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **See a turn's changed files.** When the Host recorded workspace changes,
+  the turn tail shows a collapsed `Changed files · N files  +A -D` row with
+  clickable paths and per-file counts. `dsh-emacs-show-workspace-changes`
+  disables the fetch and row.
+  (rationale: [postmortem/207](postmortem/207-workspace-changes-row.md))
 - **Pin sessions across Emacs and Web.** Press `p` on a top-level session.
   Pins appear above Recents and first in their workspaces by default.
   `dsh-emacs-session-pin-display` lets you show either view, both or neither.

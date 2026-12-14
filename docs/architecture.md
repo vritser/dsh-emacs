@@ -852,6 +852,12 @@ protocol field changes stay in the decoder. Covered payloads:
   and normalizes absent descriptions. The renderer owns merging declarations,
   last-description-wins behavior, links and deferred turn-tail placement.
   See [133](../postmortem/133-title-and-deliverables-boundaries.md).
+- `workspace/changes` → `dsh-protocol-workspace-changes` (seq, turn); the Host
+  summary fetched from `/api/changes.summary` → `dsh-protocol-workspace-changes-summary`
+  (turn, cwd, total, counts, changed files). The server owns the authenticated
+  GET; the renderer owns the per-turn announcement state, fetch-once cache,
+  turn-tail marker and `Changed files` row. A summary without listed files
+  renders nothing. See [207](../postmortem/207-workspace-changes-row.md).
 - `tool/call` data → `dsh-protocol-tool-call` (name, call-id, arguments).
   The renderer decodes once, then selects a Plan card, todo snapshot, hidden
   call or ordinary tool card. Protocol decoders interpret tool arguments and
@@ -1105,12 +1111,12 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `userQuestions/answer` | Answer a timed question whose foreground window closed (dsh 0.2.0), args `{agentId, callId, answer}`; `dsh-emacs-events-open-stream`/`-close-stream` carry the matching `userQuestions/attachWait` claim |
 
 Feature modules require the server module for `dsh-emacs--rpc-request`,
-`dsh-emacs--rpc-async` and binary `dsh-emacs--http-post`; these functions no
-longer depend on loading the entry point. Protocol owns the migrated endpoint
-arguments and JSON envelopes described above; feature owners retain command
-policy and callbacks. The server normalizes UTF-8 response bodies and reads JSON
-through protocol; `dsh-protocol-rpc-result--from-alist` still owns RPC versus
-upload envelopes.
+`dsh-emacs--rpc-async`, binary `dsh-emacs--http-post` and the authenticated
+read-only `dsh-emacs--http-get`; these functions no longer depend on loading
+the entry point. Protocol owns the migrated endpoint arguments and JSON
+envelopes described above; feature owners retain command policy and callbacks.
+The server normalizes UTF-8 response bodies and reads JSON through protocol;
+`dsh-protocol-rpc-result--from-alist` still owns RPC versus upload envelopes.
 
 The server also supplies authentication headers. HTTP requests leave Basic
 credentials in URL userinfo for the URL library and add the package-owned
@@ -1437,7 +1443,9 @@ refresh (`C-c C-r`):
    their sequence. An absent or blank Plan document uses an ordinary card.
 5. **tool/result** → `dsh-emacs-render-tool-result`: updates the existing tool card (success/error state). `create_goal` / `get_goal` / `update_goal` settle into dsh web's goal card (`dsh-emacs-render--goal-card-body`): objective summary, State / Rounds, and the blocker message while blocked.
 6. **turn/start** / **turn/end** → `dsh-emacs-render-turn-start/end` track
-   the turn boundary. The end flushes deliverables and displays any model error.
+   the turn boundary. The end flushes the changed-files and deliverables rows
+   in event-sequence order (the reply footer stays last), displays any model
+   error, and leaves a tail anchor for a late `workspace/changes` summary.
 
 `dsh-emacs-protocol.el` decodes retry, compaction, turn-ending and
 `agent/inbox/spliced` facts. The renderer uses inbox claims for turn-trigger

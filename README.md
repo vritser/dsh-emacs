@@ -121,6 +121,9 @@ the conversation rail or spacing into the destination.
 thinking header, or press `RET` on it, to expand it. A successful
 `apply_patch` with recorded changes shows the file path or file count.
 Expand it to review the changes by file and see the line totals.
+When the Host recorded workspace changes for a turn, a collapsed **Changed
+files · N files** row follows the reply; expand it for clickable paths and
+line counts. Set `dsh-emacs-show-workspace-changes` to nil to hide it.
 Once a turn ends,
 continuous thinking and tool cards between replies fold into activity summaries
 such as **Read files and ran commands**. Replies stay outside these groups.

@@ -137,6 +137,12 @@ diffs are enabled and the summary contains files, not tool counts. Headings are
 visible; only more than four gets a show-all/collapse toggle. Heading/row clicks
 open diff review, not disclosure. `Edited 4 files` is not an activity summary.
 
+dsh-emacs renders the same Host summary as a collapsed `Changed files · N
+files` turn-tail row in announcement order (postmortem/207). Its body lists one
+clickable path per file with line counts (or `binary`/`oversized`), and a click
+opens the file rather than a diff review. The row fetches only
+`/api/changes.summary`; no diff route or hover preview is used.
+
 Chat source modules: `presentation-policy`, `chat-settings`, `stores`,
 `chat/ChatNodeSeat`, `ChatGroupSeat`, `TurnProcessNodeView`, `use-disclosure`,
 `ReasoningRow`, `step-process` (`processTitle`), and `conversation-nodes/` modules
@@ -153,5 +159,5 @@ Chat source modules: `presentation-policy`, `chat-settings`, `stores`,
 - Summaries count decoded `tool/call` identities, not PTC-only child tools.
 - Existing attempt diagnostics/non-tool cards remain; not all Web Nodes are reproduced.
 - Final-answer boundaries use text replies; image-only projection is not added.
-- The Host-backed `ChangedFiles` card is not implemented in this change;
-  existing deliverables behavior is unchanged.
+- The Host-backed `ChangedFiles` row is implemented (postmortem/207), but it
+  has no diff review pane or hover preview; a click opens the file.

@@ -222,6 +222,75 @@ to the renderer.  SEQ advances replay even when no file is usable."
   seq turn files)
 
 ;; ---------------------------------------------------------------------------
+;; Workspace changes announced by a turn
+;; ---------------------------------------------------------------------------
+
+(cl-defstruct (dsh-protocol-workspace-changes
+               (:constructor dsh-protocol--make-workspace-changes))
+  "A `workspace/changes' event announcing one turn's recorded changes."
+  seq turn)
+
+(defun dsh-protocol-workspace-changes--from-alist (event)
+  "Decode a `workspace/changes' EVENT, or return nil for other event types.
+Only the announcing sequence and turn are on the wire; the Host serves the
+summary by sequence through `/api/changes.summary'."
+  (when (equal (dsh-protocol--field 'type event) "workspace/changes")
+    (let ((turn (dsh-protocol--field 'turn (dsh-protocol--field 'data event))))
+      (when (and (integerp turn) (> turn 0))
+        (dsh-protocol--make-workspace-changes
+         :seq (dsh-protocol--field 'seq event)
+         :turn turn)))))
+
+(cl-defstruct (dsh-protocol-changed-file
+               (:constructor dsh-protocol--make-changed-file))
+  "One file in a turn's Host-computed workspace changes summary."
+  path display added deleted binary oversized)
+
+(defun dsh-protocol-changed-file--from-alist (alist)
+  "Decode one changed-file ALIST; nil when malformed."
+  (when (consp alist)
+    (let ((path (dsh-protocol--field 'path alist))
+          (display (dsh-protocol--field 'display alist))
+          (added (dsh-protocol--field 'added alist))
+          (deleted (dsh-protocol--field 'deleted alist))
+          (binary (dsh-protocol--field 'binary alist))
+          (oversized (dsh-protocol--field 'oversized alist)))
+      (when (and (stringp path) (not (string-empty-p path))
+                 (stringp display) (not (string-empty-p display))
+                 (integerp added) (>= added 0)
+                 (integerp deleted) (>= deleted 0)
+                 (memq binary '(nil t :json-false))
+                 (memq oversized '(nil t :json-false)))
+        (dsh-protocol--make-changed-file
+         :path path :display display :added added :deleted deleted
+         :binary (eq binary t) :oversized (eq oversized t))))))
+
+(cl-defstruct (dsh-protocol-workspace-changes-summary
+               (:constructor dsh-protocol--make-workspace-changes-summary))
+  "The Host summary for one `workspace/changes' event."
+  turn cwd total added deleted files)
+
+(defun dsh-protocol-workspace-changes-summary--from-alist (value)
+  "Decode the `/api/changes.summary' VALUE; nil when malformed.
+FILES may be empty; the renderer hides a summary without listed files."
+  (let* ((turn (dsh-protocol--field 'turn value))
+         (cwd (dsh-protocol--field 'cwd value))
+         (total (dsh-protocol--field 'total value))
+         (added (dsh-protocol--field 'added value))
+         (deleted (dsh-protocol--field 'deleted value))
+         (raw (dsh-protocol--list (dsh-protocol--field 'files value)))
+         (files (mapcar #'dsh-protocol-changed-file--from-alist raw)))
+    (when (and (integerp turn) (> turn 0)
+               (stringp cwd)
+               (integerp total) (>= total 0)
+               (integerp added) (>= added 0)
+               (integerp deleted) (>= deleted 0)
+               (cl-every #'identity files))
+      (dsh-protocol--make-workspace-changes-summary
+       :turn turn :cwd cwd :total total :added added :deleted deleted
+       :files files))))
+
+;; ---------------------------------------------------------------------------
 ;; Provider configuration (settings, llm directory and credentials)
 ;; ---------------------------------------------------------------------------
 

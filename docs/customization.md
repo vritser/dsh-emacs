@@ -54,6 +54,12 @@ This applies to live completion and loaded history, independently of
 `dsh-emacs-reply-footer-items`. Reconnects and older-page loads preserve manual
 expansion. Completed tasks also fold a partially loaded tail: the loaded work
 bounds the disclosure, and older pages extend it without resetting your choice.
+When the Host recorded workspace changes for the turn, a collapsed
+**Changed files · N files  +A -D** row appears in the turn tail; its order
+against Deliverables follows the announcing events' sequence.
+Expanding it lists each path with its line counts; the path opens the file.
+Set `dsh-emacs-show-workspace-changes` to nil to consume the announcement
+without fetching or showing the row.
 Failed and stopped turns show non-foldable **Failed** / **Stopped** status
 rows without elapsed time. Mid-turn input also prevents whole-turn folding.
 In these cases all replies remain visible, while contiguous thinking/tool cards
@@ -116,6 +122,7 @@ The most commonly used options, straight in your config:
 (setq dsh-emacs-show-thinking t)                   ; show thinking content in the Think rows (on by default; nil = hide, unlike dsh web)
 (setq dsh-emacs-thinking-style 'expand)            ; live thinking: expand = stream the body then fold (default); inline = dsh web's compact collapsed row with a running paragraph preview
 (setq dsh-emacs-show-tool-calls t)                 ; show tool calls
+(setq dsh-emacs-show-workspace-changes t)          ; show the Host's changed-files row after a turn (nil = hide)
 (setq dsh-emacs-stream-markdown-limit 8192)        ; pending characters before idle formatting; nil = synchronous
 (setq dsh-emacs-default-cwd default-directory)     ; fallback working directory for new sessions (interactive ones use the current buffer's default-directory first)
 (setq dsh-emacs-new-session-auto-project t)        ; auto-detect the Emacs project of the working directory and place new sessions in its workspace (nil = always start in CWD)

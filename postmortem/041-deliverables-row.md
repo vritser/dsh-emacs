@@ -1,5 +1,7 @@
 # 041 — The turn-tail deliverables row
 
+Status: Superseded by [207](207-workspace-changes-row.md).
+
 ## Background
 
 A successful `present` call appends the durable Session event

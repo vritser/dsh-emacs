@@ -312,7 +312,8 @@ two-space gap."
 (cl-defun dsh-emacs-ui-make-fragment (&key (namespace-id "global") (block-id "1")
                                            label-left label-right body footer
                                            (style 'rounded) status
-                                           header-face body-face non-foldable padding)
+                                           header-face body-face non-foldable padding
+                                           padding-above)
   "Create a complete fragment snapshot as an alist.
 NAMESPACE-ID and BLOCK-ID identify the block.  LABEL-LEFT, LABEL-RIGHT,
 BODY and FOOTER may be nil to clear their content on update.  FOOTER
@@ -323,7 +324,7 @@ indicator); BODY-FACE styles the expanded body only.  There is no
 whole-block face.  Both merge after embedded text faces, preserving icon
 and body styling.  NON-FOLDABLE disables folding.  Updates preserve the
 user's fold state.  PADDING adds a blank line above and below the fragment,
-including when collapsed.
+including when collapsed.  PADDING-ABOVE adds only the leading blank.
 BODY may also be a zero-argument function returning a string or nil.  It
 must capture immutable inputs and only format text in the current buffer.
 Minimal collapsed fragments defer this function until expansion; other
@@ -343,7 +344,8 @@ that would copy the function and defeat the identity the cache relies on."
         (cons :header-face header-face)
         (cons :body-face body-face)
         (cons :non-foldable non-foldable)
-        (cons :padding padding)))
+        (cons :padding padding)
+        (cons :padding-above padding-above)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Internal helpers
@@ -631,14 +633,17 @@ WIDTH, when supplied, is the body width already measured by the caller."
                   (dsh-emacs-ui--body-region body width style))))
          (body-text (when lines (concat (mapconcat #'identity lines "\n") "\n")))
          (footer (map-elt model :footer))
-         (padding (if (map-elt model :padding) "\n" ""))
-         (offset (length padding))
-         (text (concat padding header body-text
+         (padding-above (if (or (map-elt model :padding)
+                                (map-elt model :padding-above))
+                            "\n" ""))
+         (padding-below (if (map-elt model :padding) "\n" ""))
+         (offset (length padding-above))
+         (text (concat padding-above header body-text
                        (when footer
                          (concat (dsh-emacs-ui--body-line footer width style) "\n"))
                        (unless (eq style 'minimal)
                          (concat (dsh-emacs-ui--bottom-border style width) "\n"))
-                       padding)))
+                       padding-below)))
     ;; Snapshots must not alias mutable strings owned by the caller.
     (dolist (key '(:namespace-id :block-id :label-left :label-right :body :footer))
       (when (stringp (map-elt state key))
@@ -791,7 +796,8 @@ Rendering completes before editing; failed replacements roll back and signal."
                                      (goto-char insert-before)
                                      (beginning-of-line)
                                      (dsh-emacs-ui--consume-blanks-above
-                                      (unless (map-elt model :padding)
+                                      (unless (or (map-elt model :padding)
+                                                  (map-elt model :padding-above))
                                         (dsh-emacs-ui--blank-above-preserve))))
                                  (goto-char (point-max))
                                  (unless (or (bobp)

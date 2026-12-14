@@ -239,6 +239,18 @@ for no added meaning (see
   lines, or the Host's failure message) as indented rows.  The argument JSON
   is never repeated.  The turn-tail Deliverables row still lists the same
   paths with their descriptions and clickable links.
+- **Changed files is a Host-backed turn-tail row** (web `ChangedFiles`): when
+  the turn's `workspace/changes` event has a served summary, the tail shows a
+  collapsed `● Changed files · N files  +A -D` row in the turn tail, ordered
+  with Deliverables by the announcing events (the reply footer stays last).
+  Expanding lists one indented clickable path per file with its counts (or
+  `binary`/`oversized`); the dot uses the tool-icon face, the title the bold
+  tool-title face and the counters the success/error faces. Tail rows form one
+  group: the earliest row by event sequence owns a leading blank, later rows
+  stay flush, and the reply footer keeps its own gap. A superseding
+  announcement moves the row to its new sequence position. Paths use the
+  reference-file link with the summary `cwd` as the resolved target. There is
+  no diff pane or hover preview; the row opens the file.
 - **Background-job rows expand into a job card** (this client's own model; web
   keeps these generic): a `job_output` row shows the job's output as body rows
   and renders the Host's trailing `[status: …]` line as a footer in the face

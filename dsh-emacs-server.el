@@ -577,6 +577,10 @@ request can mint a fresh cookie after an external server restart."
   "Non-nil when ERR is the `url' HTTP 401 error (`(error http 401)')."
   (and (listp err) (numberp (nth 2 err)) (equal (nth 2 err) 401)))
 
+(defun dsh-emacs--http-not-found-p (err)
+  "Non-nil when ERR is the `url' HTTP 404 error (`(error http 404)')."
+  (and (listp err) (equal (nth 2 err) 404)))
+
 (defun dsh-emacs--server-auth-token-from-url (url)
   "Return the `token' query value in URL, or nil.
 Lets a user point `dsh-emacs-base-url' at the exact URL dsh printed
@@ -1070,6 +1074,63 @@ pending writes block disconnect.  Stop alone still settles expired responses."
       (condition-case err
           (setq response (url-retrieve url #'received nil t t))
         ((error quit) (release) (signal (car err) (cdr err)))))))
+
+(defun dsh-emacs--http-get (url callback &optional missing-404)
+  "GET URL with the current dsh authentication and decode JSON for CALLBACK.
+CALLBACK runs in the calling buffer with the decoded value, or nil after a
+transport, HTTP or JSON failure.  MISSING-404 treats a 404 as an absent
+resource instead of a server error, so optional reads stay quiet.
+Read-only host routes do not enter the RPC request tracker; a completed
+response is dropped when the connection changed."
+  (let* ((owner (dsh-emacs--server-capture-owner))
+         (base (cdr owner))
+         (origin (current-buffer))
+         (headers (dsh-emacs--server-auth-header))
+         (cookie (cdr (assoc "Cookie" headers)))
+         (url-request-noninteractive t)
+         (url-request-method "GET")
+         (url-request-extra-headers headers)
+         (url-request-data nil))
+    (unless (dsh-emacs--server-current-p (car owner) base)
+      (user-error "dsh request cancelled during authentication"))
+    (cl-labels
+        ((deliver (value)
+           (when (and (buffer-live-p origin)
+                      (dsh-emacs--server-current-p (car owner) base))
+             (with-current-buffer origin
+               (funcall callback value))))
+         (received (status)
+           (let ((response (current-buffer))
+                 value)
+             (unwind-protect
+                 (let ((err (plist-get status :error)))
+                   (cond
+                    ((and err missing-404
+                          (dsh-emacs--http-not-found-p err))
+                     nil)
+                    (err
+                     (when (dsh-emacs--server-auth-http-401-p err)
+                       (dsh-emacs--server-auth-maybe-expire base cookie))
+                     (message "HTTP GET error: %S%s" status
+                              (dsh-emacs--http-error-hint err)))
+                    (t
+                     (condition-case problem
+                         (progn
+                           (goto-char (point-min))
+                           (re-search-forward "^$")
+                           (delete-region (point) (point-min))
+                           (setq value (dsh-emacs--decode-response-body)))
+                       (error
+                        (message "HTTP GET response error: %s"
+                                 (error-message-string problem)))))))
+               (when (buffer-live-p response)
+                 (kill-buffer response))
+               (deliver value)))))
+      (condition-case err
+          (url-retrieve url #'received nil t t)
+        ((error quit)
+         (message "HTTP GET startup error: %s" (error-message-string err))
+         (deliver nil))))))
 
 (defun dsh-emacs--rpc-cache-read (method params callback)
   "Settle a cache read even if its origin disappears or startup fails.

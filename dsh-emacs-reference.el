@@ -1178,13 +1178,13 @@ when the message is sent — so it carries a help-echo but no keymap or
      str)
     str))
 
-(defun dsh-emacs-reference-file-link (path)
+(defun dsh-emacs-reference-file-link (path &optional value)
   "Return PATH propertized as a clickable file reference for display.
-RET / mouse-1 opens the file resolved against the session working directory
-(see `dsh-emacs-reference--open-ref').  A non-string or empty PATH is returned
-unchanged."
+RET / mouse-1 opens VALUE (default PATH) resolved against the session working
+directory (see `dsh-emacs-reference--open-ref').  A non-string or empty PATH
+is returned unchanged."
   (if (and (stringp path) (not (string-empty-p path)))
-      (dsh-emacs-reference--propertize-span path 'file path)
+      (dsh-emacs-reference--propertize-span path 'file (or value path))
     (or path "")))
 
 (defun dsh-emacs-reference-fontify (string &optional references)
