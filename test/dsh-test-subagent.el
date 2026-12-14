@@ -387,7 +387,7 @@
               ((symbol-function 'dsh-emacs-server-ensure)
                (lambda () (error "External child must not connect")))
               ((symbol-function 'completing-read)
-               (lambda (&rest _) "Remote [external]")))
+               (lambda (&rest _) "Remote")))
       (dsh-emacs-subagent-apply
        "parent" (dsh-protocol-subagent-baseline--from-alist
                  '((asOfSeq . 1)
@@ -423,14 +423,31 @@
                (lambda (parent entry &optional other-window)
                  (setq opened (list parent (dsh-protocol-subagent-entry-id entry) other-window))))
               ((symbol-function 'completing-read)
-               (lambda (_prompt table &rest _args)
+               (lambda (prompt table &rest _args)
                  (let ((candidates (all-completions "" table)))
                    (ert-info ((format "%s" "subagent-picker-distinguishes-duplicate-labels"))
-                     (should (equal candidates '("Same [a]" "Same [b]"))))
-                   (ert-info ((format "%s" "subagent-picker-annotation-shows-mode-and-activity"))
-                     (should (equal (funcall (plist-get completion-extra-properties :annotation-function)
-                                             "Same [b]")
-                                    "  continuable  unknown")))
+                     (should (equal candidates '("Same [a]" "Same [b]")))
+                     (should (equal prompt "Subagent: ")))
+                   (ert-info ((format "%s" "subagent-picker-annotation-hides-continuable-mode"))
+                     (should (equal (substring-no-properties
+                                     (funcall (plist-get completion-extra-properties
+                                                         :annotation-function)
+                                              "Same [b]"))
+                                    "  ? unknown")))
+                   (ert-info ((format "%s" "subagent-picker-annotation-shows-read-only-mode"))
+                     (should (equal (substring-no-properties
+                                     (funcall (plist-get completion-extra-properties
+                                                         :annotation-function)
+                                              "Same [a]"))
+                                    "  ? unknown  one-shot")))
+                   (ert-info ((format "%s" "subagent-picker-affixation-marks-activity"))
+                     (let ((row (car (funcall (plist-get completion-extra-properties
+                                                          :affixation-function)
+                                               '("Same [b]")))))
+                       (should (equal (substring-no-properties (nth 0 row)) "Same [b]"))
+                       (should (equal (substring-no-properties (nth 1 row)) "? "))
+                       (should (equal (substring-no-properties (nth 2 row))
+                                      "  unknown"))))
                    "Same [b]"))))
       (with-temp-buffer
         (setq-local dsh-emacs--buffer-session "direct-parent")
@@ -460,8 +477,8 @@
                   ((symbol-function 'completing-read)
                    (lambda (_prompt table &rest _args)
                      (ert-info ((format "%s" "subagent-picker-lists-only-current-parents-children"))
-                       (should (equal (all-completions "" table) '("Nested [grandchild]"))))
-                     "Nested [grandchild]")))
+                       (should (equal (all-completions "" table) '("Nested"))))
+                     "Nested")))
           (dsh-emacs-list-subagents))
         (ert-info ((format "%s" "subagent-picker-nested-child-keeps-direct-parent"))
           (should (equal opened '("b" "grandchild" nil))))))))
@@ -643,8 +660,8 @@
             (call-interactively (key-binding (kbd "TAB")))
             (ert-info ((format "%s" "session-children-callback-renders-without-refetch"))
               (should (= (length requests) 1))
-              (should (string-match-p "one-shot · unknown" (buffer-string)))
-              (should (string-match-p "continuable · running" (buffer-string)))
+              (should (string-match-p "unknown · one-shot" (buffer-string)))
+              (should (string-match-p "running" (buffer-string)))
               (should (equal (dsh-emacs-session-id-at-point) "root")))
             (goto-char (dsh-emacs-session--row-pos 'dsh-emacs-session-id "branch"))
             (ert-info ((format "%s" "session-child-inherits-workspace"))
@@ -906,19 +923,32 @@
     (cl-letf (((symbol-function 'dsh-emacs-subagent--changed) #'ignore))
       (dsh-emacs-subagent-apply
        "root" (dsh-protocol-subagent-baseline--from-alist
-               '((asOfSeq . 1) (values (subagentCatalog . [((id . "timed"))])))))
+               '((asOfSeq . 1) (values (subagentCatalog . [((id . "timed") (mode . "continuable"))])))))
       (dsh-emacs-subagent-apply
        "timed" (dsh-protocol-subagent-baseline--from-alist
                 '((asOfSeq . 1) (values (subagentCatalog . [])
                                         (subagentTiming (settledMs . 10000)
                                                         (active (since . 20000) (through . 22000))))))))
-    (let ((entry (car (dsh-emacs-subagent--value "root" 'subagentCatalog))))
+    (let ((entry (car (dsh-emacs-subagent--value "root" 'subagentCatalog)))
+          (entries (dsh-emacs-subagent--value "root" 'subagentCatalog)))
+      (should (equal "Subagent (1 running): "
+                     (dsh-emacs-subagent--picker-prompt entries)))
+      (let ((status (dsh-emacs-subagent--status "running")))
+        (should (equal "●" (car status)))
+        (should (eq 'dsh-emacs-status-running-face (cdr status))))
+      (should (eq 'dsh-emacs-status-running-face
+                  (dsh-emacs-subagent--activity-face "running")))
+      (should (eq 'dsh-emacs-muted-face
+                  (dsh-emacs-subagent--activity-face "idle")))
       (cl-letf (((symbol-function 'float-time) (lambda (&optional _time) 27.0)))
         (ert-info ((format "%s" "subagent-duration-adds-settled-and-live-segments"))
-          (should (string-match-p "running  17.0s" (dsh-emacs-subagent--annotation "root" entry))))
+          (should (string-match-p "● running  17.0s"
+                                  (dsh-emacs-subagent--annotation "root" entry))))
         (setf (dsh-protocol-session-running child) nil)
         (ert-info ((format "%s" "subagent-idle-duration-stops-at-through"))
-          (should (string-match-p "idle  12.0s" (dsh-emacs-subagent--annotation "root" entry))))
+          (should (string-match-p "○ idle  12.0s"
+                                  (dsh-emacs-subagent--annotation "root" entry)))
+          (should (equal "Subagent: " (dsh-emacs-subagent--picker-prompt entries))))
         (setf (dsh-protocol-session-running child) t)
         (setq dsh-emacs--subagent-host-live nil)
         (ert-info ((format "%s" "subagent-offline-duration-stops-at-through"))

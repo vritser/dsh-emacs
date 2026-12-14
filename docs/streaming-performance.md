@@ -464,7 +464,7 @@ last successful publication. A row is rebuilt when its resolved title (including
 text properties), status, indentation, disclosure glyph or rendered detail
 changes. Title snapshots detect in-place mutation of protocol strings; relative
 time is recomputed on every visit, so an unchanged timestamp can age into a new
-bucket. Child mode and activity are part of the rendered detail.
+bucket. Child activity and any read-only mode are part of the rendered detail.
 
 This cache saves title width/truncation, padding and styled-string construction.
 It does not cache command targets: every visit attaches the current session,

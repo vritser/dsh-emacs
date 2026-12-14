@@ -466,8 +466,11 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
 
 (defun dsh-e2e--choose-subagent (chat entry &optional other-window)
   "Choose ENTRY through CHAT's real minibuffer, optionally in OTHER-WINDOW."
-  (let ((choice (format "%s [%s]" (dsh-emacs-subagent--label entry)
-                        (dsh-protocol-subagent-entry-id entry)))
+  (let ((choice (dsh-emacs-subagent--candidate
+                 entry
+                 (with-current-buffer chat
+                   (dsh-emacs-subagent--value
+                    (dsh-emacs--active-session-id) 'subagentCatalog))))
         timer)
     (unwind-protect
         (with-current-buffer chat

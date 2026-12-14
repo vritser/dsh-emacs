@@ -28,8 +28,9 @@ for inline session-list expansion and
 In the session list, `TAB` expands or collapses a session's direct children.
 Only known nonempty catalogs show an expansion arrow and respond to `TAB`.
 Unknown and empty catalogs stay unchanged; `TAB` does not fetch them.
-Child rows are indented and show mode and activity; `TAB` on a child expands
-another level, and `RET` opens through that child's exact direct parent.
+Child rows are indented and show activity, plus the mode for read-only
+children; `TAB` on a child expands another level, and `RET` opens through that
+child's exact direct parent.
 `TAB` on workspace headers retains its existing workspace-folding behavior.
 Opening the list from a child reveals its ancestors and focuses its row.
 Refreshing preserves child expansion and each window's selected row.
@@ -47,9 +48,17 @@ From a chat, run `M-x dsh-emacs-list-subagents` or click the mode-line child
 count. Standard `completing-read` lists the conversation's **direct children**:
 
 ```text
-Subagent: explore-cache [child-id]    continuable  running  192.0s  12400 total tok (incl. cache)
-          review-diff [child-id]     one-shot  completed  8.1s
+Subagent (1 running): ● explore-cache  running  192.0s
+                      ✓ review-diff    completed  one-shot  8.1s
 ```
+
+Each row starts with a status glyph: orange `●` running, muted `○` idle,
+`✓` completed and `?` unknown; the prompt counts running children. Frontends
+that show annotations instead of affixes put the same marker at the start of
+the right-hand annotation. The full id appears only when children share a
+label; the mode appears only for read-only children (`one-shot` or
+`external`), since continuable is the normal case. Token totals live in
+`M-x dsh-emacs-subagent-describe`.
 
 Use the user's configured completion frontend and its ordinary navigation,
 filtering and completion keys. `RET` enters the selected chat; `C-g` cancels
@@ -221,10 +230,11 @@ adds one entry, so `M-,` can return to the child too.
 
 `tokenUsage` is a **cumulative session projection**. Its wire input key is
 `uncachedInputTokens`, not `inputTokens`. Protocol decodes uncached input,
-output, cache read and cache write; tokens owns their total. Completion
-annotations label it `total tok (incl. cache)`, and the details command exposes
-the four components. It is neither a billing estimate nor the chat mode line's
-`assistant/message` accumulator; never add snapshots into that accumulator.
+output, cache read and cache write; tokens owns their total. The details
+command (`M-x dsh-emacs-subagent-describe`) exposes the four components; the
+picker does not show the total. It is neither a billing estimate nor the chat
+mode line's `assistant/message` accumulator; never add snapshots into that
+accumulator.
 
 Duration adds `settledMs` to the active segment. Only a connected, running
 child advances against local time; otherwise the segment stops at

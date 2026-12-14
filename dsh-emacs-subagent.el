@@ -416,28 +416,106 @@ need no restart."
           (dsh-emacs-subagent-indicator
            (/ elapsed dsh-emacs-subagent--pulse-duration))))))))
 
+(defun dsh-emacs-subagent--status (activity)
+  "Return (GLYPH . FACE) marking ACTIVITY in lists and completion rows."
+  (pcase activity
+    ("running" (cons "●" 'dsh-emacs-status-running-face))
+    ("completed" (cons "✓" 'dsh-emacs-muted-face))
+    ("idle" (cons "○" 'dsh-emacs-muted-face))
+    (_ (cons "?" 'dsh-emacs-muted-face))))
+
+(defun dsh-emacs-subagent--activity-face (activity)
+  "Return the face for ACTIVITY in a session-list child row."
+  (if (equal activity "running")
+      'dsh-emacs-status-running-face
+    'dsh-emacs-muted-face))
+
+(defun dsh-emacs-subagent--display-mode (mode)
+  "Return MODE when it changes what the child accepts; nil for continuable.
+MODE is a protocol string such as `one-shot' or `external'."
+  (and (stringp mode) (not (string-empty-p mode))
+       (not (equal mode "continuable")) mode))
+
+(defun dsh-emacs-subagent--candidate (entry entries)
+  "Return ENTRY's completion candidate within ENTRIES.
+Append the full id only when another entry shares the label."
+  (let ((label (dsh-emacs-subagent--label entry)))
+    (if (> (cl-count label (mapcar #'dsh-emacs-subagent--label entries)
+                     :test #'equal)
+           1)
+        (format "%s [%s]" label
+                (dsh-protocol-subagent-entry-id entry))
+      label)))
+
+(defun dsh-emacs-subagent--annotation-parts (parent entry activity)
+  "Return ENTRY's optional mode and duration for completion.
+The mode appears only when the child is not continuable; token totals live
+in `dsh-emacs-subagent-describe'.  ACTIVITY selects the live end of the
+duration."
+  (let* ((mode (dsh-emacs-subagent--display-mode
+                (dsh-protocol-subagent-address-mode
+                 (dsh-emacs-subagent-address parent entry))))
+         (timing (dsh-emacs-subagent--value
+                  (dsh-protocol-subagent-entry-id entry) 'subagentTiming))
+         (duration (when timing
+                     (let* ((since (dsh-protocol-subagent-timing-active-since timing))
+                            (end (if (and dsh-emacs--subagent-host-live
+                                          (equal activity "running"))
+                                     (* 1000 (float-time))
+                                   (dsh-protocol-subagent-timing-active-through timing))))
+                       (format "%.1fs"
+                               (/ (+ (dsh-protocol-subagent-timing-settled-ms timing)
+                                     (if (and since end)
+                                         (max 0 (- end since)) 0))
+                                  1000.0))))))
+    (append (when mode (list mode))
+            (when duration (list duration)))))
+
 (defun dsh-emacs-subagent--annotation (parent entry)
   "Describe ENTRY under PARENT for minibuffer completion."
-  (let* ((id (dsh-protocol-subagent-entry-id entry))
-         (activity (dsh-emacs-subagent--activity id))
-         (timing (dsh-emacs-subagent--value id 'subagentTiming))
-         (usage (dsh-emacs-subagent--value id 'tokenUsage)))
+  (let* ((activity (dsh-emacs-subagent--activity
+                    (dsh-protocol-subagent-entry-id entry)))
+         (status (dsh-emacs-subagent--status activity))
+         (parts (dsh-emacs-subagent--annotation-parts parent entry activity)))
     (concat
-     "  " (dsh-protocol-subagent-address-mode
-           (dsh-emacs-subagent-address parent entry)) "  " activity
-     (when timing
-       (let* ((since (dsh-protocol-subagent-timing-active-since timing))
-              (end (if (and dsh-emacs--subagent-host-live
-                            (equal activity "running"))
-                       (* 1000 (float-time))
-                     (dsh-protocol-subagent-timing-active-through timing))))
-         (format "  %.1fs"
-                 (/ (+ (dsh-protocol-subagent-timing-settled-ms timing)
-                       (if (and since end) (max 0 (- end since)) 0))
-                    1000.0))))
-     (when usage
-       (format "  %s total tok (incl. cache)"
-               (dsh-emacs-subagent-token-total usage))))))
+     "  " (propertize (car status) 'face (cdr status)) " "
+     (propertize activity 'face (cdr status))
+     (when parts
+       (concat "  " (mapconcat #'identity parts "  "))))))
+
+(defun dsh-emacs-subagent--affixate (parent table)
+  "Return an affixation function for TABLE under PARENT.
+The prefix marks RUNNING with an orange glyph, so a completion frontend
+that shows affixes keeps the state visible before the candidate label."
+  (lambda (candidates)
+    (mapcar
+     (lambda (candidate)
+       (if-let* ((entry (cdr (assoc candidate table))))
+           (let* ((activity (dsh-emacs-subagent--activity
+                             (dsh-protocol-subagent-entry-id entry)))
+                  (status (dsh-emacs-subagent--status activity))
+                  (parts (dsh-emacs-subagent--annotation-parts
+                          parent entry activity)))
+             (list candidate
+                   (concat (propertize (car status) 'face (cdr status)) " ")
+                   (concat
+                    "  " (propertize activity 'face (cdr status))
+                    (when parts
+                      (concat "  " (mapconcat #'identity parts "  "))))))
+         (list candidate "" "")))
+     candidates)))
+
+(defun dsh-emacs-subagent--picker-prompt (entries)
+  "Return the picker prompt for ENTRIES, counting running children."
+  (let ((running (cl-count-if
+                  (lambda (entry)
+                    (equal (dsh-emacs-subagent--activity
+                            (dsh-protocol-subagent-entry-id entry))
+                           "running"))
+                  entries)))
+    (if (> running 0)
+        (format "Subagent (%d running): " running)
+      "Subagent: ")))
 
 (defun dsh-emacs-subagent--read ()
   "Read a direct child of this conversation, returning (PARENT . ENTRY).
@@ -458,9 +536,9 @@ Use the current completion frontend with no additional minibuffer keys."
          parent (dsh-protocol-subagent-baseline--from-alist (cdr response)))))
     (let* ((entries (dsh-emacs-subagent--value parent 'subagentCatalog))
            (table (mapcar (lambda (entry)
-                            (cons (format "%s [%s]" (dsh-emacs-subagent--label entry)
-                                          (dsh-protocol-subagent-entry-id entry))
-                                  entry)) entries)))
+                            (cons (dsh-emacs-subagent--candidate entry entries)
+                                  entry)) entries))
+           (prompt (dsh-emacs-subagent--picker-prompt entries)))
       (unless table (user-error "No subagents for this conversation"))
       (dsh-emacs-subagent--refresh-summaries)
       (dolist (entry entries)
@@ -472,9 +550,11 @@ Use the current completion frontend with no additional minibuffer keys."
               (list :annotation-function
                     (lambda (candidate)
                       (when-let* ((entry (cdr (assoc candidate table))))
-                        (dsh-emacs-subagent--annotation parent entry)))))
+                        (dsh-emacs-subagent--annotation parent entry)))
+                    :affixation-function
+                    (dsh-emacs-subagent--affixate parent table)))
              (choice (dsh-emacs-ui--completing-read-ordered
-                      "Subagent: " table nil t)))
+                      prompt table nil t)))
         (unless (assoc choice table) (user-error "No subagent selected"))
         (cons parent (cdr (assoc choice table)))))))
 

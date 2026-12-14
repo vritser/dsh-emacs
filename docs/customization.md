@@ -426,8 +426,11 @@ Only sessions with a known nonempty child catalog show an expansion arrow;
 unknown and empty catalogs show none and `TAB` leaves them unchanged without
 requesting data.
 `RET` opens the child through its direct parent, and `M-,` returns to the
-departing list row. Child rows show mode and activity; `i` adds their id and
-available metrics. `r`, `d` and `f` are unavailable on child rows.
+departing list row. Child rows show activity; a running child's activity uses
+the running (orange) face, and read-only children append their mode
+(`one-shot` or `external`). `i` adds their id, activity and duration; use
+`M-x dsh-emacs-subagent-describe` for token components. `r`, `d` and `f` are
+unavailable on child rows.
 
 Missing ancestor catalogs load asynchronously when revealing the current child,
 with loading and error feedback. Other unknown catalogs can be discovered from

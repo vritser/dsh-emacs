@@ -86,6 +86,12 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Spot running subagents at a glance.** The subagent picker now leads each
+  row with a colored status glyph and counts running children in its prompt.
+  Rows keep only navigation fields: status, activity and duration; the full id
+  appears only when labels collide, and mode only for read-only children.
+  Token totals moved to `M-x dsh-emacs-subagent-describe`. Session-list child
+  rows use the running face for the activity word.
 - **`This turn failed` error row styling.** Turn-end model failures now
   render with a bold red title in `full` style (muted bold in `simple`) and the
   readable message expanded below. The turn's `Failed` activity header stays

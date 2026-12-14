@@ -75,6 +75,8 @@
 (declare-function dsh-emacs-subagent--value "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--label "dsh-emacs-subagent" (entry))
 (declare-function dsh-emacs-subagent--activity "dsh-emacs-subagent" (id))
+(declare-function dsh-emacs-subagent--activity-face "dsh-emacs-subagent" (activity))
+(declare-function dsh-emacs-subagent--display-mode "dsh-emacs-subagent" (mode))
 (declare-function dsh-emacs-subagent--annotation "dsh-emacs-subagent" (parent entry))
 (declare-function dsh-emacs-subagent-address "dsh-emacs-subagent" (parent entry))
 (defvar dsh-emacs--subagent-catalogs)
@@ -1055,10 +1057,18 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
                          (dsh-emacs-session--display-title session))
                        'face 'dsh-emacs-session-title-face)))
          (detail (if child
-                     (format "%s · %s"
-                             (dsh-protocol-subagent-address-mode
-                              (dsh-emacs-subagent-address (car child) (cdr child)))
-                             activity)
+                     (let ((mode (dsh-emacs-subagent--display-mode
+                                  (dsh-protocol-subagent-address-mode
+                                   (dsh-emacs-subagent-address
+                                    (car child) (cdr child))))))
+                       (concat
+                        (propertize activity
+                                    'face (dsh-emacs-subagent--activity-face
+                                           activity))
+                        (when mode
+                          (concat
+                           (propertize " · " 'face 'dsh-emacs-muted-face)
+                           (propertize mode 'face 'dsh-emacs-muted-face)))))
                    (dsh-emacs-session--compact-time updated-at)))
 
          (disclosure (cond ((and catalog expanded) "▾ ")
@@ -1085,7 +1095,8 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
                  (dsh-emacs-session--pad-right title-str 46)
                  (propertize " " 'display
                              `(space :align-to ,(+ (or indent 0) 3 49)))
-                 (propertize (or detail "") 'face 'dsh-emacs-muted-face)))))
+                 (if child (or detail "")
+                   (propertize (or detail "") 'face 'dsh-emacs-muted-face))))))
     (when dsh-emacs-session--row-cache
       (puthash cache-id (cons inputs row) dsh-emacs-session--row-cache))
 

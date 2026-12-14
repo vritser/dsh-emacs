@@ -1856,14 +1856,19 @@ window's own point behind, which the session list now preserves per window."
                (car (dsh-protocol-subagent-cell-value cell))) "continuable")
         (check "child-mode-change" 1)
         (ert-info ((format "%s" "session-row-cache-current-child-mode"))
-          (should (string-match-p "continuable · unknown" (buffer-string))))
+          (should (string-match-p "unknown" (buffer-string))))
         (push (dsh-protocol-session--from-alist
                '((sessionId . "cache-child") (origin . "subagent")
                  (parentSessionId . "cache-root") (running . t)))
               dsh-emacs--sessions)
         (check "child-activity-change" 1)
         (ert-info ((format "%s" "session-row-cache-current-child-activity"))
-          (should (string-match-p "continuable · running" (buffer-string)))
+          (should (string-match-p "running" (buffer-string)))
+          (save-excursion
+            (goto-char (point-min))
+            (search-forward "running")
+            (should (eq (get-text-property (- (point) 7) 'face)
+                        'dsh-emacs-status-running-face)))
           (should (eq (get-text-property (child-pos) 'dsh-emacs-session)
                       (car dsh-emacs--sessions))))
         (puthash "cache-child"
