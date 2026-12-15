@@ -324,6 +324,7 @@ following character); it is replaced with the visually close full-width
   "Release this chat's identity on buffer death or major mode change.
 Leaves the entry alone when it already points at another buffer, so a stale
 kill or mode change cannot deregister a replacement chat for the session."
+  (dsh-emacs--approval-chat-closed)
   (when (and dsh-emacs--buffer-session
              (eq (gethash dsh-emacs--buffer-session dsh-emacs--chat-buffers)
                  (current-buffer)))
@@ -1730,6 +1731,27 @@ repaints)."
 ;;;  Chat mode
 ;;; ---------------------------------------------------------------------------
 
+(defun dsh-emacs-chat-tab ()
+  "Visit the next approval action or complete the current draft.
+From an empty composer start at the first action.  From the last
+action return to the draft.  Text in the composer keeps its completion."
+  (interactive)
+  (let* ((end (dsh-emacs--composer-boundary))
+         (in-input (and end (>= (point) dsh-emacs--input-marker)))
+         (start (cond (in-input (point-min))
+                      ((get-text-property (point) 'dsh-emacs-approval-frame)
+                       (button-end (button-at (point))))
+                      (t (point)))))
+    (if (and end (or (not in-input) (= end dsh-emacs--input-marker))
+             (dsh-emacs--chat-has-actionable-approvals-p))
+        (goto-char (or (text-property-not-all start end 'dsh-emacs-approval-frame nil)
+                       end))
+      (call-interactively #'completion-at-point))))
+
+(defun dsh-emacs--approval-key (command)
+  "Expose COMMAND only while this chat has an actionable approval card."
+  (when (dsh-emacs--chat-has-actionable-approvals-p) command))
+
 (defvar dsh-emacs-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-c") #'dsh-emacs-send-or-stop)
@@ -1737,6 +1759,10 @@ repaints)."
     (define-key map (kbd "C-c C-q") #'dsh-emacs-list-queue)
     (define-key map (kbd "C-c C-j") #'dsh-emacs-list-jobs)
     (define-key map (kbd "C-c C-p") #'dsh-emacs-answer-question)
+    (define-key map (kbd "C-c y")
+                '(menu-item "" dsh-emacs-approve-tool :filter dsh-emacs--approval-key))
+    (define-key map (kbd "C-c n")
+                '(menu-item "" dsh-emacs-reject-tool :filter dsh-emacs--approval-key))
     (define-key map (kbd "C-c C-r") #'dsh-emacs-refresh)
     (define-key map (kbd "C-c C-o") #'dsh-emacs-load-older-history)
     (define-key map (kbd "C-c >") #'dsh-emacs-goto-latest)
@@ -1758,9 +1784,7 @@ repaints)."
     (define-key map (kbd "C-c C-!") #'dsh-emacs-shell-process-kill)
     (define-key map (kbd "M-p") #'dsh-emacs-input-history-back)
     (define-key map (kbd "M-n") #'dsh-emacs-input-history-forward)
-    ;; TAB completes slash command names when the input area
-    ;; starts with "/" (whether or not the popup menu is open)
-    (define-key map (kbd "TAB") #'completion-at-point)
+    (define-key map (kbd "TAB") #'dsh-emacs-chat-tab)
     (define-key map [drag-n-drop] #'dsh-emacs--dnd-attach)
     map)
   "Keymap for chat mode.")
@@ -2755,7 +2779,7 @@ Interactive calls set RECONNECT.  The service must already be running."
   "Reject disconnect without changes when BUFFERS or active work need input."
   (let (problems)
     (when (or (active-minibuffer-window) dsh-emacs--interaction-active)
-      (push "active minibuffer, question or approval" problems))
+      (push "active minibuffer or question" problems))
     (when (or dsh-emacs--server-callback-active dsh-emacs--server-sync-active
               dsh-emacs-events--dispatching)
       (push "a response is currently being processed" problems))

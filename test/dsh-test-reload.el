@@ -7,7 +7,6 @@
 (ert-deftest dsh-emacs-test-reload-rejects-each-active-interaction ()
   :tags '(dsh-unit)
   (dolist (active '((question . "question-event")
-                    (approval . "approval-event")
                     (late-answer)))
     (let ((dsh-emacs--interaction-active active))
       (should-error (dsh-emacs-reload) :type 'user-error))))
@@ -185,6 +184,50 @@
           (should (= refreshes 1)))
       (when (timerp dsh-emacs-reload--finish-timer)
         (cancel-timer dsh-emacs-reload--finish-timer)))))
+
+(ert-deftest dsh-emacs-test-reload-preserves-live-approval-actions ()
+  :tags '(dsh-unit)
+  (pcase-let ((`(,status . ,output)
+               (dsh-test--fresh-process
+                '(progn
+                   (require 'ert)
+                   (require 'dsh-emacs)
+                   (with-temp-buffer
+                     (dsh-emacs-mode)
+                     (setq-local dsh-emacs--buffer-session "s")
+                     (let* ((core (make-pipe-process
+                                   :name "core" :buffer (current-buffer)
+                                   :noquery t))
+                            (dsh-emacs-events--host-process core)
+                            (dsh-emacs-events--client-id "owner")
+                            (dsh-emacs-enable-notifications nil)
+                            sent)
+                       (process-put core 'dsh-server-owner (dsh-emacs--server-capture-owner))
+                       (process-put core 'dsh-emacs-host-stream t)
+                       (unwind-protect
+                           (progn
+                             (dsh-emacs--approval-requested
+                              (current-buffer) "live" "s"
+                              '((toolName . "bash") (reason . "Inspect")))
+                             (dsh-emacs-reload)
+                             (should (eq core dsh-emacs-events--host-process))
+                             (should (string-match-p "Inspect" (buffer-string)))
+                             (let* ((allow (next-button (point-min)))
+                                    (reject (next-button (button-end allow))))
+                               (should (equal (button-label allow) "[Allow once]"))
+                               (should (equal (button-label reject) "[Reject]"))
+                               (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                                          (lambda (client id outcome callback)
+                                            (push (list client id (alist-get 'value outcome))
+                                                  sent)
+                                            (funcall callback t nil))))
+                                 (button-activate reject)))
+                             (should (equal sent '(("owner" "live" "rejected"))))
+                             (should-not dsh-emacs--approval-queue)
+                             (should (string-match-p "Rejected" (buffer-string))))
+                         (delete-process core))))))))
+    (ert-info (output)
+      (should (equal status 0)))))
 
 (ert-deftest dsh-emacs-test-reload-legacy-sockets-require-explicit-reconnect ()
   :tags '(dsh-unit)

@@ -7,7 +7,7 @@
 ;; Package-Requires: ((emacs "28.1"))
 
 ;;; Commentary:
-;; Owns question/approval readers and their shared prompt slot, queues,
+;; Owns the question reader and queue, pending approval cards,
 ;; cancellation, timed wait claims and late answers.  Events decode and route
 ;; frames here; Plan reviews keep their document workflow.  The entry point
 ;; assembles the package and initializes session context for public commands.
@@ -33,14 +33,19 @@
                   (process stream-id))
 (declare-function dsh-emacs-render-question-settled "dsh-emacs-render"
                   (call-id answers-json))
-(declare-function dsh-emacs-render--tool-state "dsh-emacs-render" (tool-call-id))
+(declare-function dsh-emacs-render-approval "dsh-emacs-render" (frame))
+(declare-function dsh-emacs-render--forget-approval-audit "dsh-emacs-render" (frame))
+(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" ())
+(declare-function dsh-emacs-events--host-needed-p "dsh-emacs-events" (&optional except))
+(declare-function dsh-emacs-events-host-disconnect "dsh-emacs-events" ())
+(defvar dsh-emacs-events--host-process)
+(defvar dsh-emacs--sessions-buffer)
 (declare-function dsh-emacs-notify--post "dsh-emacs-render"
                   (session-id body &optional buffer))
 (declare-function dsh-emacs--chat-buffer-name "dsh-emacs" (session-id))
 (defvar dsh-emacs-events--client-id)
 (defvar dsh-emacs-events--dispatching)
 (defvar dsh-emacs--event-process)
-(defvar dsh-emacs--tool-states)
 (defvar dsh-emacs--chat-buffers)
 (defvar dsh-emacs--buffer-session)
 
@@ -100,9 +105,8 @@ original reason.  Only translations supplied by the host are displayed."
 ;; labels + optional custom, an option-less question can only give
 ;; a custom, and answers must cover the whole frame.  Approval
 ;; answer value = an ApprovalOutcome string: `allowed-once' or
-;; `rejected' (rejection is the default — C-g/ESC answers with
-;; rejection too; sending no decision leaves the host blocked
-;; forever on the pending approval).
+;; `rejected'.  Each approval card stays actionable until answered or
+;; withdrawn, independently of the question reader.
 ;;
 ;; Interaction: read every question in the MINIBUFFER in one pass —
 ;; options are completion candidates (ordinals shown as affixes), multi-select is
@@ -129,8 +133,8 @@ original reason.  Only translations supplied by the host are displayed."
 ;;
 ;; The minibuffer is a single global resource: with several
 ;; sessions live, other streams keep delivering waterfalls while
-;; one frame is being answered.  Each kind has a FIFO queue, and
-;; only one frame is answered at a time (nested completing-read calls
+;; one frame is being answered.  Questions share a FIFO queue, and
+;; only one question is read at a time (nested completing-read calls
 ;; would stack different sessions' prompts in the same minibuffer
 ;; and overwrite each other); prompts carry the owning session's
 ;; identifier (the chat buffer name, e.g. [dsh: <title>]) so the user
@@ -142,13 +146,32 @@ interactive answering slot; each entry is (CHAT EVENT-ID SESSION-ID
 QUESTIONS WAIT).")
 
 (defvar dsh-emacs--approval-queue nil
-  "Pending `approval/request' waterfalls awaiting the single interactive
-answering slot; each entry is (CHAT EVENT-ID SESSION-ID TOOL-NAME
-REASON CALL-ID).")
+  "Live approval plists, newest first.  Each delivery has its own identity.
+:event-id identifies the waterfall, :session-id its session and :chat
+the owning buffer (nil while detached).  :request holds the decoded
+request and :display-reason the translation selected on arrival.
+Only live cards in state pending, sending or failed stay in the queue.")
+
+(defun dsh-emacs--approval-find (event-id)
+  "Return the live approval for waterfall EVENT-ID, if any."
+  (cl-find-if (lambda (frame) (equal event-id (plist-get frame :event-id)))
+              dsh-emacs--approval-queue))
+
+(defun dsh-emacs--chat-has-approvals-p ()
+  "Return non-nil if this chat owns any live approvals."
+  (cl-some (lambda (frame) (eq (current-buffer) (plist-get frame :chat)))
+           dsh-emacs--approval-queue))
+
+(defun dsh-emacs--chat-has-actionable-approvals-p ()
+  "Return non-nil when this chat owns an approval that accepts a decision."
+  (cl-some (lambda (frame)
+             (and (eq (current-buffer) (plist-get frame :chat))
+                  (memq (plist-get frame :state) '(pending failed))))
+           dsh-emacs--approval-queue))
 
 (defvar dsh-emacs--interaction-active nil
-  "Identity occupying the shared question/approval prompt slot, or nil.
-Dynamically bound to (KIND . EVENT-ID) for a question or approval waterfall,
+  "Identity occupying the question prompt slot, or nil.
+Dynamically bound to (question . EVENT-ID) for a question waterfall,
 or (late-answer) while the late-answer picker and reader run.  It owns only
 the synchronous interaction; a timed question's wait claim can outlive it.")
 
@@ -194,17 +217,13 @@ distinguish remote resolution from the user's `C-g'."
       (abort-recursive-edit))))
 
 (defun dsh-emacs--waterfall-cancelled-p ()
-  "Non-nil when the active waterfall was cancelled by the host.
-The host sends a `cancel' frame when another client answers; the active
-event id is matched so a stale flag can never suppress a later prompt.
-Only a question or approval slot is a waterfall: the late-answer slot is
-`(late-answer)', whose cdr is nil like an uncancelled flag."
-  (and (memq (car-safe dsh-emacs--interaction-active) '(question approval))
+  "Non-nil when the host withdrew the question being read."
+  (and (eq (car-safe dsh-emacs--interaction-active) 'question)
        (equal (cdr dsh-emacs--interaction-active)
               dsh-emacs--waterfall-cancelled-event-id)))
 
 (defun dsh-emacs--interaction-run (kind)
-  "Answer queued waterfalls of KIND without blocking the event dispatcher.
+  "Answer queued questions without blocking the event dispatcher.
 A reader is synchronous once started.  Starting it inside
 `dsh-emacs-events--dispatch-pending' would keep that dispatcher from
 consuming the host's `cancel' frame while the prompt is open, so a waterfall
@@ -215,26 +234,18 @@ opening the reader immediately."
       (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain kind)
     (dsh-emacs--interaction-drain kind)))
 
-(defun dsh-emacs--interaction-drain (kind)
-  "Answer queued waterfalls, starting with KIND (question or approval).
-Each kind is FIFO: finish its queue before switching to the other kind.
+(defun dsh-emacs--interaction-drain (&optional _kind)
+  "Read queued questions in order while the shared prompt slot is free.
 New frames received during a reader only enqueue; this loop owns the shared
 slot and releases it on every exit.  Answer submission is asynchronous, so
 the next reader may start before the preceding response is acknowledged."
   (unless dsh-emacs--interaction-active
-    (while (or dsh-emacs--question-queue dsh-emacs--approval-queue)
-      (unless (if (eq kind 'question)
-                  dsh-emacs--question-queue
-                dsh-emacs--approval-queue)
-        (setq kind (if (eq kind 'question) 'approval 'question)))
-      (let* ((frame (if (eq kind 'question)
-                        (pop dsh-emacs--question-queue)
-                      (pop dsh-emacs--approval-queue)))
-             (dsh-emacs--interaction-active (cons kind (nth 1 frame)))
+    (while dsh-emacs--question-queue
+      (let* ((frame (pop dsh-emacs--question-queue))
+             (dsh-emacs--interaction-active (cons 'question (cadr frame)))
              (dsh-emacs--waterfall-cancelled-event-id nil))
-        (pcase kind
-          ('question (dsh-emacs--question-answer frame))
-          ('approval (dsh-emacs--approval-answer frame)))))))
+        (dsh-emacs--question-answer frame)))))
+
 
 (defun dsh-emacs--question-session-label (session-id)
   "Label identifying SESSION-ID in question prompts.
@@ -938,7 +949,6 @@ of that call.  Reports instead of prompting when nothing is waiting."
             (user-error "Question left unanswered"))
           (dsh-emacs--question-answer-late session-id call-id answers))
       ;; The dynamic reservation has unwound even on C-g or a reader error.
-      ;; Preserve the late-answer handoff order: questions, then approvals.
       (dsh-emacs--interaction-drain 'question))))
 
 (defun dsh-emacs--waterfall-generation-retired ()
@@ -958,252 +968,191 @@ know about."
     (when (or (> questions 0) (> approvals 0))
       (message "dsh: new $events generation — retiring %d queued question(s) and %d approval(s)"
                questions approvals)))
-  (when (memq (car-safe dsh-emacs--interaction-active) '(question approval))
+  (when (eq (car-safe dsh-emacs--interaction-active) 'question)
     (setq dsh-emacs--waterfall-cancelled-event-id
           (cdr dsh-emacs--interaction-active)))
-  (setq dsh-emacs--question-queue nil
-        dsh-emacs--approval-queue nil)
+  (setq dsh-emacs--question-queue nil)
+  (dolist (frame dsh-emacs--approval-queue)
+    (dsh-emacs--approval-update frame 'expired))
   (dsh-emacs-plan--cancel))
 
 ;; ---------------------------------------------------------------------------
-;;  User approval (approval/request) responses
+;;  Tool approval cards
 ;; ---------------------------------------------------------------------------
-;; Out-of-bounds requests from sandboxed tools push
-;; `approval/request' waterfalls over the core connection's `$events'
-;; stream: when bash/fs and friends need files outside the workspace,
-;; the host first asks the user's permission (the same protocol as
-;; dsh web's ApprovalPanel).  The client must show the request
-;; (toolName + justification reason), read the user's approve/reject
-;; decision, and answer with an outcome via the unary endpoint POST
-;; /api/$events/result (value = ApprovalOutcome string: the client
-;; gives only "allowed-once" | "rejected"; the wire has no
-;; approvalId).
-;;
-;; Interaction: minibuffer y-or-n-p — y/the y key = allow once, n =
-;; reject; C-g/ESC answers with rejection too (with no decision the
-;; client sends nothing and the host blocks forever on the pending
-;; approval; a waterfall the host already cancelled has a no-op
-;; result and is dropped silently).  The minibuffer is a single
-;; global resource: approvals and questions share one slot
-;; (`dsh-emacs--interaction-active').  New frames queue while it is held;
-;; the interaction drain finishes the current kind's queue before switching,
-;; never nesting two minibuffer prompts.
+
 
 (defun dsh-emacs--approval-display-reason (request)
   "Choose the localized reason of decoded approval REQUEST.
-Resolve once before queueing, so the notification and prompt agree."
+Resolve once before queueing, so the notification and card agree."
   (let* ((locale
           (cl-find-if
-           (lambda (value) (and (stringp value) (not (string-empty-p value))))
+           (lambda (value)
+             (and (stringp value) (not (string-empty-p value))))
            (list dsh-emacs-approval-language system-messages-locale
                  (getenv "LC_ALL") (getenv "LC_MESSAGES") (getenv "LANG")
                  "en")))
-         (tag (car (split-string
-                    (downcase (replace-regexp-in-string "_" "-" locale))
-                    "[.@]")))
+         (normalized (downcase (replace-regexp-in-string "_" "-" locale)))
+         (tag (car (split-string normalized "[.@]")))
+         (base (car (split-string tag "-")))
          (translations (dsh-protocol-approval-request-display-reasons request)))
     (or (cdr (assoc tag translations))
-        (cdr (assoc (car (split-string tag "-")) translations))
+        (cdr (assoc base translations))
         (cdr (assoc "en" translations))
         (dsh-protocol-approval-request-reason request))))
 
-(defun dsh-emacs--approval-command-line (call-id)
-  "One-line summary of the tool call CALL-ID from the live transcript.
-Reads the buffer-local `dsh-emacs--tool-states' map, so it must run in
-the chat buffer of the approving session.  For bash the rendered body is
-the real command (\"$ cat /etc/hostname\"); other tools fall back to
-\"Title — args\".  Returns nil when CALL-ID is unknown (e.g. the call
-predates this window, or the approval replayed right after open)."
-  (when (and call-id
-             (boundp 'dsh-emacs--tool-states)
-             (hash-table-p dsh-emacs--tool-states))
-    (let* ((state (dsh-emacs-render--tool-state call-id))
-           (title (and state (plist-get state :title)))
-           (args (and state (plist-get state :args))))
-      (cond
-       ((and (stringp args) (string-match-p "\\`\\$ " args)) args)
-       ((and (stringp args) (not (string-empty-p args)))
-        (if (and (stringp title) (not (string-empty-p title)))
-            (format "%s — %s" title args)
-          args))
-       ((and (stringp title) (not (string-empty-p title))) title)
-       (t nil)))))
+(defun dsh-emacs--approval-update (frame state)
+  "Update FRAME in place or retire it when STATE closes the card.
+Return its displayed command, if known.  Ignore retired deliveries even
+when a new request has the same event ID."
+  (when (memq frame dsh-emacs--approval-queue)
+    (let* ((chat (plist-get frame :chat))
+           (resolved (memq state '(approved rejected cancelled)))
+           (retired (or resolved (eq state 'expired)))
+           command)
+      (setf (plist-get frame :state) state)
+      (when retired
+        (setq dsh-emacs--approval-queue (delq frame dsh-emacs--approval-queue)))
+      (when (buffer-live-p chat)
+        (with-current-buffer chat
+          (when resolved
+            (dsh-emacs-render--forget-approval-audit frame))
+          (setq command (dsh-emacs-render-approval frame))))
+      ;; The session marker changes only when a delivery arrives or leaves.
+      (when (and (bound-and-true-p dsh-emacs--sessions-buffer)
+                 (or (eq state 'pending) retired))
+        (dsh-emacs-events--host-repaint))
+      ;; The last detached delivery can release an implicit connection.
+      ;; Explicit connections remain owners until disconnect.
+      (when (and resolved (null chat) dsh-emacs-events--host-process
+                 (not (dsh-emacs-events--host-needed-p)))
+        (dsh-emacs-events-host-disconnect))
+      command)))
 
-(defun dsh-emacs--approval-answer (frame)
-  "Read and answer one approval FRAME with the shared interaction slot held.
-A quit (C-g/ESC) counts as a rejection so the host never stays blocked on a
-pending frame.
-The decision goes out as a `$events/result' outcome (value =
-ApprovalOutcome string) carrying the current generation's client-id and
-the waterfall's EVENT-ID.  The prompt runs in the frame's chat buffer so
-the tool-call lookup (`dsh-emacs--approval-command-line') can read the
-buffer-local transcript state."
-  (pcase-let ((`(,chat ,event-id ,session-id ,tool-name ,reason ,call-id) frame))
-    (let ((sent nil))
+(defun dsh-emacs--approval-target ()
+  "Return the approval at point or the oldest actionable one in this chat.
+An inactive card must never redirect a decision to another request."
+  (let* ((fragment (get-text-property (point) 'dsh-emacs-ui-state))
+         (namespace (alist-get :namespace-id fragment))
+         (card (equal namespace "approval")))
+    (when (equal namespace "approval-history")
+      (user-error "Historical approvals are read-only"))
+    ;; New deliveries are pushed at the front of the client-wide list.
+    (or (cl-find-if
+         (lambda (frame)
+           (and (eq (plist-get frame :chat) (current-buffer))
+                (memq (plist-get frame :state) '(pending failed))
+                (or (not card)
+                    (equal (plist-get frame :event-id)
+                           (alist-get :block-id fragment)))))
+         dsh-emacs--approval-queue :from-end t)
+        (user-error (if card "This approval is no longer available"
+                      "No pending approval in this chat")))))
+
+(defun dsh-emacs-approve-tool ()
+  "Allow the tool call at point once, or the oldest pending one in this chat."
+  (interactive)
+  (dsh-emacs--approval-answer (dsh-emacs--approval-target) t))
+
+(defun dsh-emacs-reject-tool ()
+  "Reject the tool call at point, or the oldest pending one in this chat."
+  (interactive)
+  (dsh-emacs--approval-answer (dsh-emacs--approval-target) nil))
+
+(defun dsh-emacs--approval-signal-hook (recorded)
+  "Return a `signal-hook-function' recording startup faults in RECORDED.
+RECORDED is a cons cell updated to (DATA . SUFFIX) on the first
+wrong-type error; SUFFIX names the functions between the error and
+`dsh-emacs--approval-answer' without request arguments."
+  (lambda (sym data)
+    (when (and (eq sym 'wrong-type-argument)
+               (not (eq data (car recorded))))
+      (setcar recorded data)
+      (let ((calls (cl-loop for (called fn) in (cdr (backtrace-frames))
+                            until (eq fn 'dsh-emacs--approval-answer)
+                            when (and called (symbolp fn))
+                            collect fn)))
+        (setcdr recorded (and calls (format " in %S" calls)))))))
+
+(defun dsh-emacs--approval-acknowledged (frame allow ok value)
+  "Apply the HTTP acknowledgement OK/VALUE for FRAME's ALLOW decision."
+  (when (memq frame dsh-emacs--approval-queue)
+    (dsh-emacs--approval-update
+     frame (cond ((not ok) 'failed) (allow 'approved) (t 'rejected)))
+    (unless ok
+      (message "Approval response not accepted (%s)" value))))
+
+(defun dsh-emacs--approval-answer (frame allow)
+  "Send ALLOW once for FRAME, keeping the card until acknowledgement."
+  (unless (and (eq (plist-get frame :chat) (current-buffer))
+               (memq frame dsh-emacs--approval-queue)
+               (memq (plist-get frame :state) '(pending failed)))
+    (user-error "Approval is no longer available"))
+  (let ((buffer (and (processp dsh-emacs-events--host-process)
+                     (process-buffer dsh-emacs-events--host-process))))
+    (unless (buffer-live-p buffer)
+      (user-error "dsh core connection is not available"))
+    (dsh-emacs--approval-update frame 'sending)
+    ;; HTTP cleanup re-signals startup errors after unwinding the
+    ;; original call.  Record function names without request arguments.
+    (let* ((event-id (plist-get frame :event-id))
+           (recorded-fault (cons nil nil))
+           (signal-hook-function
+            (or signal-hook-function
+                (dsh-emacs--approval-signal-hook recorded-fault))))
       (condition-case err
-          (let ((allow
-                 (unless (dsh-emacs--waterfall-cancelled-p)
-                   (condition-case nil
-                       (if (buffer-live-p chat)
-                           (with-current-buffer chat
-                             (dsh-emacs--approval-prompt
-                              session-id tool-name reason call-id))
-                         (dsh-emacs--approval-prompt
-                          session-id tool-name reason call-id))
-                     ;; A remote cancel must reach the outer handler without
-                     ;; becoming the user's default rejection.
-                     (quit
-                      (if (equal event-id
-                                 dsh-emacs--waterfall-cancelled-event-id)
-                          (signal 'quit nil)
-                        (message "Approval %s quit — rejecting" event-id)
-                        nil))))))
-            (if (equal event-id dsh-emacs--waterfall-cancelled-event-id)
-                (message "Approval was answered elsewhere")
-              (dsh-emacs--events-result-async
-               dsh-emacs-events--client-id
-               event-id
-               (dsh-protocol-approval-outcome allow)
-               (lambda (ok value)
-                 (if ok
-                     (message "%s %s for %s"
-                              (if allow "Approved" "Rejected")
-                              (or tool-name "tool") session-id)
-                   (message "Approval response not accepted (%s)"
-                            value))))
-              (setq sent t)))
-        ;; Remote cancellation exits the prompt without answering again.
-        (quit
-         (unless (equal event-id dsh-emacs--waterfall-cancelled-event-id)
-           (message "Approval %s cancelled" event-id)))
-        (error
-         (message "dsh approval error: %S" err)
-         ;; Reading failed (for example, a nested minibuffer made the
-         ;; prompt signal): reject so the host is not left blocked.  A
-         ;; remote cancel already answered it.
-         (unless (or sent
-                     (equal event-id dsh-emacs--waterfall-cancelled-event-id))
-           (condition-case fallback
-               (dsh-emacs--events-result-async
-                dsh-emacs-events--client-id event-id
-                (dsh-protocol-approval-outcome nil)
-                (lambda (ok value)
-                  (unless ok
-                    (message "Approval response not accepted (%s)" value))))
-             (error (message "dsh approval rejection error: %S" fallback)))))))))
+          (with-current-buffer buffer
+            (dsh-emacs--events-result-async
+             dsh-emacs-events--client-id event-id
+             (dsh-protocol-approval-outcome allow)
+             (lambda (ok value)
+               (dsh-emacs--approval-acknowledged frame allow ok value))))
+        ((error quit)
+         (dsh-emacs--approval-update frame 'failed)
+         (message "dsh approval response error for %s: %S%s" event-id err
+                  (or (and (eq (car recorded-fault) (cdr err))
+                           (cdr recorded-fault))
+                      "")))))))
 
-(defun dsh-emacs--avoid-minibuffer-prompt (&rest _)
-  "Point-entered handler keeping point off the read-only prompt tail.
-Same behavior as the obsolete `minibuffer-avoid-prompt' (deprecated
-since 25.1): entering the prompt region moves point past it."
-  (when (and (minibufferp) (< (point) (minibuffer-prompt-end)))
-    (goto-char (minibuffer-prompt-end))))
-
-(defun dsh-emacs--approval-prompt (session-id tool-name reason call-id)
-  "Read the user's decision for one approval in the minibuffer.
-The prompt is multi-line, untruncated and colored: the asker's full
-justification REASON in `dsh-emacs-approval-justification-face' (light
-orange), then a blank line and the actual tool call (the bash command
-line, see `dsh-emacs--approval-command-line' — runs in the chat buffer,
-so CALL-ID must be that session's) in `dsh-emacs-approval-command-face'
-(gray).  The owning session, tool and call-id are logged to *Messages*.
-Without any detail the prompt falls back to \"Allow TOOL?\".  The prompt
-faces survive because `minibuffer-prompt-properties' is bound WITHOUT
-its `face' slot around the read — the minibuffer prompt insertion would
-otherwise replace every prompt face with `minibuffer-prompt'.  Returns t
-to allow once, nil to reject; C-g signals `quit' and the caller answers
-the same rejection (an unanswered frame would block the host forever)."
-  (let* ((where (concat
-                 (if (and session-id (not (string-empty-p session-id)))
-                     (format "[%s] " (dsh-emacs--question-session-label
-                                      session-id))
-                   "")
-                 (if (and call-id (not (string-empty-p call-id)))
-                     (format "call %s " call-id)
-                   "")))
-         (just-line (and reason (not (string-empty-p reason))
-                         (propertize reason
-                                     'face
-                                     'dsh-emacs-approval-justification-face)))
-         (cmd-line (let ((line (dsh-emacs--approval-command-line call-id)))
-                     (and line (propertize line
-                                           'face
-                                           'dsh-emacs-approval-command-face))))
-         (lines (delq nil (list just-line cmd-line)))
-         (prompt (if lines
-                     (mapconcat #'identity lines "\n\n")
-                   (format "Allow %s?" (or tool-name "tool")))))
-    (when (and where (not (string-empty-p where)))
-      (message "dsh approval, %s: %s%s"
-               (or tool-name "tool") where
-               (if (and reason (not (string-empty-p reason)))
-                   (format " — %s" reason)
-                 "")))
-    (let ((minibuffer-prompt-properties
-           ;; Keep the prompt non-editable and point-safe, but drop the
-           ;; `face' slot: `read-from-minibuffer' applies these properties
-           ;; over the prompt, and `add-text-properties' replaces an
-           ;; existing `face' — with it bound the justification/command
-           ;; colors above would be wiped by `minibuffer-prompt'.
-           (list 'read-only t
-                 'point-entered #'dsh-emacs--avoid-minibuffer-prompt)))
-      ;; `y-or-n-p' may otherwise use a native dialog (after a mouse event),
-      ;; which `abort-recursive-edit' cannot close when another client
-      ;; answers; the documented approval reader is the minibuffer.
-      (let ((use-dialog-box nil))
-        (y-or-n-p prompt)))))
-
-(defun dsh-emacs--approval-requested (chat event-id session-id tool-name
-                                             reason call-id)
-  "Queue an `approval/request' waterfall EVENT-ID of SESSION-ID and answer it.
-Mirrors `dsh-emacs--question-requested': the minibuffer is one global
-resource, so frames are queued (FIFO) and drained one at a time by
-`dsh-emacs--interaction-drain', never nested inside another prompt.  A
-waterfall whose EVENT-ID is already pending ($events replay of the same
-request) is dropped instead of asked twice.  The decision — allow once
-or reject — is sent as a single `$events/result' outcome (value =
-ApprovalOutcome string) carrying the current generation's client-id and
-the EVENT-ID; C-g answers the rejection too (default deny).  The quit is
-caught here so it cannot leak out of the process filter as \"error in
-process filter: Quit\"."
-  (unless (or (equal dsh-emacs--interaction-active (cons 'approval event-id))
-              (cl-some (lambda (entry)
-                         (equal event-id (nth 1 entry)))
-                       dsh-emacs--approval-queue))
-    (setq dsh-emacs--approval-queue
-          (nconc dsh-emacs--approval-queue
-                 (list (list chat event-id session-id
-                             tool-name reason call-id))))
-    ;; Desktop notice, turn-finish style: the approval prompt may wait in
-    ;; the queue while the user is in another buffer or app; the body
-    ;; carries the tool call (else justification, else tool name) so the
-    ;; decision can be made away from the minibuffer.  Acceptance-gated:
-    ;; a replayed duplicate never re-notifies.  The command-line lookup
-    ;; needs the chat buffer's transcript state, so it runs there.
-    (when (buffer-live-p chat)
-      (let* ((command (with-current-buffer chat
-                        (dsh-emacs--approval-command-line call-id)))
-             (detail (or command
-                         (and (stringp reason)
-                              (not (string-empty-p reason)) reason)
-                         (and (stringp tool-name)
-                              (not (string-empty-p tool-name)) tool-name)))
-             (body (format "Approval%s"
-                           (if detail (format ": %s" detail) ""))))
-        (dsh-emacs-notify--post session-id body chat))))
-  (dsh-emacs--interaction-run 'approval))
+(defun dsh-emacs--approval-requested (chat event-id session-id request)
+  "Show REQUEST once in CHAT for SESSION-ID without taking input focus.
+Keep its original reason for audit matching and its translation for display."
+  (unless (dsh-emacs--approval-find event-id)
+    (let* ((request (dsh-protocol--struct
+                     #'dsh-protocol-approval-request-p
+                     #'dsh-protocol-approval-request--from-alist request))
+           (reason (dsh-emacs--approval-display-reason request))
+           (frame (list :source 'live :event-id event-id :session-id session-id
+                        :chat chat :request request :display-reason reason
+                        :state 'pending)))
+      (push frame dsh-emacs--approval-queue)
+      (let* ((command (dsh-emacs--approval-update frame 'pending))
+             (detail (cl-find-if
+                      (lambda (s) (and (stringp s) (not (string-empty-p s))))
+                      (list command reason
+                            (dsh-protocol-approval-request-tool-name request)))))
+        (when (buffer-live-p chat)
+          (dsh-emacs-notify--post
+           session-id (if detail (concat "Approval: " detail) "Approval") chat))))))
 
 (defun dsh-emacs--approval-cancelled (event-id)
-  "Retire the queued `approval/request' waterfall EVENT-ID.
-A host `cancel' frame for EVENT-ID means the waterfall was withdrawn and
-no longer needs answering; drop any still-queued copy so a replay never
-re-asks a finished approval.  When the matching waterfall owns the active
-minibuffer, close it and let its drain retire without sending an outcome."
-  (setq dsh-emacs--approval-queue
-        (cl-remove-if (lambda (entry)
-                        (equal event-id (nth 1 entry)))
-                      dsh-emacs--approval-queue))
-  (dsh-emacs--waterfall-cancel-active 'approval event-id))
+  "Withdraw EVENT-ID when cancelled or answered elsewhere."
+  (when-let* ((frame (dsh-emacs--approval-find event-id)))
+    (dsh-emacs--approval-update frame 'cancelled)))
+
+(defun dsh-emacs--approval-chat-closed ()
+  "Detach this chat without giving up its live host deliveries."
+  (dolist (frame dsh-emacs--approval-queue)
+    (when (eq (plist-get frame :chat) (current-buffer))
+      (setf (plist-get frame :chat) nil))))
+
+(defun dsh-emacs--approval-restore (session-id)
+  "Reattach SESSION-ID's live deliveries after replaying its tool calls."
+  (dolist (frame (reverse dsh-emacs--approval-queue))
+    (when (and (null (plist-get frame :chat))
+               (equal session-id (plist-get frame :session-id)))
+      (setf (plist-get frame :chat) (current-buffer))
+      (dsh-emacs-render-approval frame))))
+
 
 (provide 'dsh-emacs-interaction)
 ;;; dsh-emacs-interaction.el ends here

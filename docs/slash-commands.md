@@ -123,8 +123,10 @@ instead of falling back silently. `/plan off` still changes the mode directly.
   a skill name is not in the command registry, so `commands.execute` declines
   it and the line falls back to an ordinary prompt, where the host's skill tool
   expands the `/name` gesture.
-  `TAB` is bound to `completion-at-point` in chat buffers. dsh-emacs is only a
-  completion *backend* — it registers `completion-at-point-functions` and never
+  `TAB` is bound to `dsh-emacs-chat-tab` in chat buffers: it completes the
+  draft in the input area, and from an empty composer or the transcript it
+  visits pending approval actions. dsh-emacs is only a completion *backend* —
+  it registers `completion-at-point-functions` and never
   drives a popup itself. When `dsh-emacs-slash-auto-complete` is on (default),
   dsh-emacs instead contributes `/` to whichever front-end already has its own
   auto mode turned on, and that front-end auto-pops the command list where it

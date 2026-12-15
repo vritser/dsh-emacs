@@ -260,7 +260,8 @@ slack, to read independently of other windows.
 
 The default `dsh-emacs-max-buffer-size` is 200000 characters. The renderer
 checks this soft limit after snapshots and completed live turns. It defers
-trimming while loading older history, while a window is not following (its point
+trimming while an approval is pending, while loading older history,
+while a window is not following (its point
 is above the input, or its view is scrolled beyond the slack), and when the
 input area's position cannot be located — so a cut never lands inside the
 draft. In chats with server pagination, a cut keeps the opening user
@@ -691,6 +692,53 @@ is no longer available, the click reports that the session is unavailable.
 
 ## Approval prompts
 
+Each tool permission request appears in its chat. The card shows the reason
+and, when the tool call is available, the command or arguments. A request
+can arrive while you are typing in another buffer or using the minibuffer.
+Background chats use the [desktop notification](#desktop-notifications)
+setting. The session list marks each affected chat with `[Approval]` until
+its last request is resolved or withdrawn.
+
+Press `C-c y` (`dsh-emacs-approve-tool`) to allow once or `C-c n`
+(`dsh-emacs-reject-tool`) to reject. With point anywhere on a permission
+card, the keys act only on that card. A card that is sending or already
+closed cannot redirect your decision to another request. From the composer
+or elsewhere in the transcript, the keys act on the oldest request in
+this chat that still has buttons. Your draft and cursor position in it
+are preserved. The shortcuts take precedence over global bindings such
+as a `C-c n` prefix only while this chat has an actionable approval
+(pending or awaiting retry), not while a decision is sending.
+
+You can also click **Allow once** or **Reject**. From an empty composer, press `TAB`
+to visit the first action, then `TAB` to advance and `RET` to submit.
+After the last action, `TAB` returns to the composer. In a nonempty draft
+`TAB` still completes text. Move point onto the card to reach its buttons
+without clearing the draft. Typing `y`, `n` or `C-g` elsewhere leaves
+requests pending.
+
+Each card waits for the server to acknowledge the decision before showing
+**Approved** or **Rejected**. On failure the buttons become available again.
+Check `*Messages*` for details before retrying.
+
+Closing a chat keeps requests you already received and their `[Approval]`
+marker. Reopen the session on the same connection to answer them. The
+host can still withdraw requests while the chat is closed. Disconnecting
+expires the actions. New requests arriving while the chat is closed pass
+to the next client.
+
+Approved, rejected, withdrawn and expired cards collapse to a single line.
+Click the heading or press `RET` on it to show or hide the reason and any
+command or arguments displayed when the card closed. A card without
+details stays on one line.
+
+Reopening a session or loading earlier rounds restores read-only cards
+for recorded decisions. If a decision arrives after the chat opens, the
+card appears then unless a matching live card already covers the request.
+History contains the original reason, which can
+differ from the localized text on a live request. The command is shown
+when the corresponding tool call is available. A record without a known
+decision cannot be used to grant permission.
+
 `dsh-emacs-approval-language` selects the language of approval reasons supplied
 by a dsh 0.2.0 host. Its default, **nil**, uses the first nonempty value from
 `system-messages-locale`, `LC_ALL`, `LC_MESSAGES`, and `LANG`, then English.
@@ -707,10 +755,9 @@ suffixes are accepted (`zh_CN.UTF-8` selects `zh-cn`, then `zh`). Empty or
 invalid translation values are skipped. Older hosts without localized reasons
 keep displaying their original text.
 
-The selected reason is fixed when the approval enters the queue, keeping the
-prompt and notification consistent. Notifications still prefer the actual
-command when it is available. This option selects host-provided text only;
-it does not translate commands, the yes/no reader, or the saved audit record.
+The card and notification share the reason selected on arrival. Notifications
+prefer the command when available. The option affects host-provided reasons
+only. Commands, button labels and saved audit records keep their original text.
 
 ## `ask` question prompts
 
@@ -780,8 +827,8 @@ instead of lost:
 - `M-x dsh-emacs-answer-question` (`C-c C-p`) lists the session's pending
   questions (one call is answered directly; several are chosen by their first
   question), asks them with the same reader, and submits the batch as a late
-  reply. Incoming questions and approvals wait until this picker and reader
-  close, including when you cancel with `C-g`;
+  reply. Incoming questions wait until this picker and reader close,
+  including when you cancel with `C-g`. Approval cards appear independently.
 - when the host records that reply the original card completes to
   `N/M answered` with the chosen options marked, and the answers also arrive in
   the transcript history on the next open or when loading older messages.

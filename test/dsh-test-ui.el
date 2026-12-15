@@ -1319,6 +1319,11 @@ both followers' prompts above their viewports."
         (ert-info ((format "%s" (format "fragment-update-preserves-fold-%s" style)))
           (should (map-elt (get-text-property (point-min) 'dsh-emacs-ui-state) :collapsed))
           (should (not (string-match-p "second" (buffer-string)))))
+        ;; An explicit reset takes effect even on an otherwise cached update.
+        (dsh-emacs-ui-update-fragment model :reset-fold t :expanded t)
+        (should (string-match-p "second" (buffer-string)))
+        (dsh-emacs-ui-update-fragment model :reset-fold t)
+        (should-not (string-match-p "second" (buffer-string)))
         (dotimes (_ 2)
           (goto-char (point-min))
           (dsh-emacs-ui-toggle-fragment)

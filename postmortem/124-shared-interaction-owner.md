@@ -1,5 +1,7 @@
 # 124 — One owner for the question and approval prompt slot
 
+Approval scheduling superseded by [209](209-inline-tool-approvals.md).
+
 Module placement superseded by [175](175-interaction-module-owner.md);
 the shared-slot and service-order decisions remain in effect.
 

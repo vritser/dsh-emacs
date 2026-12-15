@@ -718,9 +718,8 @@ Subsequent downstream frames:
   `rejected` (`{error:{name,message,code?,details?}}`). The response to
   `$events/result` is `{ok:true}` (value omitted). After the host receives a
   cancellation (a `cancel` frame or the session ending), a pending waterfall no
-  longer needs an answer. dsh-emacs removes the queued item by `eventId`; if the
-  corresponding question or approval is being displayed in the minibuffer, it
-  closes it immediately and does not send a stale outcome.
+  longer needs an answer. dsh-emacs retires the item by `eventId`, closing
+  the matching question reader or removing the approval card's buttons.
 - The `request` of an `approval/request` waterfall (after agent/signal stripping) =
   `{toolName, callId?, reason?, displayReason?}`; **0.2.0** adds
   `displayReason?: {en: string, [locale]: string}`, a presentation-only
@@ -732,6 +731,10 @@ Subsequent downstream frames:
   **There is no approvalId on the wire**: the host-generated approval id appears
   only in the persistent audit event pair `approval/asked`
   (`{id, toolName, callId?, reason?}`) → `approval/decided` (`{id, outcome}`).
+  dsh-emacs joins history records by `id` for display, including a decision
+  received live after the opening snapshot. The `callId`, when present,
+  links to a tool call and helps avoid duplicate cards. Only the original
+  live waterfall's `eventId` and `clientId` can submit a decision.
 - The `request` of a `user-questions/request` waterfall = `{questions:
   AskUserQuestionItem[], wait?}`; `AskUserQuestionItem = {id, question, header?,
   detail?, options?: [{label, description?}], multiSelect?, intent?}`.
@@ -2524,7 +2527,7 @@ the transcript dispatcher needs no new event branch. The durable change is a
 tool result's *meaning*: the timed `ask_user_question` pending payload is
 rendered as `pending` and settled from the `userQuestions` projection cell
 (adopted — §4.25, postmortem/073). `ApprovalRequestEvent.displayReason` is
-consumed by the live approval prompt (§11.5); it is not a durable event field.
+rendered on the live approval card (§11.5); it is not a durable event field.
 The four new host emits remain ignored, and `user-question-reply` messages are
 deliberately hidden by the transcript source filter. The
 `session/control` / `session/follow` shapes and the `inbox` queue
@@ -2631,14 +2634,12 @@ live `approval/request` / `user-questions/request` waterfall **taker**
 (`ui-session`'s `pendingInteractions`; `ui-approval` / `ui-user-questions` each
 register a domain), not in `session/list`.
 
-Current dsh-emacs state (deliberately kept): it shows running state only from the
-row's `running` flag and does **not** infer pending interactions. The reason is
-not a missing aggregation function, but that for a session with **no chat buffer
-open** this client hands the waterfall straight back to the host with `next`
-(`dsh-emacs-events--host-dispatch`), so the client simply has no state for such
-sessions. If "waiting for approval" is to be shown on the Emacs side in the
-future, the source that also holds for cold sessions is the persistent event pair
-`approval/asked` → `approval/decided` (§7.3), not the waterfall.
+dsh-emacs uses the row's `running` flag for running state. Its separate
+`[Approval]` marker reflects live `approval/request` deliveries retained
+by this client, including requests received before closing a chat.
+The same connection keeps them until settlement or cancellation. A new
+request for a closed chat goes back to the host with `next`. Durable
+audit events never create actionable buttons.
 
 A passive `session/state` read can report `pendingInput` separately.
 Reading reminders (§4.30) belong to a separate stream as well.
@@ -2995,10 +2996,10 @@ client should prefer `displayReason` for the locale it is showing and keep
 `reason` as the fallback for an older host or an absent locale.
 
 **dsh-emacs**: `dsh-protocol-approval-request` preserves the raw reason and
-decodes valid translations. Before queueing, `dsh-emacs-approval-language`
+decodes valid translations. On arrival, `dsh-emacs-approval-language`
 (nil by default: Emacs message locale, then environment) selects the full tag,
 base language, English, then raw reason. Empty or malformed translations are
-skipped. The prompt and notification fallback share this selected text; command
+skipped. The card and notification fallback share this selected text. Command
 details and the allowed/rejected response are unchanged (postmortem/074).
 
 ### 11.6 Reshaped existing surfaces — breaking but inert

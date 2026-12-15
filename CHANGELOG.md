@@ -32,6 +32,27 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Keep pending permissions when reopening a chat.** Requests already
+  received stay actionable on the same connection. Reopening also restores
+  recorded decisions as read-only cards.
+  (rationale: [postmortem/209](postmortem/209-inline-tool-approvals.md))
+
+- **Review closed tool permissions.** Click a card's heading or press
+  `RET` on it to revisit the reason and command shown before the request
+  was approved, rejected, withdrawn or expired.
+  (rationale: [postmortem/209](postmortem/209-inline-tool-approvals.md))
+
+- **Answer tool permissions from the draft.** Press `C-c y` to allow once
+  or `C-c n` to reject the oldest actionable request in the current chat.
+  Move point onto a card to choose that specific request.
+  (rationale: [postmortem/209](postmortem/209-inline-tool-approvals.md))
+
+- **Review tool permissions in the chat.** Each request has its own
+  **Allow once** and **Reject** buttons. Use the mouse or press `TAB`
+  from an empty composer and `RET` on an action. The session list marks
+  chats awaiting approval. Failed submissions keep their actions available.
+  (rationale: [postmortem/209](postmortem/209-inline-tool-approvals.md))
+
 - **See a turn's changed files.** When the Host recorded workspace changes,
   the turn tail shows a collapsed `Changed files · N files  +A -D` row with
   clickable paths and per-file counts. `dsh-emacs-show-workspace-changes`
@@ -115,6 +136,11 @@ minor) and stay undated until the release is cut.
   intervening line once, reducing delays in long chats.
 
 ### Fixed
+
+- **Show decisions received after reopening a chat.** A live result now
+  completes a request from the opening history. A matching live approval
+  keeps its own card without a second history row.
+  (rationale: [postmortem/209](postmortem/209-inline-tool-approvals.md))
 
 - **Refresh workspaces when access changes.** The session list now applies
   the server's replacement workspace and archive lists even during a refresh.

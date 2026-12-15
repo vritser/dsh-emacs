@@ -78,6 +78,15 @@ default (`dsh-emacs-history-rounds`). This also retrieves earlier rounds
 trimmed by `dsh-emacs-max-buffer-size`. Switching back to a live chat
 preserves it.
 
+Review [tool approvals](docs/customization.md#approval-prompts) in the chat.
+Use `C-c y` to allow once or `C-c n` to reject. These keys target the card
+at point, or the oldest actionable request in the chat when point is
+elsewhere. The session list shows `[Approval]` beside chats with pending
+requests. Reopen the chat on the same connection to answer a request you
+already received. Completed decisions return as read-only history cards.
+Click a heading or press `RET` on it to review the reason and command
+when available.
+
 In a chat, `M-x dsh-emacs-jobs-show-output` lets you choose a background
 job from the current roster and view its output.
 
@@ -97,6 +106,7 @@ to [toggle its reading reminder](docs/customization.md#reading-reminders).
 | `C-c C-c` | Send; while busy, queue input or interrupt if input and attachments are empty |
 | `C-u C-c C-c` | Steer the running turn (default configuration) |
 | `C-c C-b` | Interrupt the running turn |
+| `C-c y` / `C-c n` | Allow a tool call once / reject it while a request is pending |
 | `RET` on `继续生成` | [Continue a failed generation](docs/customization.md#continuing-a-failed-generation) and keep your draft and attachments |
 | `C-c C-q` / `C-c C-j` | [Manage pending messages / background jobs](docs/customization.md#queue-and-job-menus) |
 | `C-c C-m` / `C-c C-e` | Select a model / change reasoning effort, including in a [continuable subagent](docs/model-picker.md) |
@@ -109,7 +119,7 @@ to [toggle its reading reminder](docs/customization.md#reading-reminders).
 | `C-c C-s` / `C-c M-s` | Switch sessions in this workspace / across all workspaces |
 | `C-c C-r` | Refresh the chat |
 | `M-p` / `M-n` | Recall previous / next input |
-| `TAB` | Complete commands, skills, references, local paths, or words |
+| `TAB` | Visit pending approval buttons from an empty composer or the transcript. In a draft, complete commands, skills, references, local paths, or words |
 
 User messages stay left aligned with a teal left rail and light inner
 spacing, with one blank line before and after each question. Answers

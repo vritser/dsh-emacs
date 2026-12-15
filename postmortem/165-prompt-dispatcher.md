@@ -1,5 +1,7 @@
 # 165 — Waterfall prompts outside the WebSocket dispatcher
 
+Approval handling superseded by [209](209-inline-tool-approvals.md).
+
 ## Background
 
 `$events` waterfalls (`approval/request`, `user-questions/request`) were

@@ -1064,6 +1064,19 @@ DISPLAY-REASONS maps lowercase, hyphenated language tags to nonblank text;
 the UI selects a translation without changing the host's audit reason."
   tool-name call-id reason display-reasons)
 
+(cl-defstruct (dsh-protocol-approval-audit
+               (:constructor dsh-protocol-approval-audit--from-alist
+                             (event &aux
+                                    (data (dsh-protocol--field 'data event))
+                                    (id (dsh-protocol--field 'id data))
+                                    (request
+                                     (when (equal (dsh-protocol--field 'type event)
+                                                  "approval/asked")
+                                       (dsh-protocol-approval-request--from-alist data)))
+                                    (outcome (dsh-protocol--field 'outcome data)))))
+  "One durable request or outcome.  ID is unrelated to a waterfall event id."
+  id request outcome)
+
 ;; ---------------------------------------------------------------------------
 ;; userQuestions projection + timed-question wait (dsh 0.2.0)
 ;; ---------------------------------------------------------------------------

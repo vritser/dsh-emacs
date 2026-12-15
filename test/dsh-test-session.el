@@ -1685,6 +1685,40 @@ window's own point behind, which the session list now preserves per window."
             (should (dsh-emacs--busy-p))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest dsh-emacs-test-session-approval-repaints-live-rows ()
+  :tags '(dsh-unit)
+  (dsh-test--with-host-connection
+    (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+              ((symbol-function 'dsh-emacs-events--host-maybe-disconnect) #'ignore))
+      (with-temp-buffer
+        (let ((dsh-emacs--sessions-buffer (buffer-name))
+              (dsh-emacs--sessions
+               (dsh-emacs-test--session-items '(((sessionId . "a") (running . t)))))
+              (dsh-emacs--workspaces nil)
+              (dsh-emacs--archived-sessions nil)
+              (dsh-emacs--pinned-sessions nil)
+              (dsh-emacs--approval-queue nil)
+              (dsh-emacs-enable-notifications nil)
+              (dsh-emacs-session-recents-limit 1))
+          (dsh-emacs-session-mode)
+          (with-temp-buffer
+            (dolist (id '("a1" "a2"))
+              (dsh-emacs--approval-requested
+               (current-buffer) id "a"
+               '((toolName . "tool"))))
+            (with-current-buffer dsh-emacs--sessions-buffer
+              (should (= 2 (how-many "\\[Approval\\]" (point-min) (point-max))))
+              (should (text-property-any (point-min) (point-max)
+                                         'face 'dsh-emacs-status-running-face)))
+            (dsh-emacs--approval-cancelled "a1")
+            (with-current-buffer dsh-emacs--sessions-buffer
+              (should (string-match-p "\\[Approval\\]" (buffer-string))))
+            (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                       (lambda (_client _event _decision callback)
+                         (funcall callback t nil))))
+              (button-activate (next-button (point-min)))))
+          (should-not (string-match-p "\\[Approval\\]" (buffer-string))))))))
+
 ;; --- Test 120: session state comes from the running flag, do not invent an
 ;; interactive state from the wire ---
 ;; `projections.values.sessionStats.pendingInteraction' does not exist on the

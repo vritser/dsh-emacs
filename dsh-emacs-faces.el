@@ -756,10 +756,7 @@ Muted like the Goal Row's action glyphs (dsh web tints its queue actions
   `((((background light)) :foreground ,dsh-emacs-color-tool-pending-border :weight bold)
     (((background dark))  :foreground ,dsh-emacs-color-tool-pending-border-dark :weight bold)
     (t :inherit warning))
-  "Reserved face for a pending/approval status indicator (currently unused).
-The session list has no wire state for \"this session waits on the user\":
-dsh web derives it client-side from live approval/question waterfalls.  Kept
-so a user customization is not lost if that derivation is added later."
+  "Pending tool permission in the session list."
   :group 'dsh-emacs-faces)
 
 (defface dsh-emacs-status-unread-face
@@ -775,19 +772,19 @@ so a user customization is not lost if that derivation is added later."
   :group 'dsh-emacs-faces)
 
 ;;; ---------------------------------------------------------------------------
-;;;  Approval prompt faces
+;;;  Approval card faces
 ;;; ---------------------------------------------------------------------------
 
 (defface dsh-emacs-approval-justification-face
   `((((background light)) :foreground ,dsh-emacs-color-tool-pending-border)
     (((background dark))  :foreground ,dsh-emacs-color-tool-pending-border-dark)
     (t :inherit warning))
-  "Approval prompt justification (light orange)."
+  "Approval card justification (light orange)."
   :group 'dsh-emacs-faces)
 
 (defface dsh-emacs-approval-command-face
   '((t :inherit shadow))
-  "Approval prompt tool command (gray)."
+  "Approval card tool command (gray)."
   :group 'dsh-emacs-faces)
 
 ;;; ---------------------------------------------------------------------------

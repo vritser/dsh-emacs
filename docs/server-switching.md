@@ -37,10 +37,14 @@ Disconnect leaves the converted buffer open.
 
 Disconnect refuses while there is unsent text, a recalled draft, staged
 attachments, session creation, a pending submission/upload or other server
-write, a running local shell command, an active minibuffer/question/approval,
+write, a running local shell command, an active minibuffer or question,
 or a response currently being processed. Finish or explicitly discard that
 work and retry. No force-discard command is provided. A running server turn
 alone does not prevent disconnect; it continues on the server.
+
+An unanswered tool permission keeps an implicit connection open after
+the last chat closes. An explicit connection stays open even after all
+requests settle. Disconnecting expires outstanding permission buttons.
 
 Old chat buffers are closed, not retained as interactive snapshots. Reopening
 a session reloads its history. Per-session input history is cleared; explicitly

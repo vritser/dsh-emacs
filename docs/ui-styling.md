@@ -175,6 +175,15 @@ In `simple`, every state uses the leading dot and the row chrome is muted.
 Failure uses a red `●`; the interrupted state uses a stopped-face `●` instead
 of `full`'s `◐`. Execution-status dots are unchanged.
 
+Approval cards reuse this header grammar: the tool's variant icon (or state
+dot in `simple`), the displayed tool name as the header summary, the tool
+title face, and the state-tinted row chrome. The permission reason, command
+and action footer remain approval-specific; approved, rejected and withdrawn
+cards use the tool success/error/stopped tints. Expanded bodies indent the
+reason and command two columns, the action footer shares that indentation,
+a bash command keeps the `$` prompt face, and a settled expanded body ends
+with a blank line.
+
 Expanded bodies mirror dsh web's keyed toolviews.  Every one of them is drawn
 on the transcript background — no card surface band: a card's own faces (the
 `$` prompt, gutter numbers, the `-`/`+` diff colors) already carry its

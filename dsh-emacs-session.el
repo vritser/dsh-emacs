@@ -57,6 +57,7 @@
 (require 'dsh-emacs-server)
 
 (defvar dsh-emacs-events--readings)
+(defvar dsh-emacs--approval-queue)
 
 ;; These commands are defined in dsh-emacs.el, which loads this module to
 ;; install the session-list keymap.  Declare the cross-file API so native
@@ -1037,6 +1038,11 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
          ;; (`values.title') like dsh web; blank sessions show "New Session".
          (title-str
           (concat
+           (when (cl-some (lambda (frame)
+                            (equal session-id (plist-get frame :session-id)))
+                          (bound-and-true-p dsh-emacs--approval-queue))
+             (propertize "[Approval] " 'face 'dsh-emacs-status-pending-face
+                         'help-echo "Tool permission requested in chat"))
            (when (and (not shortcut) (not child)
                       (memq dsh-emacs-session-pin-display '(both workspace))
                       dsh-emacs--pinned-sessions

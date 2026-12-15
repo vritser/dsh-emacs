@@ -1148,6 +1148,9 @@ turn\" means the marker stays a positioning concern."
 (defvar-local dsh-emacs--tool-states (make-hash-table :test 'equal)
   "Map from toolCallId -> plist (:state :variant :title :summary :args :result).")
 
+(defvar-local dsh-emacs-render--approval-audits nil
+  "Unpaired approval records by audit id across history page boundaries.")
+
 (defvar-local dsh-emacs-render--turn nil
   "Evidence for the open turn, discarded together at its end.
 :start and :step locate the opener.  :slots counts opening claim entries
@@ -1217,6 +1220,7 @@ Each submission owns its row until failure, fallback or a matching run.")
         dsh-emacs--streaming-thinking nil
         dsh-emacs--streamed-step nil
         dsh-emacs--tool-states (make-hash-table :test 'equal)
+        dsh-emacs-render--approval-audits nil
         dsh-emacs--command-blocks (make-hash-table :test 'equal)
         dsh-emacs--pending-command nil
         dsh-emacs-render--turn-deliverables nil
@@ -2667,6 +2671,221 @@ transcript; they are removed with the buffer on a session reset/replay."
            (text (and document (dsh-protocol-plan-document-text document))))
       (and (stringp text) (not (string-empty-p (string-trim text))) text))))
 
+(defvar dsh-emacs--approval-queue)
+(declare-function dsh-emacs--approval-answer "dsh-emacs-interaction" (frame allow))
+(declare-function dsh-emacs--chat-has-approvals-p "dsh-emacs-interaction" ())
+(declare-function dsh-emacs-chat-tab "dsh-emacs" ())
+(declare-function dsh-emacs--composer-boundary "dsh-emacs-input" ())
+
+(defvar dsh-emacs-render--approval-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map button-map)
+    (define-key map (kbd "TAB") #'dsh-emacs-chat-tab)
+    map)
+  "Keep standard button activation while cycling between approval actions.")
+
+(defun dsh-emacs-render--approval-action (button)
+  "Submit the decision attached to BUTTON in its original chat."
+  (let* ((frame (button-get button 'dsh-emacs-approval-frame))
+         (on-button (and frame
+                         (eq frame (get-text-property
+                                    (point) 'dsh-emacs-approval-frame)))))
+    (dsh-emacs--approval-answer frame (button-get button 'dsh-emacs-allow))
+    ;; The action row disappears immediately.  Leave a keyboard user in
+    ;; the composer without moving a reader elsewhere in the transcript.
+    (when-let* ((end (and on-button (dsh-emacs--composer-boundary))))
+      (goto-char end))))
+
+(defun dsh-emacs-render--approval-command (call-id)
+  "Describe CALL-ID from this chat's tool state, if already available."
+  (when-let* ((state (and call-id (dsh-emacs-render--tool-state call-id))))
+    (let ((title (plist-get state :title))
+          (args (plist-get state :args)))
+      (cond
+       ((and (stringp args) (string-prefix-p "$ " args)) args)
+       ((and (stringp args) (not (string-empty-p args)))
+        (if (and (stringp title) (not (string-empty-p title)))
+            (format "%s — %s" title args)
+          args))
+       ((and (stringp title) (not (string-empty-p title))) title)))))
+
+(defun dsh-emacs-render--approval-matches-p (request frame)
+  "Whether audit REQUEST and live FRAME describe the same card in this chat.
+Use this comparison only for display.  Only a waterfall can own a reply."
+  (when (and request (equal (plist-get frame :session-id)
+                            dsh-emacs--buffer-session))
+    (pcase-let (((cl-struct dsh-protocol-approval-request tool-name call-id reason)
+                 request)
+                (live (plist-get frame :request)))
+      (and (or call-id (and reason (not (string-empty-p reason))))
+           (equal tool-name (dsh-protocol-approval-request-tool-name live))
+           (equal call-id (dsh-protocol-approval-request-call-id live))
+           (equal reason (dsh-protocol-approval-request-reason live))))))
+
+(defun dsh-emacs-render--forget-approval-audit (frame)
+  "Discard one snapshot request already resolved by live FRAME.
+The HTTP acknowledgement can arrive before the durable decision."
+  (setq dsh-emacs-render--approval-audits
+        (cl-delete-if
+         (lambda (pair)
+           (dsh-emacs-render--approval-matches-p
+            (dsh-protocol-approval-audit-request (cdr pair)) frame))
+         dsh-emacs-render--approval-audits :count 1)))
+
+(defun dsh-emacs-render--approval-footer (frame)
+  "Compose live actions or a send status for FRAME."
+  (let ((state (plist-get frame :state)))
+    (pcase state
+      ('sending (concat "  " (propertize "Sending…" 'face 'dsh-emacs-muted-face)))
+      ((or 'pending 'failed)
+       (with-temp-buffer
+         (insert "  ")
+         (when (eq state 'failed)
+           (insert (propertize "Send failed. Retry  "
+                               'face 'dsh-emacs-error-face)))
+         (dolist (allow '(t nil))
+           (unless allow (insert "  "))
+           (insert-text-button
+            (if allow "[Allow once]" "[Reject]")
+            'face (if allow 'dsh-emacs-tool-success-face
+                    'dsh-emacs-tool-error-face)
+            'keymap dsh-emacs-render--approval-map 'follow-link t
+            'action #'dsh-emacs-render--approval-action
+            'dsh-emacs-approval-frame frame 'dsh-emacs-allow allow))
+         (buffer-string))))))
+
+(defun dsh-emacs-render--approval-header (tool state)
+  "Return the left label, right label and row face for TOOL in STATE."
+  (pcase-let* ((`(,title ,status ,face)
+                (pcase state
+                  ('approved '("Approved" success dsh-emacs-tool-success-face))
+                  ('rejected '("Rejected" error dsh-emacs-tool-error-face))
+                  ('cancelled
+                   '("Approval withdrawn" stopped dsh-emacs-tool-stopped-face))
+                  ('expired
+                   '("Approval expired" stopped dsh-emacs-tool-stopped-face))
+                  ('unavailable
+                   '("Approval unavailable" stopped dsh-emacs-tool-stopped-face))
+                  ((or 'pending 'sending 'failed)
+                   '("Permission required" pending dsh-emacs-tool-pending-face))
+                  (_ (error "Unknown approval state: %S" state))))
+               (`(,variant . ,icon) (dsh-emacs-render--tool-variant tool))
+               (display-tool (or (cdr (assoc tool dsh-emacs-tool-titles))
+                                 (if (equal variant "others")
+                                     tool
+                                   (dsh-emacs-render--humanize-name tool)))))
+    (list (concat (dsh-emacs-render--tool-leading icon status)
+                  (propertize title 'face (dsh-emacs-render--row-label-face
+                                           'dsh-emacs-tool-title-face)))
+          display-tool (dsh-emacs-render--row-chrome-face face))))
+
+(defun dsh-emacs-render--approval-body (reason command)
+  "Format REASON and COMMAND, indenting every line of the card body."
+  (let* ((why (when (and reason (not (string-empty-p reason)))
+                (propertize reason 'face 'dsh-emacs-approval-justification-face)))
+         (detail (when (and command (not (string-empty-p command)))
+                   (if (string-prefix-p "$ " command)
+                       (concat (propertize "$ " 'face 'dsh-emacs-tool-bash-prompt-face)
+                               (substring command 2))
+                     (propertize command 'face 'dsh-emacs-approval-command-face))))
+         (lines (delq nil (list why detail))))
+    (when lines
+      (replace-regexp-in-string "^" "  " (string-join lines "\n") t t))))
+
+(defun dsh-emacs-render-approval (frame)
+  "Render live or historical FRAME and return its command for notification.
+Freeze the last displayed details when a live card closes."
+  (save-restriction
+    (widen)
+    (pcase-let* (((cl-struct dsh-protocol-approval-request tool-name call-id reason)
+                  (plist-get frame :request))
+                 (history (eq (plist-get frame :source) 'history))
+                 (id (plist-get frame (if history :audit-id :event-id)))
+                 (state (plist-get frame :state))
+                 (active (and (not history) (memq state '(pending sending failed))))
+                 (just-closed (not (or history active)))
+                 (`(,left ,right ,face)
+                  (dsh-emacs-render--approval-header tool-name state))
+                 (command (unless just-closed
+                            (dsh-emacs-render--approval-command call-id)))
+                 (body
+                  (if just-closed
+                      (when-let* ((block (dsh-emacs-ui-find-block "approval" id))
+                                  (snapshot (get-text-property
+                                             (car block) 'dsh-emacs-ui-state)))
+                        (alist-get :body snapshot))
+                    (dsh-emacs-render--approval-body
+                     (if history reason (plist-get frame :display-reason)) command))))
+      ;; Leave a blank line after expanded details on read-only cards.
+      (when (and body (not active) (not (string-suffix-p "\n" body)))
+        (setq body (concat body "\n")))
+      (dsh-emacs-ui-update-fragment
+       (dsh-emacs-ui-make-fragment
+        :namespace-id (if history "approval-history" "approval") :block-id id
+        :label-left left :label-right right :header-face face
+        :body body :style 'minimal
+        :footer (when active (dsh-emacs-render--approval-footer frame))
+        :non-foldable (if active t (seq-empty-p body))
+        :padding-above (and active (not (eq dsh-emacs-render-style 'simple))))
+       :reset-fold just-closed
+       :insert-before (dsh-emacs-render--input-insert-point))
+      command)))
+
+(defun dsh-emacs-render--approval-audit-merge (request prior)
+  "Merge PRIOR approval request data into REQUEST and return the result.
+Prefer details already present on REQUEST: a repeated ask can omit
+previously recorded fields."
+  (cond
+   ((null request) prior)
+   ((null prior) request)
+   (t
+    (cl-callf or (dsh-protocol-approval-request-tool-name request)
+              (dsh-protocol-approval-request-tool-name prior))
+    (cl-callf or (dsh-protocol-approval-request-call-id request)
+              (dsh-protocol-approval-request-call-id prior))
+    (cl-callf or (dsh-protocol-approval-request-reason request)
+              (dsh-protocol-approval-request-reason prior))
+    request)))
+
+(defun dsh-emacs-render--approval-audit-history (id request outcome)
+  "Render audit ID as a read-only card from REQUEST and OUTCOME."
+  (let ((state (pcase outcome
+                 ("allowed-once" 'approved)
+                 ("rejected" 'rejected)
+                 ("cancelled" 'cancelled)
+                 (_ 'unavailable))))
+    (dsh-emacs-render-approval
+     (list :source 'history :audit-id id :request request :state state))))
+
+(defun dsh-emacs-render--approval-audit (event)
+  "Pair approval records across pages and the snapshot-to-live boundary."
+  (pcase-let* ((audit (dsh-protocol-approval-audit--from-alist event))
+               ((cl-struct dsh-protocol-approval-audit id request outcome) audit)
+               (other (cdr (assoc id dsh-emacs-render--approval-audits))))
+    ;; A live-only exchange belongs to the waterfall.  Once replay has
+    ;; supplied either half, its counterpart may arrive on either path.
+    (when (and id (or request outcome)
+               (or other (eq dsh-emacs-render--footer-batch (current-buffer))))
+      (when other
+        (setq dsh-emacs-render--approval-audits
+              (assoc-delete-all id dsh-emacs-render--approval-audits))
+        (setq outcome (or outcome (dsh-protocol-approval-audit-outcome other)))
+        (setq request
+              (dsh-emacs-render--approval-audit-merge
+               request (dsh-protocol-approval-audit-request other))))
+      (cond
+       ;; Only one half has arrived; keep it until its counterpart shows up.
+       ((not (and request outcome))
+        (setf (dsh-protocol-approval-audit-request audit) request
+              (dsh-protocol-approval-audit-outcome audit) outcome)
+        (push (cons id audit) dsh-emacs-render--approval-audits))
+       ;; Both halves are present: render a read-only historical card unless
+       ;; a live card in this chat already describes the same exchange.
+       ((not (cl-some (lambda (frame)
+                        (dsh-emacs-render--approval-matches-p request frame))
+                      (bound-and-true-p dsh-emacs--approval-queue)))
+        (dsh-emacs-render--approval-audit-history id request outcome))))))
+
 (defun dsh-emacs-render--open-plan (button)
   "Open the historical document carried by BUTTON."
   (dsh-emacs-ui-navigate (point-marker) #'pop-to-buffer
@@ -2773,7 +2992,15 @@ Todo snapshots still apply when ordinary tool cards are hidden."
                         'dsh-emacs-tool-pending-face))
          :create-new t
          :expanded dsh-emacs-tool-expand-by-default
-         :insert-before insert-point))
+         :insert-before insert-point)
+        ;; The host stream can deliver a permission request before the
+        ;; session stream supplies its command.
+        (when call-id
+          (dolist (frame (bound-and-true-p dsh-emacs--approval-queue))
+            (when (and (eq (plist-get frame :chat) (current-buffer))
+                       (equal call-id (dsh-protocol-approval-request-call-id
+                                       (plist-get frame :request))))
+              (dsh-emacs-render-approval frame)))))
       seq))))
 
 ;;; ---------------------------------------------------------------------------
@@ -5480,6 +5707,9 @@ REFERENCES supplies session links for a replayed user message."
              (unless (dsh-emacs-render--history-page-p)
                (dsh-emacs-modeline-note-header event)))
             ("tool/call" (setq seq (dsh-emacs-render-tool-call event)))
+            ((or "approval/asked" "approval/decided")
+             (dsh-emacs-render--approval-audit event)
+             (setq seq (dsh-protocol-event-sequence--from-alist event)))
             ;; A replacement `tool/result' rewrites what the model sees; the human
             ;; card keeps the append-origin record.  Skipping the copy still counts
             ;; the event as consumed (seq returned), so the dedup anchor advances.
@@ -5561,13 +5791,14 @@ Keep the state needed by running calls and late question answers."
 
 (defun dsh-emacs-render--trim-buffer ()
   "Trim old transcript content when the buffer exceeds `dsh-emacs-max-buffer-size'.
-Defer while loading older history, while any displayed window is reading
-above the input anchor, or when the editable input area cannot be located:
-without a known boundary there is no cut point that provably spares the
-draft.  The size limit is soft in all three cases."
+Defer while loading history, reading above the input anchor, waiting for
+an approval or missing the editable input boundary.  Keep live actions
+and unsent input intact even when the buffer exceeds the soft limit."
   (when (and dsh-emacs-max-buffer-size
              (> (buffer-size) dsh-emacs-max-buffer-size)
              (not (buffer-narrowed-p))
+             (not (and (bound-and-true-p dsh-emacs--approval-queue)
+                       (dsh-emacs--chat-has-approvals-p)))
              (not (bound-and-true-p dsh-emacs--history-loading))
              (not (dsh-emacs-render--history-page-p))
              (let ((followers (dsh-emacs-render--following-windows)))

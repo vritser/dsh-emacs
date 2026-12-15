@@ -756,13 +756,31 @@
             dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
-;; TAB in a chat buffer must land on completion-at-point (the keyboard
-;; entry for slash completion)
-(ert-deftest dsh-emacs-test-completion-chat-mode-tab-bound-to-completion-at-point ()
+(ert-deftest dsh-emacs-test-completion-chat-tab-keeps-draft-completion ()
   :tags '(dsh-unit)
-  (ert-info ((format "%s" "chat-mode-tab-bound-to-completion-at-point"))
-    (should (eq (lookup-key dsh-emacs-mode-map (kbd "TAB"))
-                #'completion-at-point))))
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (completed 0))
+      (cl-letf (((symbol-function 'completion-at-point)
+                 (lambda () (interactive) (cl-incf completed))))
+        (goto-char dsh-emacs--input-marker)
+        (call-interactively (key-binding (kbd "TAB")))
+        (should (= 1 completed))
+        (dsh-emacs--approval-requested
+         (current-buffer) "id" "s"
+         '((toolName . "tool")))
+        (call-interactively (key-binding (kbd "TAB")))
+        (should (equal (button-label (button-at (point))) "[Allow once]"))
+        (call-interactively (key-binding (kbd "TAB")))
+        (should (equal (button-label (button-at (point))) "[Reject]"))
+        (call-interactively (key-binding (kbd "TAB")))
+        (should (= (point) dsh-emacs--input-marker))
+        (insert "/mo")
+        (call-interactively (key-binding (kbd "TAB")))
+        (should (= 2 completed))))))
+
 
 ;; --- Test 100b: input word completion (draft + transcript) ---
 ;; A word already written above the input completes: the transcript is a

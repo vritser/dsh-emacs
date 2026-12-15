@@ -81,6 +81,34 @@
             (should-error (dsh-emacs-continue-generation) :type 'user-error))
         (when (process-live-p proc) (delete-process proc))))))
 
+(ert-deftest dsh-emacs-test-events-last-detached-approval-owner ()
+  :tags '(dsh-unit)
+  (dolist (status '(initial connected))
+    (let* ((core (dsh-test--event-process :name "approval-owner" :noquery t))
+           (dsh-emacs-events--host-process core)
+           (dsh-emacs-events--host-ready t)
+           (dsh-emacs-events--client-id "client")
+           (dsh-emacs-events--readings nil)
+           (dsh-emacs-events--host-reconnect-timer nil)
+           (dsh-emacs--connection-attempt nil)
+           (dsh-emacs--connection-status status)
+           (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+           (dsh-emacs--sessions-buffer nil)
+           (dsh-emacs--approval-queue
+            (list (list :chat nil :event-id "first" :state 'pending)
+                  (list :chat nil :event-id "last" :state 'pending))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs-subagent-host-reset) #'ignore)
+                    ((symbol-function 'dsh-emacs-plan--cancel) #'ignore))
+            (dsh-emacs--approval-cancelled "first")
+            (should (process-live-p core))
+            (dsh-emacs--approval-cancelled "last")
+            (should-not dsh-emacs--approval-queue)
+            (should (eq (and (process-live-p core) t) (eq status 'connected)))
+            (should (eq dsh-emacs-events--host-process
+                        (and (eq status 'connected) core))))
+        (when (process-live-p core) (delete-process core))))))
+
 (ert-deftest dsh-emacs-test-events-loss-retires-waterfalls-before-ready ()
   :tags '(dsh-unit)
   (let* ((proc (dsh-test--event-process :name "core-loss" :noquery t))
@@ -89,7 +117,8 @@
          (dsh-emacs-events--client-id "old")
          (dsh-emacs--connection-session-status 'ready)
          (dsh-emacs--question-queue '((nil "q" "s")))
-         (dsh-emacs--approval-queue '((nil "a" "s")))
+         (dsh-emacs--approval-queue
+          (list (list :chat nil :event-id "a" :state 'pending)))
          (dsh-emacs--interaction-active '(question . "active"))
          (dsh-emacs--waterfall-cancelled-event-id nil))
     (unwind-protect
@@ -1248,8 +1277,9 @@
                  '((type . "ready") (clientId . "gen-1"))))
       (ert-info ("Same generation retains pending questions")
         (should (= 1 (length dsh-emacs--question-queue))))
-      (setq dsh-emacs--approval-queue
-            (list (list (current-buffer) "e-2" "sess-g" "bash" "reason" nil)))
+      (let ((dsh-emacs-enable-notifications nil))
+        (dsh-emacs--approval-requested
+         (current-buffer) "e-2" "sess-g" '((toolName . "bash") (reason . "reason"))))
       (dsh-emacs-events--host-item
        'process (dsh-protocol-core-item--from-alist
                  '((type . "ready") (clientId . "gen-2"))))
@@ -1280,9 +1310,10 @@
           (should (null messages))
           (should (equal "gen-quiet" dsh-emacs-events--client-id)))
         (setq dsh-emacs--question-queue
-              (list (list (current-buffer) "e-3" "s" '((id . "q"))))
-              dsh-emacs--approval-queue
-              (list (list (current-buffer) "e-4" "s" "bash" "r" nil)))
+              (list (list (current-buffer) "e-3" "s" '((id . "q")))))
+        (let ((dsh-emacs-enable-notifications nil))
+          (dsh-emacs--approval-requested
+           (current-buffer) "e-4" "s" '((toolName . "bash") (reason . "r"))))
         (dsh-emacs-events--host-item
          'process '((type . "ready") (clientId . "gen-loud")))
         (ert-info ((format "%s" "events-generation-reports-retired-work"))
@@ -1303,9 +1334,12 @@
               (dsh-emacs--question-queue
                (list (list chat "q-cancel" "sess-q" '((id . "qa")))
                      (list chat "q-keep" "sess-q" '((id . "qb")))))
-              (dsh-emacs--approval-queue
-               (list (list chat "a-cancel" "sess-q" "fs" "r" nil)
-                     (list chat "a-keep" "sess-q" "bash" "r" nil))))
+              (dsh-emacs--approval-queue nil)
+              (dsh-emacs-enable-notifications nil))
+          (dsh-emacs--approval-requested
+           chat "a-cancel" "sess-q" '((toolName . "fs") (reason . "r")))
+          (dsh-emacs--approval-requested
+           chat "a-keep" "sess-q" '((toolName . "bash") (reason . "r")))
           (dsh-emacs-events--host-item
            'process (dsh-protocol-core-item--from-alist
                      '((type . "cancel") (eventId . "q-cancel"))))
@@ -1318,7 +1352,7 @@
                      '((type . "cancel") (eventId . "a-cancel"))))
           (ert-info ((format "%s" "events-cancel-retires-matching-approval"))
             (should (= 1 (length dsh-emacs--approval-queue)))
-            (should (equal "a-keep" (nth 1 (car dsh-emacs--approval-queue))))
+            (should (dsh-emacs--approval-find "a-keep"))
             (should (= 1 (length dsh-emacs--question-queue)))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 

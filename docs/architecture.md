@@ -21,7 +21,7 @@ dsh-emacs/
 ├── dsh-emacs-server.el       # HTTP/RPC client, server bootstrap, authentication, configuration entry
 ├── dsh-emacs-provider.el     # Minibuffer provider setup through settings and credential RPCs
 ├── dsh-emacs-model.el        # Model/effort catalog readers, picker options and selection RPCs
-├── dsh-emacs-interaction.el  # Question/approval readers, prompt slot, waits and late answers
+├── dsh-emacs-interaction.el  # Approval cards, question reader, waits and late answers
 ├── dsh-emacs-attachments.el  # Acquisition, staged attachment state, media setup and file uploads
 ├── dsh-emacs-command.el      # Slash surface: commands/list + commands/execute, "/" completion and menu
 ├── dsh-emacs-skill.el        # Skill catalog (skills/list) and /name gestures
@@ -74,7 +74,8 @@ The transcript is preserved. Stable named `eval-after-load` callbacks
 register optional icon integrations without retaining a new anonymous callback
 body on each source revision.
 
-Reload refuses during an active minibuffer, question or approval interaction,
+Pending approval buttons remain usable across reload on the same connection.
+Reload refuses during an active minibuffer or question interaction,
 or while any chat/draft is creating a session, loading history, uploading
 attachments or awaiting a prompt/command submission response. Ordinary
 streaming is not a blocker: existing callbacks continue against their retained
@@ -232,11 +233,12 @@ content even when the body is folded. Optional
 `padding` adds a blank line above and below the fragment; standalone
 diagnostics use it to retain their spacing when folded or replaced. Padding
 belongs to the fragment bounds but carries neither header nor body faces.
-`dsh-emacs-ui-update-fragment` replaces that snapshot while preserving the
-user's fold state. Nil fields clear previous values; this is not a patch API.
+`dsh-emacs-ui-update-fragment` preserves the user's fold state by default.
+Passing `:reset-fold t` reapplies the initial visibility from `:expanded`
+even on an existing block. Nil fields clear previous values.
 It returns the exact `(START . END)` range, excluding surrounding spacing.
-An identical snapshot skips rendering when the buffer change tick, measured
-width and label separator still match the last successful update. Snapshot
+Without a fold reset, an identical snapshot skips rendering when the buffer
+change tick, width and label separator match the last update. Snapshot
 strings are copied so later caller mutation cannot fool this comparison.
 Otherwise it renders again; identical rendered text and properties still
 return the range without buffer writes or viewport measurement.
@@ -996,19 +998,16 @@ Protocol structs remain the only question wire decoder, and waterfall/RPC
 ownership is unchanged.
 See [decision record 042](../postmortem/042-question-prompts.md).
 
-Questions and approvals keep separate FIFO queues but share one interaction
-owner, `dsh-emacs--interaction-active`. It holds `(kind . event-id)` while a
-waterfall is read, or `(late-answer)` during the late picker and reader.
-`dsh-emacs--interaction-drain` finishes the current kind's queue before
-switching to the other kind; late-answer cleanup starts with questions.
-This preserves the existing service order, rather than imposing arrival
-order across both queues. Each handler owns its reader and result submission;
-dynamic bindings release the slot and its cancellation marker on exit.
-Remote cancellation must match both kind and event id before closing a
-minibuffer. Plan documents bypass this slot. See
-[decision record 124](../postmortem/124-shared-interaction-owner.md).
+Foreground questions share a FIFO queue. `dsh-emacs--interaction-active`
+holds `(question . event-id)` during the read or `(late-answer)` during the
+late picker and reader. `dsh-emacs--interaction-drain` answers queued
+questions while the slot is free. Remote cancellation must match the active
+question before closing its minibuffer. Plan documents and approval cards
+remain independent of this slot. See
+[decision record 124](../postmortem/124-shared-interaction-owner.md) and
+[decision record 209](../postmortem/209-inline-tool-approvals.md).
 
-`dsh-emacs-interaction.el` owns those queues and the slot, reader options,
+`dsh-emacs-interaction.el` owns question scheduling, approval state,
 cancellation, foreground wait claims, late answers and the buffer-local
 question projection mirror. Events requires this owner directly and supplies
 decoded data; transport stream operations and transcript updates remain lazy
@@ -1025,8 +1024,7 @@ when the coordinator's name formatter is not loaded. See
 Prompts are scheduled outside the WebSocket dispatcher: while a message batch
 is dispatching, `dsh-emacs--interaction-run` starts the reader from a
 zero-delay timer so a host `cancel` frame (another client answered) can still
-be consumed. Approval prompts also bind `use-dialog-box` nil, because a native
-dialog cannot be aborted by that frame. See
+be consumed. See
 [decision record 165](../postmortem/165-prompt-dispatcher.md).
 
 dsh 0.2.0's **timed** form adds two rules on top of that reader, without
@@ -1040,7 +1038,7 @@ answer after a long read. A question whose window closed — `continued` in
 the `userQuestions` projection — is answered later by
 `M-x dsh-emacs-answer-question`, which runs the same reader and submits through
 `userQuestions/answer`. The picker and reader reserve the same global prompt
-slot as foreground questions and approvals, draining queued work on exit.
+slot as foreground questions, draining queued questions on exit.
 Only a true answer response reports acceptance. The questions come from the
 projection, which the interaction module keeps buffer-local per chat. Events
 feeds it from the `session/control` increment, control baseline and follow
@@ -1059,9 +1057,49 @@ Approval waterfalls decode through `dsh-protocol-approval-request`: the raw
 audit reason stays intact beside a normalized locale-to-text alist.
 `dsh-emacs--approval-display-reason` selects the full language tag, base language,
 English, then raw reason, using `dsh-emacs-approval-language` or the Emacs message
-locale. Selection occurs before queueing, so the notification and ordinary
-yes/no prompt share one value. The command detail and outcome RPC are unchanged.
+locale. The card and notification share the translation selected on arrival.
 See [decision record 074](../postmortem/074-localized-approval-reasons.md).
+
+Each delivery in `dsh-emacs--approval-queue` is a plist with `:source` set
+to `live`. It retains the decoded `:request` alongside `:display-reason`.
+Its `:state` is `pending`, `sending` or `failed` until the delivery retires.
+Only `pending` and `failed` accept a decision. Historical cards use the same
+renderer with source `history` and an audit ID. They never enter the queue.
+The renderer keys each live fragment by event ID and keeps it open while pending,
+updating command details if the tool call arrives later. Buttons carry the
+delivery identity so an obsolete callback cannot settle a replacement
+with the same ID.
+A pending send disables the actions until acknowledgement. Errors restore
+them for manual retry. The session list derives its marker from these records
+independently of reading reminders. Closing a chat clears its buffer
+reference. The delivery retains the core connection and reattaches after
+the matching follow snapshot has replayed its tool calls. The core buffer
+owns the HTTP callback so a reply can settle while the chat is closed.
+The submission temporarily extends `signal-hook-function` to record function
+names (never arguments) for a `wrong-type-argument` during transport cleanup,
+preserving any existing hook. The last detached approval can release an
+implicit connection when all views are closed. An explicit connection
+remains an owner until disconnect. Cancellation and connection loss retire
+the actions.
+On settlement the renderer takes the last displayed body from the fragment
+snapshot, drops the action footer and resets the fold. The heading toggles
+read-only details even if the tool cache later changes.
+
+Replay pairs `approval/asked` and `approval/decided` by audit ID across
+pages. A live decision can complete a request from the opening snapshot.
+The renderer retains partial details until both halves arrive. It checks
+the session, tool, call ID and original reason against live deliveries,
+including those waiting for reattachment. A matching card owns the display.
+If its HTTP acknowledgement arrives first, that card consumes the matching
+cached request. The `approval-history` namespace keeps read-only cards
+separate from live delivery IDs.
+
+The chat keymap exposes `C-c y` and `C-c n` while the chat has an actionable
+approval (pending or awaiting retry); a sending card does not capture them.
+Both commands use the same submission path as the buttons. The fragment's
+event ID selects the card at point. Outside a card the search runs from the
+oldest delivery, skipping other chats and in-flight requests.
+See [decision record 209](../postmortem/209-inline-tool-approvals.md).
 
 Plan review is a document interaction in `dsh-emacs-plan.el`. The protocol
 question struct retains the intent kind, approval label and optional call id;
@@ -1831,10 +1869,10 @@ gate in `dsh-emacs-events.el`. See
   The session list uses these ranks for Pinned and workspace ordering.
   See [206](../postmortem/206-session-pinning.md). `$events` carries the
   session list's live changes (`api-session/added|removed|status|activity`
-  emits) and the approval/question waterfalls.  The session list or any live
-  chat keeps this connection alive, so a chat opened directly (without the
-  list) still receives queue projections and question/approval waterfalls;
-  it closes when the last owner goes away and is self-healing: synchronous
+  emits) and the approval/question waterfalls. The session list, any live
+  chat or a pending approval retains the connection. A chat opened without the
+  list still receives queue projections and question/approval waterfalls.
+  The stream closes when its last owner goes away. Synchronous
   connect failures are reported and retried without aborting chat
   activation, and dropping out of chat mode releases the chat's ownership.
 

@@ -18,6 +18,17 @@
     (process-put process 'dsh-server-owner (dsh-emacs--server-capture-owner))
     process))
 
+(defmacro dsh-test--with-host-connection (&rest body)
+  "Run BODY with a live core process buffer for `dsh-emacs-events--host-process'."
+  (declare (indent 0) (debug t))
+  `(let* ((buffer (generate-new-buffer " *dsh-test-host*"))
+          (process (make-pipe-process :name "dsh-test-host"
+                                      :buffer buffer :noquery t))
+          (dsh-emacs-events--host-process process))
+     (unwind-protect (progn ,@body)
+       (when (process-live-p process) (delete-process process))
+       (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 (defun dsh-test--fresh-process (form)
   "Evaluate FORM in a fresh Emacs; return (STATUS . OUTPUT)."
   (with-temp-buffer

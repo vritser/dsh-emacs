@@ -667,10 +667,12 @@ WIDTH, when supplied, is the body width already measured by the caller."
                               face t text))
     text))
 
-(cl-defun dsh-emacs-ui-update-fragment (model &key create-new expanded insert-before)
+(cl-defun dsh-emacs-ui-update-fragment (model &key create-new expanded reset-fold
+                                              insert-before)
   "Replace or insert the complete MODEL snapshot.
 Existing blocks preserve their fold state; nil fields clear old values.
 CREATE-NEW bypasses lookup.  EXPANDED sets initial visibility.
+RESET-FOLD applies EXPANDED to an existing block as well.
 INSERT-BEFORE selects the insertion position for a new block.
 Return the exact (START . END) range, excluding surrounding spacing.
 Rendering completes before editing; failed replacements roll back and signal."
@@ -696,7 +698,7 @@ Rendering completes before editing; failed replacements roll back and signal."
                                       dsh-emacs-ui--blocks)))
                  (text
                   (progn
-                    (when (and entry
+                    (when (and entry (not reset-fold)
                                (eql (nth 2 entry) (buffer-modified-tick))
                                (equal (nth 3 entry) layout)
                                (equal-including-properties
@@ -712,7 +714,9 @@ Rendering completes before editing; failed replacements roll back and signal."
                                           (map-elt state :body)))
                            (cons cache model)
                          model)
-                       (if block (not (map-elt state :collapsed)) expanded)
+                       (if (and block (not reset-fold))
+                           (not (map-elt state :collapsed))
+                         expanded)
                        width)))))
             (when (and block
                        (let ((old (buffer-substring (car block) (cdr block)))

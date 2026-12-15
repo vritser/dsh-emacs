@@ -73,7 +73,8 @@
                    (require 'dsh-emacs-events)
                    (setq dsh-emacs--question-queue
                          '((nil "discard" "s") (nil "keep" "s"))
-                         dsh-emacs--approval-queue '((nil "discard" "s")))
+                         dsh-emacs--approval-queue
+                         (list (list :event-id "discard" :chat nil :state 'pending)))
                    (dsh-emacs-events--host-item
                     nil '((type . "cancel") (eventId . "discard")))
                    (should (equal (mapcar #'cadr dsh-emacs--question-queue)
@@ -1035,8 +1036,8 @@
                        (funcall cb t nil)))
                     ((symbol-function 'completing-read-multiple)
                      (lambda (&rest _) (setq prompted t) '("Yes")))
-                    ((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) (setq prompted t) t)))
+                    ((symbol-function 'dsh-emacs-render-approval)
+                     (lambda (_) (setq prompted t))))
             ;; Question waterfall for an unopened session -> handed to next taker, no prompt
             (dsh-emacs-events--host-item
              'process
@@ -1266,65 +1267,201 @@
               (should (null dsh-emacs--question-queue)))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
-;; --- Test 78a: approval/request frame dispatch -> approval -> answer (incl. while
-;; history is loading) ---
-;; When a sandbox tool needs a file outside the workspace, the host pushes a waterfall
-;; over the `$events' stream
-;; (approval/request, eventId + agentId + request.toolName/reason/callId).
-;; The client shows the approval, reads the decision, and posts the outcome to the
-;; unary endpoint POST /api/$events/result (value = ApprovalOutcome string). Like
-;; questions, approvals are not gated on history loading.
-(ert-deftest dsh-emacs-test-questions-approval-frame-answered ()
+(ert-deftest dsh-emacs-test-questions-approval-cards-independent ()
   :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-dispatch*"))
-         (responds nil))
-    (unwind-protect
-        (let ((dsh-emacs--chat-buffers (make-hash-table :test 'equal))
-              (dsh-emacs-events--client-id "c1")
-              (dsh-emacs-enable-notifications nil))
-          (puthash "sess-ap" chat dsh-emacs--chat-buffers)
-          (with-current-buffer chat
-            (setq-local dsh-emacs--buffer-session "sess-ap"))
-          (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) t))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (client-id event-id outcome cb)
-                       (push (list client-id event-id outcome) responds)
-                       (funcall cb t nil))))
-            (dsh-emacs-events--host-item
-             'process
-             '((type . "waterfall")
-               (event . "approval/request")
-               (eventId . "rpc-ap")
-               (agentId . "sess-ap")
-               (request . ((toolName . "fs")
-                           (reason . "read outside workspace")
-                           (callId . "call-x")))))
-            (let ((entry (car responds)))
-              (ert-info ((format "%s" "approval-frame-answered"))
-                (should (and (equal "c1" (nth 0 entry))
-                             (equal "rpc-ap" (nth 1 entry))
-                             (equal '((kind . "result") (value . "allowed-once"))
-                                    (nth 2 entry))))))
-            ;; Approvals must also be answered while history is loading (the mux replays
-            ;; pending
-            ;; approvals when opened)
-            (with-current-buffer chat
-              (setq-local dsh-emacs--event-history-loading t))
-            (setq responds nil)
-            (dsh-emacs-events--host-item
-             'process
-             '((type . "waterfall")
-               (event . "approval/request")
-               (eventId . "rpc-ap2")
-               (agentId . "sess-ap")
-               (request . ((toolName . "bash")))))
-            (ert-info ((format "%s" "approval-frame-during-history-load-answered"))
-              (should (and responds (equal "rpc-ap2" (nth 1 (car responds))))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
+  (dsh-test--with-host-connection
+    (dolist (dsh-emacs-render-style '(full simple))
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (let ((dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+              (dsh-emacs--approval-queue nil)
+              (dsh-emacs--interaction-active '(question . "busy"))
+              (dsh-emacs-events--client-id "client")
+              (dsh-emacs-enable-notifications nil)
+              requests reply)
+          (puthash "s" (current-buffer) dsh-emacs--chat-buffers)
+          (setq-local dsh-emacs--buffer-session "s"
+                      dsh-emacs--tool-states (make-hash-table :test #'equal))
+          (puthash "call" '(:title "Bash" :args "$ cat /tmp/data")
+                   dsh-emacs--tool-states)
+          (goto-char dsh-emacs--input-marker)
+          (insert "my draft")
+          (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                     (lambda (client event outcome cb)
+                       (push (list client event outcome) requests)
+                       (setq reply cb))))
+            (dolist (id '("first" "first" "second"))
+              (dsh-emacs-events--host-item
+               nil `((type . "waterfall") (event . "approval/request")
+                     (eventId . ,id) (agentId . "s")
+                     (request (toolName . "bash") (callId . "call")
+                              (reason . ,(concat "Read " id))))))
+            (should-not requests)
+            (should (equal (dsh-emacs--get-input) "my draft"))
+            (should (= (point) (+ dsh-emacs--input-marker 8)))
+            (should (= 2 (how-many "Permission required" (point-min) (point-max))))
+            (goto-char (point-min))
+            (search-forward "Read first")
+            (search-forward "$ cat /tmp/data")
+            (call-interactively (key-binding (kbd "TAB")))
+            (should (equal (button-label (button-at (point))) "[Allow once]"))
+            (call-interactively (key-binding (kbd "TAB")))
+            (should (equal (button-label (button-at (point))) "[Reject]"))
+            (call-interactively (key-binding (kbd "RET")))
+            (should (= (point) (dsh-emacs--input-end)))
+            (should (equal requests
+                           '(("client" "first" ((kind . "result") (value . "rejected"))))))
+            (should (string-match-p "Sending" (buffer-string)))
+            (should (= 1 (how-many "Allow once" (point-min) (point-max))))
+            (funcall reply t nil)
+            (should (string-match-p "Rejected" (buffer-string)))
+            (should-not (string-match-p "Read first" (buffer-string)))
+            (goto-char (point-min))
+            (search-forward "Read second")
+            (button-activate (next-button (point)))
+            (should (equal (car requests)
+                           '("client" "second" ((kind . "result") (value . "allowed-once")))))
+            (funcall reply t nil)
+            (should (string-match-p "Approved" (buffer-string)))
+            (should-not (next-button (point-min)))
+            (should-not dsh-emacs--approval-queue)
+            (should (equal (dsh-emacs--get-input) "my draft"))))))))
 
-;; Localized reasons travel through dispatch, queue, notification and the
-;; ordinary decision reader.  Every expected string differs from raw reason.
+
+(ert-deftest dsh-emacs-test-questions-approval-header-rejects-unknown-state ()
+  :tags '(dsh-unit)
+  (dolist (state '(unknown nil))
+    (let ((err (should-error (dsh-emacs-render--approval-header "bash" state))))
+      (should (equal (error-message-string err)
+                     (format "Unknown approval state: %S" state))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-card-uses-tool-row-chrome ()
+  :tags '(dsh-unit)
+  (dolist (style '(full simple))
+    (dolist (case '((pending "Permission required" dsh-emacs-tool-pending-face)
+                    (approved "Approved" dsh-emacs-tool-success-face)
+                    (rejected "Rejected" dsh-emacs-tool-error-face)
+                    (cancelled "Approval withdrawn"
+                     dsh-emacs-tool-stopped-face)))
+      (pcase-let ((`(,state ,title ,face) case))
+        (with-temp-buffer
+          (dsh-emacs-mode)
+          (setq-local dsh-emacs--buffer-session "s")
+          (let ((dsh-emacs-render-style style)
+                (dsh-emacs--approval-queue nil)
+                (dsh-emacs-enable-notifications nil)
+                (id (format "approval-%s-%s" style state)))
+            (dsh-emacs--approval-requested
+             (current-buffer) id "s" '((toolName . "bash") (reason . "Why")))
+            (unless (eq state 'pending)
+              (dsh-emacs--approval-update (dsh-emacs--approval-find id) state))
+            (let* ((block (dsh-emacs-ui-find-block "approval" id))
+                   (model (and block
+                               (get-text-property
+                                (car block) 'dsh-emacs-ui-state)))
+                   (label (alist-get :label-left model))
+                   (title-pos (and label (string-match
+                                          (regexp-quote title) label))))
+              (should block)
+              (should (equal (alist-get :label-right model) "Bash"))
+              (should (eq (alist-get :header-face model)
+                          (if (eq style 'simple)
+                              'dsh-emacs-event-row-face
+                            face)))
+              (should (string-prefix-p "  Why" (alist-get :body model)))
+              (should (eq (and (string-suffix-p
+                                "\n" (alist-get :body model)) t)
+                          (not (eq state 'pending))))
+              (should (if (eq state 'pending)
+                          (string-prefix-p "  " (alist-get :footer model))
+                        (null (alist-get :footer model))))
+              (should (equal (get-text-property title-pos 'face label)
+                             (if (eq style 'simple)
+                                 '(bold dsh-emacs-event-row-face)
+                               'dsh-emacs-tool-title-face)))
+              ;; A leading glyph and separator precede the title.
+              (should (let ((pos (string-match
+                                  (concat " " (regexp-quote title))
+                                  label)))
+                        (and pos (> pos 0)))))))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-indents-multiline-body ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "s")
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs--tool-states (make-hash-table :test #'equal)))
+      (puthash "c1" '(:title "Bash" :args "$ echo one\necho two")
+               dsh-emacs--tool-states)
+      (let ((dsh-emacs-enable-notifications nil))
+        (dsh-emacs--approval-requested
+         (current-buffer) "id" "s"
+         '((toolName . "bash") (reason . "First line\nSecond line")
+           (callId . "c1"))))
+      (let* ((block (dsh-emacs-ui-find-block "approval" "id"))
+             (model (get-text-property (car block) 'dsh-emacs-ui-state))
+             (body (substring-no-properties (alist-get :body model))))
+        (should (string-match-p
+                 (regexp-quote "  First line\n  Second line") body))
+        (should (string-match-p
+                 (regexp-quote "  $ echo one\n  echo two") body))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-answer-dead-process-buffer-refuses ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let* ((dead (generate-new-buffer " *dsh-dead-process*"))
+           (proc (make-pipe-process :name "dsh-dead-buffer"
+                                    :buffer dead :noquery t))
+           (dsh-emacs-events--host-process proc)
+           (dsh-emacs-events--client-id "client")
+           (dsh-emacs--approval-queue nil)
+           (dsh-emacs-enable-notifications nil)
+           sent)
+      (unwind-protect
+          (progn
+            (kill-buffer dead)
+            (dsh-emacs--approval-requested
+             (current-buffer) "wf" "s"
+             '((toolName . "bash") (reason . "why")))
+            (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                       (lambda (&rest _) (setq sent t))))
+              (let ((err (should-error
+                          (dsh-emacs--approval-answer
+                           (car dsh-emacs--approval-queue) t)
+                          :type 'user-error)))
+                (should (equal (error-message-string err)
+                               "dsh core connection is not available"))))
+            (should-not sent)
+            (should (eq (plist-get (car dsh-emacs--approval-queue) :state)
+                        'pending))
+            (should (next-button (point-min))))
+        (when (process-live-p proc) (delete-process proc))
+        (when (buffer-live-p dead) (kill-buffer dead))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-stale-button-keeps-point ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (stale (list :source 'live :chat (current-buffer)
+                       :event-id "stale" :state 'pending)))
+      (let ((inhibit-read-only t))
+        (goto-char (point-min))
+        (insert-text-button "[Allow once]"
+                            'dsh-emacs-approval-frame stale
+                            'dsh-emacs-allow t
+                            'action #'ignore))
+      (goto-char (point-min))
+      (let ((button (button-at (point)))
+            (before (point)))
+        (should button)
+        (should-error
+         (dsh-emacs-render--approval-action button)
+         :type 'user-error)
+        (should (= (point) before))))))
+
 (ert-deftest dsh-emacs-test-questions-approval-localization-preserves-audit-and-call-identity ()
   :tags '(dsh-unit)
   (let* ((wire '(("toolName" . "bash") ("callId" . "call-localized")
@@ -1341,89 +1478,93 @@
       (should (equal (dsh-emacs--approval-display-reason request) "显示理由"))
       (should (equal wire original)))))
 
-(ert-deftest dsh-emacs-test-questions-approval-localized-queued ()
+(ert-deftest dsh-emacs-test-questions-approval-localized-card ()
   :tags '(dsh-unit)
-  (dolist (case
-           '(("explicit-region" "ZH_cn.UTF-8" "en_US.UTF-8" nil
-              ((en . "English") (zh . "中文") (zh-CN . "简体")) "简体")
-             ("base-language" "zh-TW" nil nil
-              ((en . "English") (zh . "中文")) "中文")
-             ("message-locale" nil "zh_CN.UTF-8" "en_US.UTF-8"
-              ((en . "English") (zh . "中文")) "中文")
-             ("environment-locale" nil nil "zh_CN.UTF-8"
-              ((en . "English") (zh . "中文")) "中文")
-             ("lc-all-precedence" nil nil
-              (("LC_ALL" . "zh_CN.UTF-8") ("LC_MESSAGES" . "en_US.UTF-8")
-               ("LANG" . "en_US.UTF-8"))
-              ((en . "English") (zh . "中文")) "中文")
-             ("lc-messages-precedence" nil nil
-              (("LC_ALL" . "") ("LC_MESSAGES" . "zh_CN.UTF-8")
-               ("LANG" . "en_US.UTF-8"))
-              ((en . "English") (zh . "中文")) "中文")
-             ("english-fallback" "fr-FR" nil nil
-              ((en . "English") (zh . "中文")) "English")
-             ("blank-translation" "zh" nil nil
-              ((en . "English") (zh . "  \n")) "English")
-             ("malformed-translation" "zh" nil nil
-              ((en . "English") (zh . 7)) "English")
-             ("raw-fallback" "fr" nil nil ((zh . "中文")) "Raw reason")
-             ("legacy" "zh" nil nil nil "Raw reason")
-             ("malformed-map" "zh" nil nil :json-false "Raw reason")
-             ("string-keys" "zh-CN" nil nil
-              (("en" . "English") ("ZH_cn" . "简体")) "简体")))
-    (pcase-let ((`(,name ,language ,messages ,environment ,translations ,expected)
-                 case))
-      (let ((chat (generate-new-buffer " *dsh-test-localized-approval*"))
-            (dsh-emacs-approval-language language)
-            (system-messages-locale messages)
-            (process-environment (copy-sequence process-environment))
-            (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
-            (dsh-emacs--interaction-active '(question . "occupied"))
-            (dsh-emacs--question-queue nil)
-            (dsh-emacs--approval-queue nil)
-            (dsh-emacs-events--client-id "localized-client")
-            prompted notified response)
-        (unwind-protect
-            (progn
-              (dolist (variable '("LC_ALL" "LC_MESSAGES" "LANG"))
-                (setenv variable nil))
-              (if (listp environment)
-                  (dolist (entry environment) (setenv (car entry) (cdr entry)))
-                (setenv "LANG" environment))
-              (puthash "localized-session" chat dsh-emacs--chat-buffers)
-              (cl-letf (((symbol-function 'y-or-n-p)
-                         (lambda (prompt) (setq prompted prompt) nil))
-                        ((symbol-function 'dsh-emacs-notify--post)
-                         (lambda (_session body _chat) (setq notified body)))
-                        ((symbol-function 'dsh-emacs--events-result-async)
-                         (lambda (client event outcome callback)
-                           (setq response (list client event outcome))
-                           (funcall callback t nil))))
-                (dsh-emacs-events--host-item
-                 'process
-                 `((type . "waterfall") (event . "approval/request")
-                   (eventId . "localized-event") (agentId . "localized-session")
-                   (request . ((toolName . "bash") (callId . "localized-call")
-                               (reason . "Raw reason")
-                               (displayReason . ,translations)))))
-                (ert-info ((format "%s" (concat "approval-localized-queued-" name)))
-                  (should (null prompted))
-                  (should (equal (nth 4 (car dsh-emacs--approval-queue)) expected))
-                  (should (equal notified (concat "Approval: " expected))))
-                ;; Changing language after queueing does not make the prompt
-                ;; disagree with the notification already shown.
-                (setq dsh-emacs--interaction-active nil
-                      dsh-emacs-approval-language "de")
-                (dsh-emacs--interaction-drain 'approval)
-                (ert-info ((format "%s" (concat "approval-localized-reader-" name)))
-                  (should (equal (substring-no-properties prompted) expected))
-                  (should (eq (get-text-property 0 'face prompted)
-                              'dsh-emacs-approval-justification-face))
-                  (should (equal response '("localized-client" "localized-event"
-                                            ((kind . "result") (value . "rejected")))))
-                  (should (null dsh-emacs--approval-queue))
-                  (should (null dsh-emacs--interaction-active)))))
-          (kill-buffer chat))))))
+  (dsh-test--with-host-connection
+    (dolist (case
+             '(("explicit-region" "ZH_cn.UTF-8" "en_US.UTF-8" nil
+                ((en . "English") (zh . "中文") (zh-CN . "简体")) "简体")
+               ("base-language" "zh-TW" nil nil
+                ((en . "English") (zh . "中文")) "中文")
+               ("message-locale" nil "zh_CN.UTF-8" "en_US.UTF-8"
+                ((en . "English") (zh . "中文")) "中文")
+               ("environment-locale" nil nil "zh_CN.UTF-8"
+                ((en . "English") (zh . "中文")) "中文")
+               ("lc-all-precedence" nil nil
+                (("LC_ALL" . "zh_CN.UTF-8") ("LC_MESSAGES" . "en_US.UTF-8")
+                 ("LANG" . "en_US.UTF-8"))
+                ((en . "English") (zh . "中文")) "中文")
+               ("lc-messages-precedence" nil nil
+                (("LC_ALL" . "") ("LC_MESSAGES" . "zh_CN.UTF-8")
+                 ("LANG" . "en_US.UTF-8"))
+                ((en . "English") (zh . "中文")) "中文")
+               ("english-fallback" "fr-FR" nil nil
+                ((en . "English") (zh . "中文")) "English")
+               ("blank-translation" "zh" nil nil
+                ((en . "English") (zh . "  \n")) "English")
+               ("malformed-translation" "zh" nil nil
+                ((en . "English") (zh . 7)) "English")
+               ("raw-fallback" "fr" nil nil ((zh . "中文")) "Raw reason")
+               ("legacy" "zh" nil nil nil "Raw reason")
+               ("malformed-map" "zh" nil nil :json-false "Raw reason")
+               ("string-keys" "zh-CN" nil nil
+                (("en" . "English") ("ZH_cn" . "简体")) "简体")))
+      (pcase-let ((`(,name ,language ,messages ,environment ,translations ,expected)
+                   case))
+        (let ((chat (generate-new-buffer " *dsh-test-localized-approval*"))
+              (dsh-emacs-approval-language language)
+              (system-messages-locale messages)
+              (process-environment (copy-sequence process-environment))
+              (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
+              (dsh-emacs--interaction-active '(question . "occupied"))
+              (dsh-emacs--question-queue nil)
+              (dsh-emacs--approval-queue nil)
+              (dsh-emacs-events--client-id "localized-client")
+              notified response)
+          (unwind-protect
+              (progn
+                (dolist (variable '("LC_ALL" "LC_MESSAGES" "LANG"))
+                  (setenv variable nil))
+                (if (listp environment)
+                    (dolist (entry environment) (setenv (car entry) (cdr entry)))
+                  (setenv "LANG" environment))
+                (puthash "localized-session" chat dsh-emacs--chat-buffers)
+                (cl-letf (((symbol-function 'dsh-emacs-notify--post)
+                           (lambda (_session body _chat) (setq notified body)))
+                          ((symbol-function 'dsh-emacs--events-result-async)
+                           (lambda (client event outcome callback)
+                             (setq response (list client event outcome))
+                             (funcall callback t nil))))
+                  (dsh-emacs-events--host-item
+                   'process
+                   `((type . "waterfall") (event . "approval/request")
+                     (eventId . "localized-event") (agentId . "localized-session")
+                     (request . ((toolName . "bash") (callId . "localized-call")
+                                 (reason . "Raw reason")
+                                 (displayReason . ,translations)))))
+                  (ert-info ((format "%s" (concat "approval-localized-queued-" name)))
+                    (should-not response)
+                    (let ((frame (dsh-emacs--approval-find "localized-event")))
+                      (should (eq (plist-get frame :state) 'pending))
+                      (should (equal (plist-get frame :display-reason) expected))
+                      (should (equal (dsh-protocol-approval-request-reason
+                                      (plist-get frame :request))
+                                     "Raw reason")))
+                    (should (equal notified (concat "Approval: " expected))))
+                  (setq dsh-emacs-approval-language "de")
+                  (ert-info ((format "%s" (concat "approval-localized-card-" name)))
+                    (with-current-buffer chat
+                      (goto-char (point-min))
+                      (search-forward expected)
+                      (should (eq (get-text-property (1- (point)) 'face)
+                                  'dsh-emacs-approval-justification-face))
+                      (button-activate (previous-button (point-max))))
+                    (should (equal response '("localized-client" "localized-event"
+                                              ((kind . "result") (value . "rejected")))))
+                    (should (null dsh-emacs--approval-queue))
+                    (should (equal dsh-emacs--interaction-active
+                                   '(question . "occupied"))))))
+            (kill-buffer chat)))))))
 
 ;; --- Test 78a1: cancel closes a displayed question, no stale outcome sent back ---
 (ert-deftest dsh-emacs-test-questions-question-active-cancel-closes-without-response ()
@@ -1458,324 +1599,303 @@
               (should (null dsh-emacs--waterfall-cancelled-event-id)))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
-;; --- Test 78b: approval allow-once / reject decision -> $events/result outcome ---
-(ert-deftest dsh-emacs-test-questions-approval-allow-once-outcome ()
+(ert-deftest dsh-emacs-test-questions-approval-shortcuts ()
   :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-decision*"))
-         (dsh-emacs-events--client-id "approval-client")
-         (responds nil))
-    (unwind-protect
-        (let ((dsh-emacs-enable-notifications nil))
-          (with-current-buffer chat
-            (setq-local dsh-emacs--buffer-session "sess-ad"))
-          (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) t))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (client-id event-id outcome cb)
-                       (push (list client-id event-id outcome) responds)
-                       (funcall cb t nil))))
-            (dsh-emacs--approval-requested
-             chat "rpc-ad1" "sess-ad" "bash"
-             "needs /etc/passwd" "call-1")
-            (ert-info ((format "%s" "approval-allow-once-outcome"))
-              (should (equal responds
-                             '(("approval-client" "rpc-ad1"
-                                ((kind . "result")
-                                 (value . "allowed-once"))))))))
-          (setq responds nil)
-          (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (client-id event-id outcome cb)
-                       (push (list client-id event-id outcome) responds)
-                       (funcall cb t nil))))
-            (dsh-emacs--approval-requested
-             chat "rpc-ad2" "sess-ad" "fs"
-             "write outside workspace" "call-2")
-            (ert-info ((format "%s" "approval-reject-outcome"))
-              (should (equal responds
-                             '(("approval-client" "rpc-ad2"
-                                ((kind . "result")
-                                 (value . "rejected")))))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; --- Test 78h: approval prompt over multiple lines: full justification + concrete
-;; bash command ---
-;; The prompt reads `dsh-emacs--tool-states' in the chat buffer context (the rendered
-;; tool/call tracked by callId in the render layer), bash shows the real command line;
-;; the justification is shown in full, untruncated, separated from the command by a
-;; blank line. The two parts are colored separately: justification light orange
-;; (dsh-emacs-approval-justification-face), command gray
-;; (dsh-emacs-approval-command-face).
-(ert-deftest dsh-emacs-test-questions-approval-prompt-full-justification-and-command ()
-  :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-command*"))
-         (captured nil)
-         (just "the command reads /etc/hostname outside the workspace so we can identify this machine"))
-    (unwind-protect
-        (let ((dsh-emacs--approval-queue nil)
-              (dsh-emacs--interaction-active nil)
-              (dsh-emacs-enable-notifications nil))
-          (with-current-buffer chat
-            (setq dsh-emacs--tool-states (make-hash-table :test 'equal))
-            (puthash "call-1"
-                     (list :state 'pending :variant "bash" :icon ">_"
-                           :title "Bash" :summary "cat /etc/os-release"
-                           :args "$ cat /etc/os-release" :call-time nil :ns nil)
-                     dsh-emacs--tool-states))
-          (cl-letf (((symbol-function 'y-or-n-p)
-                     (lambda (prompt) (setq captured prompt) t))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (&rest _) nil)))
-            ;; Read transcript state in the chat buffer context via drain
-            (dsh-emacs--approval-requested
-             chat "rpc-h" "sess-h" "bash" just "call-1")
-            (ert-info ((format "%s" "approval-prompt-full-justification-and-command"))
-              (should (equal (concat just "\n\n$ cat /etc/os-release")
-                             (substring-no-properties captured))))
-            (ert-info ((format "%s" "approval-prompt-justification-face"))
-              (should (eq 'dsh-emacs-approval-justification-face
-                          (get-text-property 0 'face captured))))
-            (ert-info ((format "%s" "approval-prompt-command-face"))
-              (should (eq 'dsh-emacs-approval-command-face
-                          (get-text-property (+ 2 (length just)) 'face captured))))
-            ;; callId not found (replay before the tool/call render) -> show justification
-            ;; only
-            (setq captured nil)
-            (dsh-emacs--approval-requested
-             chat "rpc-h2" "sess-h" "bash" just "call-unknown")
-            (ert-info ((format "%s" "approval-prompt-falls-back-to-justification"))
-              (should (equal just (substring-no-properties captured))))
-            (ert-info ((format "%s" "approval-prompt-fallback-still-colored"))
-              (should (eq 'dsh-emacs-approval-justification-face
-                          (get-text-property 0 'face captured))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; --- Test 78c: approval aborted with C-g -> answered as default rejection (with no
-;; answer the host blocks forever on the pending approval), slot and queue cleared ---
-(ert-deftest dsh-emacs-test-questions-approval-c-g-answers-rejected ()
-  :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-cg*"))
-         (responds nil))
-    (unwind-protect
-        (let ((dsh-emacs-enable-notifications nil))
-          (with-current-buffer chat
-            (setq-local dsh-emacs--buffer-session "sess-cg"))
-          (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) (signal 'quit nil)))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (_client-id event-id outcome cb)
-                       (push (list event-id outcome) responds)
-                       (funcall cb t nil))))
-            (dsh-emacs--approval-requested
-             chat "rpc-cg" "sess-cg" "bash" nil nil)
-            (ert-info ((format "%s" "approval-c-g-answers-rejected"))
-              (should (and (equal responds
-                                  (list (list "rpc-cg"
-                                              '((kind . "result")
-                                                (value . "rejected")))))
-                           (null dsh-emacs--interaction-active)
-                           (null dsh-emacs--approval-queue))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; --- Test 78d: mux replays the same approval (same eventId) -> ask only once ---
-(ert-deftest dsh-emacs-test-questions-approval-replay-dedup-single-prompt ()
-  :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-dedup*")))
-    (unwind-protect
-        (let ((dsh-emacs--approval-queue
-               (list (list chat "wf-d0" "sess-d" "bash" "reason" nil)))
-              (dsh-emacs--interaction-active '(approval . "wf-d1")))
-          ;; mux replay of the same eventId: already queued -> not enqueued again
-          (dsh-emacs--approval-requested
-           chat "wf-d0" "sess-d" "bash" "reason" nil)
-          ;; same eventId currently being answered -> not enqueued either
-          (dsh-emacs--approval-requested
-           chat "wf-d1" "sess-d" "bash" "reason" nil)
-          (ert-info ((format "%s" "approval-replay-dedup-single-prompt"))
-            (should (= 1 (length dsh-emacs--approval-queue)))))
-      (kill-buffer chat))))
-
-;; --- Test 78e: cancel frame withdraws the same queued approval frame ---
-(ert-deftest dsh-emacs-test-questions-approval-cancel-drops-only-matching-frame ()
-  :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-cancel*")))
-    (unwind-protect
-        (progn
-          (setq dsh-emacs--approval-queue
-                (list (list chat "wf-e1" "sess-e" "bash" "reason" nil)
-                      (list chat "wf-e2" "sess-e" "fs" "r" nil)))
-          (dsh-emacs--approval-cancelled "wf-e1")
-          (ert-info ((format "%s" "approval-cancel-drops-only-matching-frame"))
-            (should (and (= 1 (length dsh-emacs--approval-queue))
-                         (equal "wf-e2" (nth 1 (car dsh-emacs--approval-queue)))))))
-      (setq dsh-emacs--approval-queue nil)
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; --- Test 78e1: cancel closes a displayed approval, no stale reject sent back ---
-(ert-deftest dsh-emacs-test-questions-approval-active-cancel-closes-without-response ()
-  :tags '(dsh-unit)
-  (let ((chat (get-buffer-create " *dsh-test-approval-active-cancel*"))
-        (responds nil)
-        (after-question-cancel nil)
-        (aborted nil))
-    (unwind-protect
-        (let ((dsh-emacs--question-queue nil)
-              (dsh-emacs--interaction-active nil)
-              (dsh-emacs--approval-queue nil)
-              (dsh-emacs--waterfall-cancelled-event-id nil)
-              (dsh-emacs-enable-notifications nil))
-          (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (&rest args) (push args responds)))
-                    ((symbol-function 'active-minibuffer-window)
-                     (lambda () t))
-                    ((symbol-function 'abort-recursive-edit)
-                     (lambda () (setq aborted t) (signal 'quit nil)))
-                    ((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _)
-                       ;; Host cancel dispatch checks questions first.  The
-                       ;; matching id alone must not abort an approval reader.
-                       (dsh-emacs--question-cancelled "wf-active-a")
-                       (setq after-question-cancel
-                             (list aborted
-                                   dsh-emacs--waterfall-cancelled-event-id
-                                   dsh-emacs--interaction-active))
-                       (dsh-emacs--approval-cancelled "wf-active-a")
-                       t)))
-            (dsh-emacs--approval-requested
-             chat "wf-active-a" "sess-a" "bash" "reason" nil)
-            (ert-info ((format "%s" "approval-active-cancel-closes-without-response"))
-              (should (equal after-question-cancel
-                             '(nil nil (approval . "wf-active-a"))))
-              (should aborted)
-              (should (null responds))
-              (should (null dsh-emacs--interaction-active))
-              (should (null dsh-emacs--waterfall-cancelled-event-id)))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; --- Test 78f: approvals and questions share one minibuffer slot (question first ->
-;; approval queues and takes over) ---
-;; An approval frame arriving while a question occupies the slot must queue (never
-;; nest y-or-n-p in a running completing-read); only after the question queue is
-;; empty does drain take over the approval frame.
-(ert-deftest dsh-emacs-test-questions-approval-queued-while-question-active ()
-  :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-slot-qfirst*"))
-         (trace nil))
-    (unwind-protect
-        (let ((dsh-emacs--question-queue nil)
-              (dsh-emacs--interaction-active '(question . "occupied"))
-              (dsh-emacs--approval-queue nil)
-              (dsh-emacs-enable-notifications nil))
-          (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) (push :approval-prompt trace) t))
-                    ((symbol-function 'completing-read-multiple)
-                     (lambda (&rest _) (push :question-prompt trace) '("Yes")))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (_client-id event-id _outcome cb)
-                       (push (list :respond event-id) trace)
-                       (funcall cb t nil))))
-            ;; An approval arriving during a question -> only enqueued, no prompt
-            (dsh-emacs--approval-requested
-             chat "rpc-ap" "sess-s" "bash" "outside" nil)
-            (ert-info ((format "%s" "approval-queued-while-question-active"))
-              (should (and (null trace)
-                           (= 1 (length dsh-emacs--approval-queue)))))
-            ;; Question finished (queue empty) -> handoff takes over the queued approval
-            (setq dsh-emacs--interaction-active nil)
-            (setq dsh-emacs--question-queue
-                  (list (list chat "rpc-q" "sess-q"
-                              (list (list (cons 'id "q1")
-                                          (cons 'question "Proceed?")
-                                          (cons 'options
-                                                (list (list (cons 'label "Yes")))))))))
-            (dsh-emacs--interaction-drain 'question)
-            (ert-info ((format "%s" "approval-handoff-after-question-drain"))
-              (should (equal '(:question-prompt
-                               (:respond "rpc-q")
-                               :approval-prompt
-                               (:respond "rpc-ap"))
-                             (nreverse trace))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; --- Test 78g: approvals and questions share one minibuffer slot (approval first ->
-;; question queues and takes over) ---
-(ert-deftest dsh-emacs-test-questions-question-queued-while-approval-active ()
-  :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-slot-afirst*"))
-         (trace nil))
-    (unwind-protect
-        (let ((dsh-emacs--question-queue nil)
-              (dsh-emacs--approval-queue nil)
-              (dsh-emacs--interaction-active '(approval . "rpc-ax"))
-              (dsh-emacs-enable-notifications nil))
-          (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) (push :approval-prompt trace) t))
-                    ((symbol-function 'completing-read-multiple)
-                     (lambda (&rest _) (push :question-prompt trace) '("Yes")))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (_client-id event-id _outcome cb)
-                       (push (list :respond event-id) trace)
-                       (funcall cb t nil))))
-            ;; A question arriving during an approval -> only enqueued, no prompt
-            (dsh-emacs--question-requested
-             chat "rpc-qx" "sess-qx"
-             (list (list (cons 'id "q1")
-                         (cons 'question "Proceed?")
-                         (cons 'options (list (list (cons 'label "Yes")))))))
-            (ert-info ((format "%s" "question-queued-while-approval-active"))
-              (should (and (null trace)
-                           (= 1 (length dsh-emacs--question-queue)))))
-            ;; Approval answered -> handoff takes over the queued question
-            (setq dsh-emacs--interaction-active nil)
-            (dsh-emacs--interaction-drain 'approval)
-            (ert-info ((format "%s" "question-handoff-after-approval-drain"))
-              (should (equal '(:question-prompt (:respond "rpc-qx"))
-                             (nreverse trace))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-(ert-deftest dsh-emacs-test-questions-interaction-drains-own-kind-before-handoff ()
-  :tags '(dsh-unit)
-  (dolist (first-kind '(question approval))
-    (dolist (reader-error '(nil t))
+  (dsh-test--with-host-connection
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-events--client-id "client")
+          requests reply)
       (with-temp-buffer
-        (let* ((chat (current-buffer))
-               (dsh-emacs--interaction-active nil)
-               (dsh-emacs--question-queue
-                (list (list chat "q1" "q1" nil nil)
-                      (list chat "q2" "q2" nil nil)))
-               (dsh-emacs--approval-queue
-                (list (list chat "a1" "a1" "bash" nil nil)
-                      (list chat "a2" "a2" "bash" nil nil)))
-               (expected (if (eq first-kind 'question)
-                             '("q1" "q2" "a1" "a2")
-                           '("a1" "a2" "q1" "q2")))
-               order responses)
-          (cl-letf (((symbol-function 'dsh-emacs--collect-question-answers)
-                     (lambda (_questions session)
-                       (push session order)
-                       (when (and reader-error (equal session (car expected)))
-                         (error "Question reader failed"))
-                       '(((id . "answer") (selected . ["Yes"])))))
-                    ((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (session &rest _)
-                       (push session order)
-                       (when (and reader-error (equal session (car expected)))
-                         (error "Approval reader failed"))
-                       t))
-                    ((symbol-function 'dsh-emacs--events-result-async)
-                     (lambda (_client event-id _outcome callback)
-                       (push event-id responses)
-                       (funcall callback t nil))))
-            (dsh-emacs--interaction-drain first-kind))
-          (ert-info ((format "first=%s reader-error=%s" first-kind reader-error))
-            (should (equal (nreverse order) expected))
-            ;; A reader error declines that frame as well, so the host is
-            ;; never left waiting; every frame still gets an answer.
-            (should (equal (nreverse responses) expected))
-            (should-not dsh-emacs--interaction-active)
-            (should-not dsh-emacs--question-queue)
-            (should-not dsh-emacs--approval-queue)))))))
+        (dsh-emacs--approval-requested
+         (current-buffer) "foreign" "s2"
+         '((toolName . "tool")))
+        (with-temp-buffer
+          (dsh-emacs-mode)
+          (should-not (eq (key-binding (kbd "C-c n")) 'dsh-emacs-reject-tool))
+          (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                     (lambda (_client event outcome callback)
+                       (push (cons event (alist-get 'value outcome)) requests)
+                       (setq reply callback))))
+            (dolist (id '("first" "second" "third"))
+              (dsh-emacs--approval-requested
+               (current-buffer) id "s"
+               `((toolName . "bash") (reason . ,id))))
+            ;; A card's body selects that request, even away from the buttons.
+            (goto-char (point-min))
+            (search-forward "second")
+            (should (eq (key-binding (kbd "C-c n")) 'dsh-emacs-reject-tool))
+            (call-interactively (key-binding (kbd "C-c n")))
+            (should (equal requests '(("second" . "rejected"))))
+            ;; Never let an inactive card redirect a decision to another one.
+            (goto-char (point-min))
+            (search-forward "Sending")
+            (should-error (call-interactively (key-binding (kbd "C-c y")))
+                          :type 'user-error)
+            (funcall reply t nil)
+            (goto-char (point-min))
+            (search-forward "Rejected")
+            (should-error (call-interactively (key-binding (kbd "C-c y")))
+                          :type 'user-error)
+            (goto-char dsh-emacs--input-marker)
+            (insert "draft")
+            (backward-char 2)
+            (call-interactively (key-binding (kbd "C-c y")))
+            (should (equal (car requests) '("first" . "allowed-once")))
+            (let ((first-reply reply))
+              (call-interactively (key-binding (kbd "C-c n")))
+              (should (equal (car requests) '("third" . "rejected")))
+              (funcall reply t nil)
+              (funcall first-reply t nil))
+            (should (= (point) (+ dsh-emacs--input-marker 3)))
+            (should (equal (dsh-emacs--get-input) "draft"))
+            (should (= (length requests) 3))
+            (should (= 1 (length dsh-emacs--approval-queue)))
+            (should (dsh-emacs--approval-find "foreign"))
+            (should-not (eq (key-binding (kbd "C-c y")) 'dsh-emacs-approve-tool))
+            (should-error (dsh-emacs-approve-tool) :type 'user-error)))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-sending-not-actionable ()
+  :tags '(dsh-unit)
+  (dsh-test--with-host-connection
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (let ((dsh-emacs--approval-queue nil)
+            (dsh-emacs-events--client-id "client")
+            (dsh-emacs-enable-notifications nil)
+            (completed 0)
+            reply)
+        (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                   (lambda (_client _event _outcome callback)
+                     (setq reply callback)))
+                  ((symbol-function 'completion-at-point)
+                   (lambda () (interactive) (cl-incf completed))))
+          (dsh-emacs--approval-requested
+           (current-buffer) "id" "s" '((toolName . "tool")))
+          (button-activate (next-button (point-min)))
+          (should (eq (plist-get (car dsh-emacs--approval-queue) :state)
+                      'sending))
+          (should-not (eq (key-binding (kbd "C-c y"))
+                          'dsh-emacs-approve-tool))
+          (should-not (eq (key-binding (kbd "C-c n"))
+                          'dsh-emacs-reject-tool))
+          (goto-char dsh-emacs--input-marker)
+          (call-interactively (key-binding (kbd "TAB")))
+          (should (= completed 1))
+          ;; A failed send makes the card actionable again.
+          (funcall reply nil "offline")
+          (should (eq (plist-get (car dsh-emacs--approval-queue) :state)
+                      'failed))
+          (should (eq (key-binding (kbd "C-c y"))
+                      'dsh-emacs-approve-tool))
+          (should (eq (key-binding (kbd "C-c n"))
+                      'dsh-emacs-reject-tool)))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-review ()
+  :tags '(dsh-unit)
+  (dolist (dsh-emacs-render-style '(full simple))
+    (dolist (state '(approved rejected cancelled expired))
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (let ((dsh-emacs--approval-queue nil)
+              (dsh-emacs-enable-notifications nil)
+              (dsh-emacs--tool-states (make-hash-table :test #'equal)))
+          (dsh-emacs-render--set-tool-state "call" :args "$ pwd")
+          (dsh-emacs--approval-requested
+           (current-buffer) "id" "s"
+           '((toolName . "bash")
+             (reason . "Check directory")
+             (callId . "call")))
+          (should (string-match-p "Check directory" (buffer-string)))
+          ;; The tool cache may change before the host closes the request.
+          (dsh-emacs-render--set-tool-state "call" :args "$ whoami")
+          (dsh-emacs--approval-update (car dsh-emacs--approval-queue) state)
+          (goto-char (car (dsh-emacs-ui-find-block "approval" "id")))
+          (should-not (string-match-p "Check directory" (buffer-string)))
+          (should-not (search-forward "$ pwd" nil t))
+          (should (eq (key-binding (kbd "RET")) 'dsh-emacs-ui-toggle-fragment))
+          (call-interactively (key-binding (kbd "RET")))
+          (should (string-match-p "Check directory" (buffer-string)))
+          (should (string-match-p (regexp-quote "$ pwd") (buffer-string)))
+          (should-not (string-match-p "whoami" (buffer-string)))
+          (should-not (next-button (point-min)))
+          (should-error (dsh-emacs-approve-tool) :type 'user-error)
+          (call-interactively (key-binding (kbd "RET")))
+          (should-not (string-match-p "Check directory" (buffer-string))))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-before-tool-call ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-max-buffer-size 20)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "id" "s"
+       '((toolName . "bash") (reason . "why") (callId . "call")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event 1 "call" "bash" "{\"command\":\"pwd\"}"))
+      (dsh-emacs-render--trim-buffer)
+      (pcase-let ((`(,start . ,end) (dsh-emacs-ui-find-block "approval" "id")))
+        (should (string-match-p (regexp-quote "$ pwd")
+                                (buffer-substring-no-properties start end)))
+        (should (eq (get-text-property
+                     (text-property-any start end 'face 'dsh-emacs-tool-bash-prompt-face)
+                     'face)
+                    'dsh-emacs-tool-bash-prompt-face))
+        (should (equal (button-label (next-button start)) "[Allow once]"))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-retry-withdraw-and-reconnect ()
+  :tags '(dsh-unit)
+  (dsh-test--with-host-connection
+    (with-temp-buffer
+      (let ((dsh-emacs--approval-queue nil)
+            (dsh-emacs-enable-notifications nil)
+            (dsh-emacs-events--client-id "one")
+            (dsh-emacs--interaction-active '(question . "other"))
+            attempts reply)
+        (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                   (lambda (client _id decision callback)
+                     (push (cons client decision) attempts)
+                     (setq reply callback))))
+          (dsh-emacs--approval-requested
+           (current-buffer) "id" "s"
+           '((toolName . "bash") (reason . "Why?")))
+          (let ((old (car dsh-emacs--approval-queue)))
+            (button-activate (next-button (point-min)))
+            (should-not (next-button (point-min)))
+            (should-error (dsh-emacs--approval-answer old nil) :type 'user-error)
+            (should (= 1 (length attempts)))
+            (funcall reply nil "denied")
+            (should (string-match-p "Send failed" (buffer-string)))
+            (button-activate (next-button (point-min)))
+            (should (= 2 (length attempts)))
+            (dsh-emacs--approval-cancelled "id")
+            (should-not (next-button (point-min)))
+            (should-not dsh-emacs--approval-queue)
+            (should (string-match-p "Approval withdrawn" (buffer-string)))
+            (should (equal dsh-emacs--interaction-active '(question . "other")))
+            (setq dsh-emacs-events--client-id "two")
+            (dsh-emacs--approval-requested
+             (current-buffer) "id" "s"
+             '((toolName . "bash") (reason . "New")))
+            (funcall reply t nil)
+            (should (string-match-p "New" (buffer-string)))
+            (should (next-button (point-min)))
+            (should-error (dsh-emacs--approval-answer old t) :type 'user-error)
+            (dsh-emacs--waterfall-generation-retired)
+            (should-not (next-button (point-min)))
+            (should (string-match-p "Approval expired" (buffer-string)))
+            (should-not dsh-emacs--approval-queue)
+            (should (= 2 (length attempts)))))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-detached-delivery ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let* ((core (current-buffer))
+           (dsh-emacs-events--host-process
+            (make-pipe-process :name "dsh-test-core" :buffer core :noquery t))
+           (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+           (dsh-emacs--approval-queue nil)
+           (dsh-emacs-events--client-id "client")
+           (dsh-emacs-enable-notifications nil)
+           (chat (generate-new-buffer " *approval-send*"))
+           origin reply sent)
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                     (lambda (_client id _outcome callback)
+                       (push id sent)
+                       (setq origin (current-buffer) reply callback))))
+            (with-current-buffer chat
+              (dsh-emacs-mode)
+              (dsh-emacs--approval-requested
+               chat "id" "s"
+               '((toolName . "read") (reason . "Why")))
+              (dsh-emacs-approve-tool))
+            (kill-buffer chat)
+            (should (eq origin core))
+            (dsh-emacs-events--host-item
+             nil '((type . "waterfall") (event . "approval/request")
+                   (eventId . "id") (agentId . "s")))
+            (should (equal sent '("id")))
+            (funcall reply nil "offline")
+            (should (eq (plist-get (dsh-emacs--approval-find "id") :state)
+                        'failed))
+            (dsh-emacs--waterfall-generation-retired)
+            (should-not dsh-emacs--approval-queue)
+            (with-temp-buffer
+              (dsh-emacs-mode)
+              (setq-local dsh-emacs--buffer-session "s")
+              (dsh-emacs-events--follow-snapshot (current-buffer) '((cursor . 0)))
+              (should-not (next-button (point-min)))))
+        (when (buffer-live-p chat) (kill-buffer chat))
+        (delete-process dsh-emacs-events--host-process)))))
+
+(ert-deftest dsh-emacs-test-questions-approval-chat-reopen ()
+  :tags '(dsh-unit)
+  (dsh-test--with-host-connection
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs--sessions-buffer " *no approval list*")
+          (dsh-emacs--connection-status 'initial)
+          (dsh-emacs-events--client-id "client")
+          (dsh-emacs-enable-notifications nil)
+          replies reply)
+      (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                 (lambda (client event outcome callback)
+                   (setq reply callback)
+                   (push (list client event (alist-get 'value outcome)) replies))))
+        ;; `with-temp-buffer' suppresses the kill hooks under test.
+        (let ((chat (generate-new-buffer " *approval-close*")))
+          (unwind-protect
+              (with-current-buffer chat
+                (dsh-emacs-mode)
+                (setq-local dsh-emacs--buffer-session "s")
+                (puthash "s" chat dsh-emacs--chat-buffers)
+                (dsh-emacs--approval-requested
+                 chat "sent" "s"
+                 '((toolName . "tool")))
+                (button-activate (next-button (point-min)))
+                (dsh-emacs--approval-requested
+                 chat "open" "s"
+                 '((toolName . "bash") (reason . "Inspect") (callId . "call")))
+                (dsh-emacs--approval-requested
+                 chat "gone" "s"
+                 '((toolName . "tool") (reason . "Withdrawn"))))
+            (kill-buffer chat)))
+        (should (equal replies '(("client" "sent" "allowed-once"))))
+        (should (dsh-emacs-events--host-needed-p))
+        (funcall reply t nil)
+        (dsh-emacs-events--host-item nil '((type . "cancel") (eventId . "gone")))
+        (should (= 1 (length dsh-emacs--approval-queue)))
+        (should (dsh-emacs--approval-find "open"))
+        (with-temp-buffer
+          (dsh-emacs-mode)
+          (setq-local dsh-emacs--buffer-session "other")
+          (dsh-emacs-events--follow-snapshot (current-buffer) '((cursor . 0)))
+          (should-not (next-button (point-min))))
+        (with-temp-buffer
+          (dsh-emacs-mode)
+          (setq-local dsh-emacs--buffer-session "s")
+          (let ((snapshot
+                 `((cursor . 1)
+                   (records . [((type . "event")
+                                (event . ,(dsh-emacs-test--tool-call-event
+                                           1 "call" "bash" "{\"command\":\"pwd\"}")))]))))
+            (dotimes (_ 2)
+              (dsh-emacs-events--follow-snapshot (current-buffer) snapshot)))
+          (should (= 1 (how-many "Permission required" (point-min) (point-max))))
+          (goto-char (point-min))
+          (search-forward "Inspect")
+          (search-forward "$ pwd")
+          (should (equal (button-label (next-button (point))) "[Allow once]"))
+          (dsh-emacs-reject-tool)
+          (funcall reply t nil)
+          (should (equal replies '(("client" "open" "rejected")
+                                   ("client" "sent" "allowed-once"))))
+          (should-not dsh-emacs--approval-queue))))))
+
 
 ;; --- Test 78i: desktop notification for questions/approvals (turn-finish style) ---
 ;; Notify once, when the frame enters the queue; replay copies (dropped as
@@ -1788,10 +1908,10 @@
          (posted nil))
     (unwind-protect
         (let ((dsh-emacs--sessions nil)
-              (dsh-emacs--chat-buffers (make-hash-table :test 'equal)))
-          (setq dsh-emacs--question-queue nil
-                dsh-emacs--interaction-active nil
-                dsh-emacs--approval-queue nil)
+              (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
+              (dsh-emacs--question-queue nil)
+              (dsh-emacs--interaction-active nil)
+              (dsh-emacs--approval-queue nil))
           (with-current-buffer chat
             (setq-local dsh-emacs--buffer-session "sess-nt"))
           (cl-letf (((symbol-function 'dsh-emacs-notify--post)
@@ -1802,9 +1922,7 @@
                      (lambda (_prompt candidates &rest _)
                        (list (car (all-completions "" candidates)))))
                     ((symbol-function 'read-string)
-                     (lambda (&rest _) "free answer"))
-                    ((symbol-function 'dsh-emacs--approval-prompt)
-                     (lambda (&rest _) t)))
+                     (lambda (&rest _) "free answer")))
             ;; Question frame accepted into the queue -> one notification, body carries its
             ;; text
             (dsh-emacs--question-requested
@@ -1837,15 +1955,19 @@
                              :args "$ cat /etc/hostname" :call-time nil :ns nil)
                        dsh-emacs--tool-states))
             (dsh-emacs--approval-requested
-             chat "rpc-n2" "sess-nt" "bash" "needs outside" "call-n")
+             chat "rpc-n2" "sess-nt"
+             '((toolName . "bash")
+               (reason . "needs outside")
+               (callId . "call-n")))
             (ert-info ((format "%s" "approval-notify-body-carries-command"))
               (should (equal '("Approval: $ cat /etc/hostname") posted)))
             ;; A copy with the same event-id is still queued -> dropped, no notify
             (setq posted nil)
-            (setq dsh-emacs--approval-queue
-                  (list (list chat "rpc-n3" "sess-nt" "bash" "x" nil)))
             (dsh-emacs--approval-requested
-             chat "rpc-n3" "sess-nt" "bash" "needs outside" "call-n")
+             chat "rpc-n2" "sess-nt"
+             '((toolName . "bash")
+               (reason . "needs outside")
+               (callId . "call-n")))
             (ert-info ((format "%s" "approval-notify-replay-dropped"))
               (should (null posted)))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
@@ -1975,10 +2097,6 @@
                        (lambda (_questions _session)
                          (push 'question readers)
                          '(((id . "q1") (selected . [])))))
-                      ((symbol-function 'dsh-emacs--approval-prompt)
-                       (lambda (&rest _)
-                         (push 'approval readers)
-                         t))
                       ((symbol-function 'dsh-emacs--events-result-async)
                        (lambda (_client event _outcome callback)
                          (if (equal event "ev-uq")
@@ -1993,11 +2111,12 @@
               (ert-info ((format "%s" "question-claim-held-until-answer-acknowledged"))
                 (should reply)
                 (should (null closed)))
-              ;; The wait claim outlives its reader; a new prompt can use the
-              ;; shared minibuffer slot before the first answer is acknowledged.
+              ;; Approval cards are independent of the timed wait claim.
               (dsh-emacs--approval-requested
-               chat "ev-next" "sess-next" "bash" "Check next" nil)
-              (should (equal (nreverse readers) '(question approval)))
+               chat "ev-next" "sess-next"
+               '((toolName . "bash") (reason . "Check next")))
+              (should (equal readers '(question)))
+              (should (with-current-buffer chat (next-button (point-min))))
               (should-not closed)
               (should-not dsh-emacs--interaction-active)
               (funcall reply t nil)))
@@ -2452,7 +2571,8 @@
                       chat "queued-question" "live"
                       '(((id . "new") (question . "New?"))))
                      (dsh-emacs--approval-requested
-                      chat "queued-approval" "live" "bash" "Check" nil)
+                      chat "queued-approval" "live"
+                      '((toolName . "bash") (reason . "Check")))
                      (push 'picker order)
                      "First"))
                   ((symbol-function 'dsh-emacs--collect-question-answers)
@@ -2465,8 +2585,6 @@
                              ('error (error "Reader failed"))))
                        (push 'question order))
                      '(((id . "q1") (selected . ["A"])))))
-                  ((symbol-function 'dsh-emacs--approval-prompt)
-                   (lambda (&rest _) (push 'approval order) t))
                   ((symbol-function 'dsh-emacs-notify--post) #'ignore)
                   ((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (_method _params callback) (funcall callback t t))))
@@ -2475,10 +2593,11 @@
             (quit nil)
             (error nil)))
         (ert-info ((format "%s" (format "late-answer-serializes-prompts-on-%s" outcome)))
-          (should (equal (nreverse order) '(picker late question approval)))
+          (should (equal (nreverse order) '(picker late question)))
           (should (null dsh-emacs--interaction-active))
           (should (null dsh-emacs--question-queue))
-          (should (null dsh-emacs--approval-queue)))))))
+          (should (dsh-emacs--approval-find "queued-approval"))
+          (should (next-button (point-min))))))))
 
 (ert-deftest dsh-emacs-test-questions-question-read-error-declines-waterfall ()
   :tags '(dsh-unit)
@@ -2505,24 +2624,38 @@
                                   (message . "User abandoned the questions"))))))))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
-(ert-deftest dsh-emacs-test-questions-approval-read-error-rejects-waterfall ()
+(ert-deftest dsh-emacs-test-questions-approval-submit-error-keeps-actions ()
   :tags '(dsh-unit)
-  (let* ((chat (get-buffer-create " *dsh-test-approval-error*"))
-         (dsh-emacs-events--client-id "c-error")
-         (responds nil))
-    (unwind-protect
-        (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
-                   (lambda (client-id event-id outcome _cb)
-                     (push (list client-id event-id outcome) responds)))
-                  ((symbol-function 'dsh-emacs--approval-prompt)
-                   (lambda (&rest _) (error "reader blew up"))))
-          (dsh-emacs--approval-answer
-           (list chat "wf-error" "sess-a" "bash" "why" "call-1"))
-          (ert-info ((format "%s" "approval-read-error-rejects-waterfall"))
-            (should (equal responds
-                           '(("c-error" "wf-error"
-                              ((kind . "result") (value . "rejected"))))))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
+  (dsh-test--with-host-connection
+    (with-temp-buffer
+      (let ((dsh-emacs-events--client-id "client")
+            (dsh-emacs--approval-queue nil)
+            (dsh-emacs-enable-notifications nil)
+            (dsh-emacs--server-auth-cookie "dsh-auth-test=fixture")
+            (dsh-emacs--server-requests nil)
+            requests messages)
+        (dsh-emacs--approval-requested
+         (current-buffer) "wf-send" "s"
+         '((toolName . "bash") (reason . "why")))
+        (cl-letf (((symbol-function 'url-retrieve)
+                   (lambda (&rest _)
+                     (push url-request-data requests)
+                     (string-match "private-pattern" nil)))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (push (apply #'format fmt args) messages))))
+          (button-activate (next-button (point-min))))
+        (should (= 1 (length requests)))
+        (should (string-match-p "allowed-once" (car requests)))
+        (should-not dsh-emacs--server-requests)
+        (should (string-match-p "approval response.*wf-send.*wrong-type-argument"
+                                (car messages)))
+        (should (string-match-p "string-match.*url-retrieve" (car messages)))
+        (should-not (string-match-p "private-pattern" (car messages)))
+        (should (string-match-p "Send failed" (buffer-string)))
+        (should (equal "[Allow once]" (button-label (next-button (point-min)))))
+        (should (equal "[Reject]" (button-label (previous-button (point-max)))))))))
+
 
 ;; A waterfall delivered by the WebSocket dispatcher must not open its prompt
 ;; inside that dispatcher: the host's `cancel' frame (another client answered)
@@ -2587,81 +2720,6 @@
             (should-not responded)))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
-;; A native dialog cannot be dismissed by the remote `cancel' frame; the
-;; approval reader must stay in the minibuffer it documents.
-(ert-deftest dsh-emacs-test-questions-approval-prompt-forces-minibuffer ()
-  :tags '(dsh-unit)
-  (let ((seen 'unset))
-    (let ((use-dialog-box t))
-      (cl-letf (((symbol-function 'y-or-n-p)
-                 (lambda (&rest _)
-                   (setq seen use-dialog-box)
-                   t)))
-        (dsh-emacs--approval-prompt "sess-a" "bash" "why" nil)))
-    (ert-info ((format "%s" "approval-prompt-forces-minibuffer"))
-      (should (eq seen nil)))))
-
-;; Approvals are deferred like questions, and a cancel that lands before the
-;; scheduled drain runs must leave nothing to ask.
-(ert-deftest dsh-emacs-test-questions-approval-prompt-defers-out-of-dispatcher ()
-  :tags '(dsh-unit)
-  (let ((chat (get-buffer-create " *dsh-test-approval-defer*"))
-        (scheduled nil)
-        (prompted nil)
-        (responded nil)
-        (dsh-emacs--question-queue nil)
-        (dsh-emacs--approval-queue nil)
-        (dsh-emacs--interaction-active nil)
-        (dsh-emacs--waterfall-cancelled-event-id nil)
-        (dsh-emacs-events--dispatching t)
-        (dsh-emacs-enable-notifications nil))
-    (unwind-protect
-        (cl-letf (((symbol-function 'cancel-timer) #'ignore)
-                  ((symbol-function 'run-at-time)
-                   (lambda (_time _repeat function &rest args)
-                     (setq scheduled (lambda () (apply function args)))
-                     'scheduled-timer))
-                  ((symbol-function 'dsh-emacs--approval-prompt)
-                   (lambda (&rest _) (setq prompted t) t))
-                  ((symbol-function 'dsh-emacs--events-result-async)
-                   (lambda (&rest _) (setq responded t))))
-          (dsh-emacs--approval-requested
-           chat "wf-ap-defer" "sess-ap" "bash" "why" nil)
-          (ert-info ((format "%s" "approval-prompt-defers-out-of-dispatcher"))
-            (should scheduled)
-            (should-not prompted)
-            (should (= 1 (length dsh-emacs--approval-queue))))
-          (dsh-emacs--approval-cancelled "wf-ap-defer")
-          (funcall scheduled)
-          (ert-info ((format "%s" "scheduled-approval-skips-cancelled-waterfall"))
-            (should-not prompted)
-            (should-not responded)
-            (should (null dsh-emacs--approval-queue))
-            (should (null dsh-emacs--interaction-active))))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-(ert-deftest dsh-emacs-test-questions-approval-cancelled-before-read-skips-prompt ()
-  :tags '(dsh-unit)
-  (let ((chat (get-buffer-create " *dsh-test-approval-precancel*"))
-        (prompted nil)
-        (responded nil)
-        (dsh-emacs--interaction-active '(approval . "wf-ap-pre"))
-        (dsh-emacs--waterfall-cancelled-event-id "wf-ap-pre"))
-    (unwind-protect
-        (cl-letf (((symbol-function 'dsh-emacs--approval-prompt)
-                   (lambda (&rest _) (setq prompted t) t))
-                  ((symbol-function 'dsh-emacs--events-result-async)
-                   (lambda (&rest _) (setq responded t))))
-          (dsh-emacs--approval-answer
-           (list chat "wf-ap-pre" "sess-ap" "bash" "why" nil))
-          (ert-info ((format "%s" "approval-cancelled-before-read-skips-prompt"))
-            (should-not prompted)
-            (should-not responded)))
-      (when (buffer-live-p chat) (kill-buffer chat)))))
-
-;; The late-answer picker uses the `(late-answer)' slot, which is not a
-;; waterfall: its cdr is nil like an uncancelled flag, so the pre-read guard
-;; must not mistake it for a cancelled question.
 (ert-deftest dsh-emacs-test-questions-late-answer-slot-is-not-cancelled ()
   :tags '(dsh-unit)
   (let ((dsh-emacs--interaction-active '(late-answer))
