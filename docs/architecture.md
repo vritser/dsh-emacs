@@ -1000,12 +1000,13 @@ See [decision record 042](../postmortem/042-question-prompts.md).
 
 Foreground questions share a FIFO queue. `dsh-emacs--interaction-active`
 holds `(question . event-id)` during the read or `(late-answer)` during the
-late picker and reader. `dsh-emacs--interaction-drain` answers queued
-questions while the slot is free. Remote cancellation must match the active
-question before closing its minibuffer. Plan documents and approval cards
-remain independent of this slot. See
-[decision record 124](../postmortem/124-shared-interaction-owner.md) and
-[decision record 209](../postmortem/209-inline-tool-approvals.md).
+late picker and reader. If another command has the minibuffer, a temporary
+`minibuffer-exit-hook` schedules a drain after the outermost read exits.
+The drain checks again in case another read has started. Retiring the
+connection clears the queue and removes the hook. Remote cancellation must
+match the active question before closing its minibuffer. Plan documents and
+approval cards remain independent of this slot. See
+[decision record 208](../postmortem/208-question-input-deferral.md).
 
 `dsh-emacs-interaction.el` owns question scheduling, approval state,
 cancellation, foreground wait claims, late answers and the buffer-local
@@ -1021,10 +1022,9 @@ notification handler and renderer. Session labels can use the raw session id
 when the coordinator's name formatter is not loaded. See
 [decision record 175](../postmortem/175-interaction-module-owner.md).
 
-Prompts are scheduled outside the WebSocket dispatcher: while a message batch
-is dispatching, `dsh-emacs--interaction-run` starts the reader from a
-zero-delay timer so a host `cancel` frame (another client answered) can still
-be consumed. See
+During WebSocket dispatch, `dsh-emacs--question-requested` schedules the
+reader on a zero-delay timer. The dispatcher can then consume a host
+`cancel` frame while the question is open. See
 [decision record 165](../postmortem/165-prompt-dispatcher.md).
 
 dsh 0.2.0's **timed** form adds two rules on top of that reader, without

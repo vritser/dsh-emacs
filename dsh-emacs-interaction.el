@@ -207,44 +207,34 @@ is recorded on the card that asked the question."
          (dsh-protocol-question-answers-json
           (dsh-protocol-settled-question-answers settled)))))))
 
-(defun dsh-emacs--waterfall-cancel-active (kind event-id)
-  "Cancel the active waterfall when both KIND and EVENT-ID match.
-Mark the id before leaving the minibuffer so its answering function can
-distinguish remote resolution from the user's `C-g'."
-  (when (equal dsh-emacs--interaction-active (cons kind event-id))
-    (setq dsh-emacs--waterfall-cancelled-event-id event-id)
-    (when (active-minibuffer-window)
-      (abort-recursive-edit))))
-
 (defun dsh-emacs--waterfall-cancelled-p ()
   "Non-nil when the host withdrew the question being read."
   (and (eq (car-safe dsh-emacs--interaction-active) 'question)
        (equal (cdr dsh-emacs--interaction-active)
               dsh-emacs--waterfall-cancelled-event-id)))
 
-(defun dsh-emacs--interaction-run (kind)
-  "Answer queued questions without blocking the event dispatcher.
-A reader is synchronous once started.  Starting it inside
-`dsh-emacs-events--dispatch-pending' would keep that dispatcher from
-consuming the host's `cancel' frame while the prompt is open, so a waterfall
-another client already answered could never close here.  Schedule a
-zero-delay drain from the dispatcher; direct callers (tests, commands) keep
-opening the reader immediately."
-  (if (bound-and-true-p dsh-emacs-events--dispatching)
-      (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain kind)
-    (dsh-emacs--interaction-drain kind)))
+(defun dsh-emacs--interaction-minibuffer-exit ()
+  "Resume pending questions after the outermost minibuffer has unwound."
+  ;; The hook runs for every nested minibuffer exit; only depth 1 means no
+  ;; reader is still unwinding, so the next prompt can start safely.
+  (when (= (minibuffer-depth) 1)
+    (remove-hook 'minibuffer-exit-hook #'dsh-emacs--interaction-minibuffer-exit)
+    (when dsh-emacs--question-queue
+      (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain))))
 
-(defun dsh-emacs--interaction-drain (&optional _kind)
-  "Read queued questions in order while the shared prompt slot is free.
-New frames received during a reader only enqueue; this loop owns the shared
-slot and releases it on every exit.  Answer submission is asynchronous, so
-the next reader may start before the preceding response is acknowledged."
+(defun dsh-emacs--interaction-drain ()
+  "Read queued questions in order while the minibuffer is available."
   (unless dsh-emacs--interaction-active
-    (while dsh-emacs--question-queue
-      (let* ((frame (pop dsh-emacs--question-queue))
-             (dsh-emacs--interaction-active (cons 'question (cadr frame)))
-             (dsh-emacs--waterfall-cancelled-event-id nil))
-        (dsh-emacs--question-answer frame)))))
+    (if (> (minibuffer-depth) 0)
+        ;; Starting a reader inside another minibuffer would nest prompts;
+        ;; wait for the outer minibuffer to exit before resuming.
+        (when dsh-emacs--question-queue
+          (add-hook 'minibuffer-exit-hook #'dsh-emacs--interaction-minibuffer-exit))
+      (while dsh-emacs--question-queue
+        (let* ((frame (pop dsh-emacs--question-queue))
+               (dsh-emacs--interaction-active (cons 'question (cadr frame)))
+               (dsh-emacs--waterfall-cancelled-event-id nil))
+          (dsh-emacs--question-answer frame))))))
 
 
 (defun dsh-emacs--question-session-label (session-id)
@@ -841,7 +831,10 @@ Explicit plan-review intent opens a document without occupying the minibuffer."
                                (format " (+%d more)" (1- count))
                              ""))))
         (dsh-emacs-notify--post session-id body chat))))
-  (dsh-emacs--interaction-run 'question))
+  ;; Keep dispatch free to consume a remote cancel while reading.
+  (if (bound-and-true-p dsh-emacs-events--dispatching)
+      (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain)
+    (dsh-emacs--interaction-drain)))
 
 (defun dsh-emacs--question-decline (event-id)
   "Abandon a whole `user-questions/request' waterfall EVENT-ID.
@@ -872,7 +865,10 @@ minibuffer, close it and let its drain retire without sending an outcome."
         (cl-remove-if (lambda (entry)
                         (equal event-id (nth 1 entry)))
                       dsh-emacs--question-queue))
-  (dsh-emacs--waterfall-cancel-active 'question event-id))
+  (when (equal dsh-emacs--interaction-active (cons 'question event-id))
+    (setq dsh-emacs--waterfall-cancelled-event-id event-id)
+    (when (active-minibuffer-window)
+      (abort-recursive-edit))))
 
 (defun dsh-emacs--question-continued ()
   "Return this chat's still-answerable `continued' timed questions.
@@ -949,7 +945,7 @@ of that call.  Reports instead of prompting when nothing is waiting."
             (user-error "Question left unanswered"))
           (dsh-emacs--question-answer-late session-id call-id answers))
       ;; The dynamic reservation has unwound even on C-g or a reader error.
-      (dsh-emacs--interaction-drain 'question))))
+      (dsh-emacs--interaction-drain))))
 
 (defun dsh-emacs--waterfall-generation-retired ()
   "Retire all pending question/approval waterfalls of a dead generation.
@@ -972,6 +968,7 @@ know about."
     (setq dsh-emacs--waterfall-cancelled-event-id
           (cdr dsh-emacs--interaction-active)))
   (setq dsh-emacs--question-queue nil)
+  (remove-hook 'minibuffer-exit-hook #'dsh-emacs--interaction-minibuffer-exit)
   (dolist (frame dsh-emacs--approval-queue)
     (dsh-emacs--approval-update frame 'expired))
   (dsh-emacs-plan--cancel))

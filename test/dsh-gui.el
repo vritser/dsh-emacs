@@ -22,6 +22,48 @@
 (require 'face-remap)
 (require 'dsh-emacs)
 
+(ert-deftest dsh-emacs-gui-question-waits-for-minibuffer-exit ()
+  "Deliver a question during an unrelated read, then answer the real reader."
+  (skip-unless (display-graphic-p))
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "chat")
+    (let* ((chat (current-buffer))
+           (dsh-emacs--question-queue nil)
+           (dsh-emacs--interaction-active nil)
+           (dsh-emacs-enable-notifications nil)
+           (dsh-emacs-events--client-id "owner")
+           (minibuffer-exit-hook nil)
+           (unread-command-events nil)
+           prompts replies
+           (minibuffer-setup-hook
+            (list (lambda ()
+                    (push (cons (minibuffer-depth) (minibuffer-prompt)) prompts)
+                    (if (equal (minibuffer-prompt) "Unrelated: ")
+                        (progn
+                          (dsh-emacs--question-requested
+                           chat "event" "chat" '(((id . "q") (question . "Name?"))))
+                          (insert "draft"))
+                      (insert "answer"))
+                    (setq unread-command-events (list ?\r))))))
+      (cl-letf (((symbol-function 'dsh-emacs--events-result-async)
+                 (lambda (client event outcome callback)
+                   (push (list client event outcome) replies)
+                   (funcall callback t nil))))
+        (with-timeout (5 (ert-fail "Question reader did not finish"))
+          (should (equal (read-string "Unrelated: ") "draft"))
+          (while (not replies) (accept-process-output nil 0.05)))
+        (should (equal (mapcar #'car prompts) '(1 1)))
+        (should (string-match-p (regexp-quote "Name?") (cdar prompts)))
+        (should (equal replies
+                       '(("owner" "event"
+                          ((kind . "result")
+                           (value (answers ((id . "q") (selected . [])
+                                            (custom . "answer")))))))))
+        (should-not dsh-emacs--question-queue)
+        (should-not (memq #'dsh-emacs--interaction-minibuffer-exit
+                          minibuffer-exit-hook))))))
+
 (ert-deftest dsh-emacs-gui-pinned-session-keeps-status-dot ()
   "Show a pushpin only in the workspace row and retain both status dots."
   (skip-unless (and (display-graphic-p) (image-type-available-p 'svg)))

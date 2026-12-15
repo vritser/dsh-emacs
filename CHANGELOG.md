@@ -142,6 +142,11 @@ minor) and stay undated until the release is cut.
   keeps its own card without a second history row.
   (rationale: [postmortem/209](postmortem/209-inline-tool-approvals.md))
 
+- **Keep questions from interrupting minibuffer input.** When an `ask`
+  request arrives during completion, dsh waits until you finish or cancel
+  that input before asking.
+  (rationale: [postmortem/208](postmortem/208-question-input-deferral.md))
+
 - **Refresh workspaces when access changes.** The session list now applies
   the server's replacement workspace and archive lists even during a refresh.
   (rationale: [postmortem/129](postmortem/129-core-workspace-boundary.md))
