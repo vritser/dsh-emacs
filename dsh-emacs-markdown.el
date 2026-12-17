@@ -1230,6 +1230,69 @@ render fragments already visible."
   (message "dsh-emacs: LaTeX rendering %s"
            (if dsh-emacs-markdown-latex "enabled" "disabled")))
 
+(defun dsh-emacs-markdown-latex-set-scale (scale)
+  "Set `dsh-emacs-markdown-latex-scale' to SCALE.
+Interactively, read a number.  Follow with
+`dsh-emacs-markdown-latex-refresh' to re-render current previews."
+  (interactive "nLaTeX preview scale: ")
+  (setq dsh-emacs-markdown-latex-scale scale))
+
+(defun dsh-emacs-markdown--table-source-regions ()
+  "Return maximal (START . END) ranges carrying `dsh-emacs-markdown-table-source'."
+  (let ((ranges '())
+        (pos (point-min))
+        (limit (point-max)))
+    (while (< pos limit)
+      (if (get-text-property pos 'dsh-emacs-markdown-table-source)
+          (let ((end (or (next-single-property-change
+                          pos 'dsh-emacs-markdown-table-source nil limit)
+                         limit)))
+            (push (cons pos end) ranges)
+            (setq pos end))
+        (setq pos (or (next-single-property-change
+                       pos 'dsh-emacs-markdown-table-source nil limit)
+                      limit))))
+    (nreverse ranges)))
+
+(defun dsh-emacs-markdown-latex-refresh ()
+  "Re-render LaTeX previews in the current buffer at the current scale.
+Previews inside already-rendered tables are left alone; their column
+widths follow the scale that was active when the table rendered."
+  (interactive)
+  (unless (and dsh-emacs-markdown-latex
+               (display-graphic-p)
+               (dsh-emacs-markdown--latex-available-p))
+    (user-error "LaTeX preview rendering is not available here"))
+  (let ((table-avoid (dsh-emacs-markdown--sort-ranges
+                      (dsh-emacs-markdown--table-source-regions)))
+        (fragments '())
+        (count 0))
+    (let ((inhibit-read-only t))
+      (with-silent-modifications
+        (let ((pos (point-min))
+              (limit (point-max)))
+          (while (< pos limit)
+            (if (get-text-property pos 'dsh-emacs-markdown-latex)
+                (let ((end (or (next-single-property-change
+                                pos 'dsh-emacs-markdown-latex nil limit)
+                               limit)))
+                  (unless (dsh-emacs-markdown--in-avoid-range-p
+                           pos (1- end) table-avoid)
+                    (push (list pos end
+                                (buffer-substring-no-properties pos end) nil)
+                          fragments)
+                    (setq count (1+ count)))
+                  (setq pos end))
+              (setq pos (or (next-single-property-change
+                             pos 'dsh-emacs-markdown-latex nil limit)
+                            limit))))
+          (dolist (fragment fragments)
+            (remove-text-properties (nth 0 fragment) (nth 1 fragment)
+                                    '(display nil dsh-emacs-markdown-latex nil)))
+          (dsh-emacs-markdown--render-latex :fragments (nreverse fragments)))))
+    (message "dsh-emacs: refreshed %d LaTeX preview%s"
+             count (if (= count 1) "" "s"))))
+
 (defvar dsh-emacs-markdown--image-path-regexp nil
   "Cons of a copy of `image-file-name-extensions' and its line regexp.
 

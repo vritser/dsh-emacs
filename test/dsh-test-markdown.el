@@ -1374,5 +1374,30 @@
       (should (= (length wrapped) 1))
       (should (string= (car wrapped) "$x$")))))
 
+(ert-deftest dsh-emacs-test-markdown-latex-refresh-prose-only ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-markdown-latex t)
+        (rendered '()))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'dsh-emacs-markdown--latex-available-p)
+               (lambda () t))
+              ((symbol-function 'dsh-emacs-markdown--render-latex)
+               (lambda (&rest args)
+                 (setq rendered (plist-get args :fragments)))))
+      (with-temp-buffer
+        (insert "$a$ and | $b$ |\n")
+        ;; Prose math: positions 1..3 ("$a$").
+        (put-text-property 1 4 'dsh-emacs-markdown-latex t)
+        (put-text-property 1 4 'display '(image :type png :file "/a"))
+        ;; Table region: the "| $b$ |" run carries the table-source tag.
+        (put-text-property 9 15 'dsh-emacs-markdown-table-source "| $b$ |")
+        ;; Math inside the table: tagged like a real render.
+        (put-text-property 11 14 'dsh-emacs-markdown-latex t)
+        (put-text-property 11 14 'display '(image :type png :file "/b"))
+        (dsh-emacs-markdown-latex-refresh)
+        (should (equal rendered '((1 4 "$a$" nil))))
+        (should-not (get-text-property 1 'display))
+        (should (get-text-property 11 'display))))))
+
 (provide 'dsh-test-markdown)
 ;;; dsh-test-markdown.el ends here
