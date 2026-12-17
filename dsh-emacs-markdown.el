@@ -1988,6 +1988,47 @@ window configuration even on error."
               (set-window-buffer window (current-buffer))
               (car (window-text-pixel-size window (point-min) (point-max) t)))))))))
 
+(defun dsh-emacs-markdown--text-has-image-p (text)
+  "Return non-nil if TEXT carries a `display' image property."
+  (let ((pos 0)
+        (len (length text))
+        (found nil))
+    (while (and (not found) (< pos len))
+      (let ((display (get-text-property pos 'display text)))
+        (when (and (consp display) (eq (car display) 'image))
+          (setq found t)))
+      (setq pos (or (next-single-property-change pos 'display text len) len)))
+    found))
+
+(defun dsh-emacs-markdown--image-pixel-width (image frame)
+  "Return the pixel width of IMAGE on FRAME, or nil."
+  (condition-case nil
+      (car (image-size image t frame))
+    (error nil)))
+
+(defun dsh-emacs-markdown--table-measure-pixels (str window)
+  "Return the pixel width of STR in WINDOW, accounting for image display.
+Non-image runs use `dsh-emacs-markdown--table-measure-string'; image
+runs use `image-size', so a formula rendered as an image is measured
+by its real pixel width rather than the raw LaTeX source length."
+  (if (not (dsh-emacs-markdown--text-has-image-p str))
+      (dsh-emacs-markdown--table-measure-string str window)
+    (let ((total 0)
+          (pos 0)
+          (len (length str))
+          (frame (and window (window-live-p window) (window-frame window))))
+      (while (< pos len)
+        (let* ((display (get-text-property pos 'display str))
+               (next (or (next-single-property-change pos 'display str len) len)))
+          (setq total
+                (+ total
+                   (if (and (consp display) (eq (car display) 'image))
+                       (or (dsh-emacs-markdown--image-pixel-width display frame) 0)
+                     (dsh-emacs-markdown--table-measure-string
+                      (substring str pos next) window))))
+          (setq pos next)))
+      total)))
+
 (defun dsh-emacs-markdown--table-char-pixel-width (window)
   "Return the pixel width of a space in WINDOW, shared within this render."
   (or (plist-get dsh-emacs-markdown--table-metrics :space)
@@ -2063,7 +2104,8 @@ ASCII-only strings short-circuit and are returned unchanged.
 WINDOW supplies the font context."
   (if (or (not (window-live-p window))
           (not (display-graphic-p (window-frame window)))
-          (string-match-p (rx bos (* ascii) eos) str))
+          (string-match-p (rx bos (* ascii) eos) str)
+          (dsh-emacs-markdown--text-has-image-p str))
       str
     (let ((result (copy-sequence str))
           (len (length str)))
@@ -2102,10 +2144,11 @@ pipes between rows."
            (fboundp 'window-text-pixel-size)
            (display-graphic-p (window-frame window))
            (or (not (string-match-p (rx bos (* ascii) eos) str))
-               (dsh-emacs-markdown--text-has-face-p str)))
+               (dsh-emacs-markdown--text-has-face-p str)
+               (dsh-emacs-markdown--text-has-image-p str)))
       (condition-case nil
           (let ((char-px (dsh-emacs-markdown--table-char-pixel-width window))
-                (real-px (dsh-emacs-markdown--table-measure-string str window)))
+                (real-px (dsh-emacs-markdown--table-measure-pixels str window)))
             (ceiling (/ (float real-px) char-px)))
         (error (string-width str)))
     (string-width str)))
@@ -2221,8 +2264,10 @@ any `face' property's pixel-width ratio so wrap lines fit the
 column in pixel terms — themes that style inline-code with a
 different font would otherwise produce wrap lines whose pixel
 width exceeds the column budget, drifting the right pipe."
-  (if (or (null text) (string-empty-p text))
-      (list "")
+  (if (or (dsh-emacs-markdown--text-has-image-p text)
+          (null text)
+          (string-empty-p text))
+      (list (or text ""))
     (let* ((len (length text))
            (widths (make-vector len 0))
            (total 0)
@@ -2288,11 +2333,12 @@ via different paths and drift sub-pixel on their right edge."
            (display-graphic-p (window-frame window))
            (or force-pixel
                (not (string-match-p (rx bos (* ascii) eos) str))
-               (dsh-emacs-markdown--text-has-face-p str)))
+               (dsh-emacs-markdown--text-has-face-p str)
+               (dsh-emacs-markdown--text-has-image-p str)))
       (condition-case nil
           (let* ((char-px (dsh-emacs-markdown--table-char-pixel-width window))
                  (target-px (* width char-px))
-                 (content-px (dsh-emacs-markdown--table-measure-string str window))
+                 (content-px (dsh-emacs-markdown--table-measure-pixels str window))
                  (pad-px (- target-px content-px)))
             (if (<= pad-px 0)
                 str
@@ -2367,7 +2413,8 @@ logical rows (skipping the visual continuation lines)."
          (force-pixel-flags
           (mapcar (lambda (cell)
                     (or (not (string-match-p (rx bos (* ascii) eos) cell))
-                        (dsh-emacs-markdown--text-has-face-p cell)))
+                        (dsh-emacs-markdown--text-has-face-p cell)
+                        (dsh-emacs-markdown--text-has-image-p cell)))
                   processed-cells))
          (max-lines (apply #'max 1 (mapcar #'length wrapped))))
     ;; Insert each piece once instead of concatenating per cell, line and

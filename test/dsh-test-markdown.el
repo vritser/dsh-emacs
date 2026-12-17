@@ -1346,5 +1346,33 @@
               (should (= calls 2)))))
       (delete-directory dir t))))
 
+(ert-deftest dsh-emacs-test-markdown-table-image-cell-width ()
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (let ((cell (propertize "$x^2$" 'display
+                              '(image :type png :file "/nonexistent.png"))))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'image-size)
+                   (lambda (img _pixels _frame)
+                     (should (eq (car img) 'image))
+                     '(100 . 20)))
+                  ((symbol-function 'dsh-emacs-markdown--table-measure-string)
+                   (lambda (str _window) (if (equal str " ") 10 0))))
+          (should (= (dsh-emacs-markdown--table-display-width
+                      :str cell :window (selected-window))
+                     10))
+          (should (eq (dsh-emacs-markdown--table-apply-height-scaling
+                       cell (selected-window))
+                      cell)))))))
+
+(ert-deftest dsh-emacs-test-markdown-table-image-cell-not-wrapped ()
+  :tags '(dsh-unit)
+  (let ((cell (propertize "$x$" 'display '(image :type png :file "/x"))))
+    (let ((wrapped (dsh-emacs-markdown--table-wrap-text cell 2)))
+      (should (= (length wrapped) 1))
+      (should (string= (car wrapped) "$x$")))))
+
 (provide 'dsh-test-markdown)
 ;;; dsh-test-markdown.el ends here
