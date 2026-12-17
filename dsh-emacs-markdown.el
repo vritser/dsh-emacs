@@ -46,6 +46,9 @@
 ;;   tables      `| A | B |' grid rows    rendered with aligned columns,
 ;;                                         unicode borders, header/zebra rows
 ;;                                         and wrap-to-window-width support
+;;   math        `$X$' / `\(X\)'          rendered as an image via
+;;               `$$X$$' / `\[X\]' /      `latex' + `dvipng'; toggle with
+;;               `\begin{equation}...'    `dsh-emacs-markdown-latex'
 ;;
 ;; All dsh-emacs-markdown-* faces inherit from the conventional faces
 ;; (`bold', `italic', `org-level-N', etc.) so default rendering is
@@ -191,6 +194,27 @@ backticks; values are the corresponding Emacs mode prefix (the
 `-mode' suffix is appended internally).  Example:
 
   (\"elisp\" . \"emacs-lisp\")  ; ```elisp -> emacs-lisp-mode")
+
+(defcustom dsh-emacs-markdown-latex t
+  "When non-nil, render LaTeX math fragments as images.
+Fragments are recognized as `$...$', `\\(...\\)', `$$...$$',
+`\\[...\\]' and a small set of math environments.  Rendering needs
+the `latex' and `dvipng' executables and a graphical display; when
+either is missing, fragments stay as raw text."
+  :type 'boolean
+  :group 'dsh-emacs-markdown)
+
+(defcustom dsh-emacs-markdown-latex-scale 1.0
+  "Scale factor applied to rendered LaTeX preview images."
+  :type 'number
+  :group 'dsh-emacs-markdown)
+
+(defvar dsh-emacs-markdown-latex-cache-dir
+  (expand-file-name "dsh-emacs/latex-cache" user-emacs-directory)
+  "Directory holding cached LaTeX preview images.")
+
+(defvar dsh-emacs-markdown--latex-failed (make-hash-table :test #'equal)
+  "LaTeX sources that failed to render and are not retried.")
 
 (cl-defun dsh-emacs-markdown-convert (markdown)
   "Convert MARKDOWN string into propertized text.
@@ -492,14 +516,31 @@ all stream markers.  Return the (START . END) formatted range."
                          (inline-ranges (dsh-emacs-markdown--make-markers
                                          (dsh-emacs-markdown--inline-code-ranges
                                           :avoid-ranges code-avoid-ranges)))
+                         (math-info
+                          (dsh-emacs-markdown--math-fragments
+                           :avoid-ranges (dsh-emacs-markdown--sort-ranges
+                                          code-avoid-ranges inline-ranges)))
+                         (math-ranges
+                          (append
+                           (dsh-emacs-markdown--make-markers
+                            (mapcar (lambda (fragment)
+                                      (cons (nth 0 fragment) (nth 1 fragment)))
+                                    (car math-info)))
+                           (when (cdr math-info)
+                             (list (cons (copy-marker (cdr math-info))
+                                         (copy-marker (point-max)))))))
                          (avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                        code-avoid-ranges inline-ranges)))
+                                        code-avoid-ranges inline-ranges
+                                        math-ranges)))
+                    (dsh-emacs-markdown--render-latex
+                     :fragments (car math-info))
                     ;; Containment-only avoid checks cannot stop a delimiter
                     ;; pair crossing a URL boundary.  Style each prose gap.
                     (let ((cursor (copy-marker (point-min))))
                       (seq-doseq
                           (range (vconcat
-                                  (dsh-emacs-markdown--sort-ranges destination-ranges)
+                                  (dsh-emacs-markdown--sort-ranges
+                                   destination-ranges math-ranges)
                                   (vector (cons (point-max-marker)
                                                 (point-max-marker)))))
                         (when (< cursor (car range))
@@ -583,7 +624,9 @@ all stream markers.  Return the (START . END) formatted range."
                     ;; `--set-watermark'), so `--find-tables' under the narrow
                     ;; always sees the existing `dsh-emacs-markdown-table-source'
                     ;; needed to fold new rows in.
-                    (dsh-emacs-markdown--style-tables :avoid-ranges source-ranges)
+                    (dsh-emacs-markdown--style-tables
+                     :avoid-ranges (dsh-emacs-markdown--sort-ranges
+                                    source-ranges math-ranges))
                     ;; Mirror every `face' we composed onto `font-lock-face' so our
                     ;; styling survives `font-lock-mode' re-fontification — comint
                     ;; / shell-maker / agent-shell buffers fontify on every output
@@ -1077,6 +1120,115 @@ Preserve positions so an enclosing link can supply its own click target."
                                          dsh-emacs-markdown-resource)))
                 (push resource rendered)))))))
     (nreverse rendered)))
+
+(defun dsh-emacs-markdown--latex-available-p ()
+  "Return non-nil when `latex' and `dvipng' are executable."
+  (and (executable-find "latex")
+       (executable-find "dvipng")))
+
+(defun dsh-emacs-markdown--latex-foreground ()
+  "Return the default face foreground as a dvipng color string."
+  (let ((fg (face-foreground 'default nil t)))
+    (cond
+     ((not (stringp fg)) "black")
+     ((string-prefix-p "unspecified" fg) "black")
+     (t fg))))
+
+(defun dsh-emacs-markdown--latex-file (source)
+  "Return a cached PNG rendering SOURCE, or nil on failure.
+SOURCE is the full LaTeX fragment including its delimiters."
+  (let* ((dpi (max 72 (round (* 150 dsh-emacs-markdown-latex-scale))))
+         (fg (dsh-emacs-markdown--latex-foreground))
+         (cache-dir dsh-emacs-markdown-latex-cache-dir)
+         (png (expand-file-name
+               (concat (md5 (format "%s\0%s\0%d" source fg dpi)) ".png")
+               cache-dir))
+         (attrs (and (file-exists-p png) (file-attributes png))))
+    (if (and attrs (> (file-attribute-size attrs) 0))
+        png
+      (let ((work (make-temp-file "dsh-emacs-latex-" t)))
+        (unwind-protect
+            (progn
+              (with-temp-file (expand-file-name "formula.tex" work)
+                (insert "\\documentclass{article}\n"
+                        "\\usepackage[T1]{fontenc}\n"
+                        "\\usepackage[utf8]{inputenc}\n"
+                        "\\usepackage{amsmath}\n"
+                        "\\usepackage{amssymb}\n"
+                        "\\pagestyle{empty}\n"
+                        "\\begin{document}\n"
+                        "\\noindent " source "\n"
+                        "\\end{document}\n"))
+              (make-directory cache-dir t)
+              (let ((default-directory work))
+                (and (eq 0 (call-process "latex" nil nil nil
+                                         "-interaction=nonstopmode"
+                                         "-halt-on-error" "formula.tex"))
+                     (eq 0 (call-process "dvipng" nil nil nil
+                                         "-D" (number-to-string dpi)
+                                         "-T" "tight"
+                                         "-bg" "Transparent"
+                                         "-fg" fg
+                                         "-o" png "formula.dvi"))
+                     (file-exists-p png)
+                     png)))
+          (delete-directory work t))))))
+
+(cl-defun dsh-emacs-markdown--render-latex (&key fragments)
+  "Render complete LaTeX FRAGMENTS in the current buffer as images.
+Each fragment is (START END SOURCE DISPLAY-P).  A fragment whose
+image cannot be produced is left as raw text and not retried."
+  (when (and dsh-emacs-markdown-latex
+             (display-graphic-p)
+             (dsh-emacs-markdown--latex-available-p))
+    (dolist (fragment fragments)
+      (pcase-let ((`(,start ,end ,source ,_display) fragment))
+        (unless (gethash source dsh-emacs-markdown--latex-failed)
+          (let* ((png (dsh-emacs-markdown--latex-file source))
+                 (image (and png
+                             (condition-case nil
+                                 (create-image png nil nil :ascent 'center)
+                               (error nil)))))
+            (if image
+                (progn
+                  (image-flush image)
+                  (put-text-property start end 'display image)
+                  (put-text-property start end 'dsh-emacs-markdown-frozen t)
+                  (put-text-property start end 'dsh-emacs-markdown-latex t))
+              (puthash source t dsh-emacs-markdown--latex-failed))))))))
+
+(defun dsh-emacs-markdown-latex-clear-cache ()
+  "Delete cached LaTeX preview images and forget render failures."
+  (interactive)
+  (when (file-directory-p dsh-emacs-markdown-latex-cache-dir)
+    (dolist (file (directory-files dsh-emacs-markdown-latex-cache-dir
+                                   t "\\.png\\'"))
+      (delete-file file)))
+  (clrhash dsh-emacs-markdown--latex-failed)
+  (message "dsh-emacs: LaTeX preview cache cleared"))
+
+(defun dsh-emacs-markdown-latex-toggle ()
+  "Toggle `dsh-emacs-markdown-latex' for future rendering.
+Turning it off hides previews already shown in the current buffer;
+the raw LaTeX text stays.  Turning it on does not retroactively
+render fragments already visible."
+  (interactive)
+  (setq dsh-emacs-markdown-latex (not dsh-emacs-markdown-latex))
+  (unless dsh-emacs-markdown-latex
+    (let ((inhibit-read-only t))
+      (with-silent-modifications
+        (let ((pos (point-min)))
+          (while (< pos (point-max))
+            (let ((next (or (next-single-property-change
+                             pos 'dsh-emacs-markdown-latex nil (point-max))
+                            (point-max))))
+              (when (get-text-property pos 'dsh-emacs-markdown-latex)
+                (remove-text-properties
+                 pos next
+                 '(display nil dsh-emacs-markdown-latex nil)))
+              (setq pos next)))))))
+  (message "dsh-emacs: LaTeX rendering %s"
+           (if dsh-emacs-markdown-latex "enabled" "disabled")))
 
 (defvar dsh-emacs-markdown--image-path-regexp nil
   "Cons of a copy of `image-file-name-extensions' and its line regexp.
@@ -2956,13 +3108,22 @@ only to end-of-line, so they're naturally within that zone."
                     (car last))))
                (extending-table-start
                 (dsh-emacs-markdown--extending-table-start))
+               (math-open-start
+                (let ((from (dsh-emacs-markdown--watermark-start stream-state)))
+                  (save-restriction
+                    (narrow-to-region from (point-max))
+                    (cdr (dsh-emacs-markdown--math-fragments
+                          :avoid-ranges (dsh-emacs-markdown--sort-ranges
+                                         source-ranges
+                                         (dsh-emacs-markdown--frozen-ranges)))))))
                (last-line-start
                 (save-excursion (goto-char (point-max))
                                 (line-beginning-position)))
                (frontier (apply #'min
                                 (delq nil (list last-line-start
                                                 open-fence-start
-                                                extending-table-start)))))
+                                                extending-table-start
+                                                math-open-start)))))
           (if stream-state
               (if-let* ((marker (plist-get stream-state :watermark)))
                   (set-marker marker frontier)
@@ -3113,6 +3274,149 @@ one range covering the body \"code\"."
             (push (cons open-end line-end) ranges)))
         (forward-line 1)))
     (nreverse ranges)))
+
+(defconst dsh-emacs-markdown--math-environments
+  '("equation" "equation*" "align" "align*" "gather" "gather*"
+    "multline" "multline*" "eqnarray" "eqnarray*" "displaymath")
+  "LaTeX environments that are display math on their own.")
+
+(defconst dsh-emacs-markdown--math-inner-environments
+  '("cases" "aligned" "gathered" "split" "matrix" "pmatrix"
+    "bmatrix" "vmatrix" "Vmatrix")
+  "LaTeX environments that must be wrapped in math delimiters.")
+
+(defun dsh-emacs-markdown--escaped-p (pos)
+  "Return non-nil when the character at POS is backslash-escaped."
+  (save-excursion
+    (goto-char pos)
+    (let ((n 0))
+      (while (and (> (point) (point-min)) (eq (char-before) ?\\))
+        (setq n (1+ n))
+        (backward-char))
+      (= 1 (logand n 1)))))
+
+(defun dsh-emacs-markdown--search-unescaped (string limit)
+  "Search forward for literal STRING up to LIMIT, skipping escapes.
+Move point past the match and return non-nil when found."
+  (let (found)
+    (while (and (not found) (search-forward string limit t))
+      (unless (dsh-emacs-markdown--escaped-p (match-beginning 0))
+        (setq found t)))
+    found))
+
+(defun dsh-emacs-markdown--math-dollar-close (limit)
+  "From just after an opening `$', move past a valid closing `$'.
+Return non-nil when found.  A closer may not be escaped, may not
+follow whitespace and may not precede a digit; a blank line ends
+the search."
+  (let (found done)
+    (while (and (not found) (not done) (< (point) limit))
+      (cond
+       ((eq (char-after) ?$)
+        (if (and (not (dsh-emacs-markdown--escaped-p (point)))
+                 (not (memq (char-before) '(?\s ?\t ?\n)))
+                 (let ((next (and (< (1+ (point)) limit)
+                                  (char-after (1+ (point))))))
+                   (not (and next (>= next ?0) (<= next ?9)))))
+            (progn (forward-char 1) (setq found t))
+          (forward-char 1)))
+       ((and (eq (char-after) ?\n)
+             (eq (char-after (1+ (point))) ?\n))
+        (setq done t))
+       (t (forward-char 1))))
+    found))
+
+(cl-defun dsh-emacs-markdown--math-fragments (&key avoid-ranges)
+  "Scan current buffer for LaTeX math fragments outside AVOID-RANGES.
+Return (FRAGMENTS . OPEN-START).  FRAGMENTS is a list of
+\(START END SOURCE DISPLAY-P); OPEN-START is the start of an
+unclosed display-math opener, or nil.  Frozen chars are skipped
+too."
+  (let ((fragments '())
+        (open-start nil)
+        (limit (point-max))
+        (case-fold-search nil))
+    (save-excursion
+      (goto-char (point-min))
+      (while (and (< (point) limit) (not open-start))
+        (let ((avoid (dsh-emacs-markdown--in-avoid-range-p
+                      (point) (1+ (point)) avoid-ranges)))
+          (cond
+           (avoid (goto-char (min limit (cdr avoid))))
+           ((get-text-property (point) 'dsh-emacs-markdown-frozen)
+            (goto-char (or (next-single-property-change
+                            (point) 'dsh-emacs-markdown-frozen nil limit)
+                           limit)))
+           ((eq (char-after) ?$)
+            (let ((start (point))
+                  (next (and (< (1+ (point)) limit)
+                             (char-after (1+ (point))))))
+              (cond
+               ((eq next ?$)
+                (forward-char 2)
+                (if (dsh-emacs-markdown--search-unescaped "$$" limit)
+                    (push (list start (point)
+                                (buffer-substring-no-properties start (point)) t)
+                          fragments)
+                  (setq open-start start)))
+               ((and next (not (memq next '(?\s ?\t ?\n))))
+                (forward-char 1)
+                (if (dsh-emacs-markdown--math-dollar-close limit)
+                    (push (list start (point)
+                                (buffer-substring-no-properties start (point)) nil)
+                          fragments)
+                  (goto-char start)
+                  (forward-char 1)))
+               (t (forward-char 1)))))
+           ((eq (char-after) ?\\)
+            (let ((next (and (< (1+ (point)) limit)
+                             (char-after (1+ (point))))))
+              (cond
+               ((eq next ?\[)
+                (let ((start (point)))
+                  (forward-char 2)
+                  (if (dsh-emacs-markdown--search-unescaped "\\]" limit)
+                      (push (list start (point)
+                                  (buffer-substring-no-properties start (point)) t)
+                            fragments)
+                    (setq open-start start))))
+               ((eq next ?\()
+                (let ((start (point)))
+                  (forward-char 2)
+                  (if (dsh-emacs-markdown--search-unescaped "\\)" limit)
+                      (push (list start (point)
+                                  (buffer-substring-no-properties start (point)) nil)
+                            fragments)
+                    (setq open-start start))))
+               ((and (eq next ?b) (looking-at "\\\\begin{\\([^}]+\\)}"))
+                (let ((start (match-beginning 0))
+                      (env (match-string 1))
+                      (after (match-end 0)))
+                  (cond
+                   ((member env dsh-emacs-markdown--math-environments)
+                    (goto-char after)
+                    (if (re-search-forward
+                         (concat "\\\\end{" (regexp-quote env) "}") limit t)
+                        (push (list start (point)
+                                    (buffer-substring-no-properties start (point)) t)
+                              fragments)
+                      (setq open-start start)))
+                   ((member env dsh-emacs-markdown--math-inner-environments)
+                    (goto-char after)
+                    (if (re-search-forward
+                         (concat "\\\\end{" (regexp-quote env) "}") limit t)
+                        (push (list start (point)
+                                    (concat "\\["
+                                            (buffer-substring-no-properties
+                                             start (point))
+                                            "\\]")
+                                    t)
+                              fragments)
+                      (setq open-start start)))
+                   (t (goto-char after)))))
+               (t (forward-char (min 2 (- limit (point))))))))
+           (t (forward-char 1)))))
+      (cons (nreverse fragments) open-start))))
 
 (defun dsh-emacs-markdown--deconstruct (text)
   "Return TEXT broken into (SUBSTRING FACES) runs.

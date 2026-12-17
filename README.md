@@ -90,6 +90,12 @@ when available.
 In a chat, `M-x dsh-emacs-jobs-show-output` lets you choose a background
 job from the current roster and view its output.
 
+Replies that contain LaTeX math can show formulas as images when `latex` and
+`dvipng` are installed. `$...$` and `\(...\)` render inline; `$$...$$`,
+`\[...\]` and common math environments render as display blocks. Set
+`dsh-emacs-markdown-latex` to nil to keep the raw source; see
+[LaTeX math rendering](docs/customization.md#latex-math-rendering).
+
 The PTC mode preset ID is now `ptc`. If your configuration sets
 `dsh-emacs-default-preset` to `"code"`, change it to `"ptc"`.
 

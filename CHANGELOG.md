@@ -32,6 +32,13 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Render LaTeX math in replies.** Inline `$...$` and `\(...\)`, display
+  `$$...$$`, `\[...\]` and common math environments appear as images when
+  `latex` and `dvipng` are installed. Raw source stays under the image;
+  `dsh-emacs-markdown-latex` turns it off and
+  `dsh-emacs-markdown-latex-toggle` hides previews in the current buffer.
+  (rationale: [postmortem/210](postmortem/210-latex-math-rendering.md))
+
 - **Keep pending permissions when reopening a chat.** Requests already
   received stay actionable on the same connection. Reopening also restores
   recorded decisions as read-only cards.

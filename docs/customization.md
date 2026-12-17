@@ -662,6 +662,26 @@ An interrupted attempt may repeat computation; a formatting error is reported
 and leaves the raw reply visible. See
 [decision record 036](../postmortem/036-bounded-stream-markdown.md).
 
+## LaTeX math rendering
+
+`dsh-emacs-markdown-latex` defaults to **t**. Inline `$...$` and `\(...\)`,
+display `$$...$$` and `\[...\]`, and the common math environments (for example
+`equation`, `align`, `gather`) render as images via `latex` and `dvipng`. Both
+executables must be on `PATH` and Emacs must be on a graphical display; when
+either is missing, the raw LaTeX stays visible.
+
+The raw source stays under each image, so copying the text still yields the
+source. `M-x dsh-emacs-markdown-latex-toggle` toggles rendering and hides
+previews already shown in the current buffer; turning it back on affects
+content rendered later. `dsh-emacs-markdown-latex-scale` adjusts the image
+scale. Rendered images are cached in `dsh-emacs-markdown-latex-cache-dir`
+(under `user-emacs-directory`); `M-x dsh-emacs-markdown-latex-clear-cache`
+deletes the cache and retries previously failed formulas.
+
+Rendering runs `latex` and `dvipng` synchronously when a fragment closes.
+Repeat formulas reuse the cache. See
+[decision record 210](../postmortem/210-latex-math-rendering.md).
+
 ## Desktop notifications
 
 `dsh-emacs-enable-notifications` (default **t**) posts a desktop notification
