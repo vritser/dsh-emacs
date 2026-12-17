@@ -39,6 +39,16 @@ minor) and stay undated until the release is cut.
   `dsh-emacs-markdown-latex-toggle` hides previews in the current buffer.
   (rationale: [postmortem/210](postmortem/210-latex-math-rendering.md))
 
+- **Rescale LaTeX previews live.** `M-x dsh-emacs-markdown-latex-set-scale`
+  reads a new scale and `M-x dsh-emacs-markdown-latex-refresh` re-renders the
+  previews in the current buffer.
+  (rationale: [postmortem/211](postmortem/211-latex-scale-and-tables.md))
+
+- **Keep formulas aligned inside tables.** A table cell holding a math image
+  is measured by the image's pixel width, so the formula renders inside its
+  column without breaking the borders.
+  (rationale: [postmortem/211](postmortem/211-latex-scale-and-tables.md))
+
 - **Keep pending permissions when reopening a chat.** Requests already
   received stay actionable on the same connection. Reopening also restores
   recorded decisions as read-only cards.

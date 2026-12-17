@@ -673,14 +673,20 @@ either is missing, the raw LaTeX stays visible.
 The raw source stays under each image, so copying the text still yields the
 source. `M-x dsh-emacs-markdown-latex-toggle` toggles rendering and hides
 previews already shown in the current buffer; turning it back on affects
-content rendered later. `dsh-emacs-markdown-latex-scale` adjusts the image
-scale. Rendered images are cached in `dsh-emacs-markdown-latex-cache-dir`
-(under `user-emacs-directory`); `M-x dsh-emacs-markdown-latex-clear-cache`
-deletes the cache and retries previously failed formulas.
+content rendered later. `dsh-emacs-markdown-latex-scale` sets the image
+scale; `M-x dsh-emacs-markdown-latex-set-scale` reads a new value and
+`M-x dsh-emacs-markdown-latex-refresh` re-renders the previews in the
+current buffer. Previews inside an already-rendered table keep their column
+width until the message is rendered again. Rendered images are cached in
+`dsh-emacs-markdown-latex-cache-dir` (under `user-emacs-directory`);
+`M-x dsh-emacs-markdown-latex-clear-cache` deletes the cache and retries
+previously failed formulas.
 
-Rendering runs `latex` and `dvipng` synchronously when a fragment closes.
-Repeat formulas reuse the cache. See
-[decision record 210](../postmortem/210-latex-math-rendering.md).
+A formula inside a table cell is measured by its image width, so the
+rendered table keeps its borders aligned. Rendering runs `latex` and
+`dvipng` synchronously when a fragment closes; repeat formulas reuse the
+cache. See [decision record 210](../postmortem/210-latex-math-rendering.md)
+and [211](../postmortem/211-latex-scale-and-tables.md).
 
 ## Desktop notifications
 
