@@ -194,9 +194,9 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
     (unwind-protect
         (cl-letf
             (((symbol-function 'dsh-emacs--question-requested)
-              (lambda (chat event session questions &optional wait)
+              (lambda (chat event session questions &optional wait timeout-id)
                 (if (not (equal session dsh-e2e--session-id))
-                    (funcall requested chat event session questions wait)
+                    (funcall requested chat event session questions wait timeout-id)
                   (setq event-id event
                         timed (and wait (dsh-protocol-question-wait-timed wait))
                         call-id (and wait
@@ -208,7 +208,7 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
                                     #'dsh-protocol-question-p
                                     #'dsh-protocol-question--from-alist
                                     (elt questions 0)))))
-                      (funcall requested chat event session questions wait)
+                      (funcall requested chat event session questions wait timeout-id)
                     ;; Never leave an unrecognized model prompt waiting for
                     ;; human input in an otherwise unattended acceptance run.
                     (setq question-error t)
@@ -860,6 +860,22 @@ DSH_E2E_PRESET selects the preset; existing chats and connections are preserved.
                    "plan-projection-available"
                    (dsh-e2e--wait-until
                     (lambda () (dsh-protocol-plan-p dsh-emacs--modeline-plan)) 10))
+                  ;; Probe both rc.4 routes without creating a permission prompt.
+                  ;; An inactive deadline cannot be held and yields no items.
+                  (let ((args (dsh-protocol-question-timeout-request
+                               dsh-e2e--session-id "inactive"))
+                        frames)
+                    (dsh-e2e--check
+                     "question-hold-inactive"
+                     (eq :json-false (dsh-e2e--rpc "userQuestions/holdTimeout" args)))
+                    (dsh-emacs-events-open-stream
+                     dsh-emacs--event-process "userQuestions/watchTimeout" args
+                     "userQuestions/watchTimeout" (lambda (v) (push v frames)))
+                    (dsh-e2e--check
+                     "question-watch-inactive"
+                     (and (dsh-e2e--wait-until (lambda () (memq nil frames)) 5)
+                          (equal frames '(nil)))))
+
                   (dsh-emacs-command-execute dsh-e2e--session-id "/plan")
                   (dsh-e2e--check
                    "plan-command-enters-mode"

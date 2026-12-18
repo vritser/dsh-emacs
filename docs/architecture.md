@@ -711,9 +711,9 @@ gates each run behind `y-or-n-p` (see docs/shell-commands.md).
 
 ## Protocol layer (`dsh-emacs-protocol.el`)
 
-The implementation targets [dsh 0.3.0-rc.1](rpc.md#08-030-migration).
+The implementation targets [dsh 0.3.0-rc.4](rpc.md#08-030-migration).
 A control `projection` frame contains a batch of `{key, val}` changes.
-Its sequence is the watermark shared by the values. At 0.3.0-rc.1
+Its sequence is the watermark shared by the values. At 0.3.0-rc.4
 one frame can cover a whole log append batch. The protocol
 decoder produces typed cells; the event layer applies the batch before one
 session-list repaint. Omitted keys remain unchanged. Chat follows explicitly
@@ -1027,6 +1027,16 @@ reader on a zero-delay timer. The dispatcher can then consume a host
 `cancel` frame while the question is open. See
 [decision record 165](../postmortem/165-prompt-dispatcher.md).
 
+For a blocking question with a deadline, the interaction module opens
+`userQuestions/watchTimeout` on the chat socket once its handshake has
+completed (immediately at delivery when already ready) and resumes any
+unobserved clock after a reconnect. The waterfall event ID identifies the
+clock. The timeout ID addresses only watch and hold. The mode line and a
+minibuffer overlay share the clock. A local timer updates the estimate, while
+the Host owns withdrawal. A confirmed hold disables expiry permanently.
+Answering, remote cancellation and generation retirement release the observer
+and timer. See [decision record 210](../postmortem/210-blocking-question-deadlines.md).
+
 dsh 0.2.0's **timed** form adds two rules on top of that reader, without
 changing it. While a timed question owns the answer slot, its handler claims the
 host's foreground wait with `userQuestions/attachWait` (a stream on the chat
@@ -1146,6 +1156,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `commands/list` / `commands/execute` | List / run slash commands |
 | `skills/list` | List the session's user-invocable skills (the `/` completion's second catalog; invocation is a `/name` gesture in a prompt, rpc.md §4.2) |
 | `$events/result` | Answer a `$events` waterfall (approval/question), args `{clientId, eventId, outcome}` |
+| `userQuestions/holdTimeout` | Remove the deadline for a blocking question. The unary request and the `userQuestions/watchTimeout` stream both take `{agentId, id}`. |
 | `userQuestions/answer` | Answer a timed question whose foreground window closed (dsh 0.2.0), args `{agentId, callId, answer}`; `dsh-emacs-events-open-stream`/`-close-stream` carry the matching `userQuestions/attachWait` claim |
 
 Feature modules require the server module for `dsh-emacs--rpc-request`,
@@ -1869,7 +1880,10 @@ gate in `dsh-emacs-events.el`. See
   The session list uses these ranks for Pinned and workspace ordering.
   See [206](../postmortem/206-session-pinning.md). `$events` carries the
   session list's live changes (`api-session/added|removed|status|activity`
-  emits) and the approval/question waterfalls. The session list, any live
+  emits) and the approval/question waterfalls. A live `api-session/error`
+  goes directly to the open chat for that session only outside an open
+  turn; a failed turn supersedes any matching live row with its durable
+  failure row. It has no transcript sequence or directory state to replay. The session list, any live
   chat or a pending approval retains the connection. A chat opened without the
   list still receives queue projections and question/approval waterfalls.
   The stream closes when its last owner goes away. Synchronous
@@ -2140,7 +2154,7 @@ See [decision 200](../postmortem/200-session-summary-refresh.md).
 ## Subagent conversations
 
 [Child controls](subagents.md#protocol-contracts) and history have different
-addressing rules in 0.3.0-rc.1. Only `subagent` origins get delegated
+addressing rules in 0.3.0-rc.4. Only `subagent` origins get delegated
 command restrictions. The list, workspace switcher and session mentions
 exclude side conversations and subagents from top-level candidates.
 Existing Rewind replacements use the ordinary visibility rules.

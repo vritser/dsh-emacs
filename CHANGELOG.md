@@ -20,7 +20,7 @@ minor) and stay undated until the release is cut.
   Send live chunks through `dsh-emacs-render-event`.
   (rationale: [postmortem/198](postmortem/198-transcript-replay.md))
 
-- **Upgrade the server to dsh 0.3.0-rc.1 alongside the client.**
+- **Upgrade the server to dsh 0.3.0-rc.4 alongside the client.**
   Model and effort selection and both subagent stop commands now use the
   new endpoints. The installer offers this exact version if the CLI is
   missing. For an existing installation,
@@ -32,23 +32,32 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Keep a blocking question open.** Press `C-c C-t` in the question
+  prompt or chat to remove its deadline without choosing an answer.
+  The countdown starts even while another command owns the minibuffer.
+  (rationale: postmortem/210)
+
+- **See session errors in the affected chat.** A live **Session error**
+  row reports agent activation failures and errors outside a turn.
+  (rationale: postmortem/210)
+
 - **Render LaTeX math in replies (opt-in).** Inline `$...$` and `\(...\)`,
   display `$$...$$`, `\[...\]` and common math environments render as images
   when `dsh-emacs-markdown-latex` is enabled and `latex` and `dvipng` are
   installed. Rendering is off by default and runs each fragment with shell
   escape disabled (`-no-shell-escape`) and a
   `dsh-emacs-markdown-latex-timeout`; the raw source stays under each image.
-  (rationale: [postmortem/210](postmortem/210-latex-math-rendering.md))
+  (rationale: [postmortem/211](postmortem/211-latex-math-rendering.md))
 
 - **Rescale LaTeX previews live.** `M-x dsh-emacs-markdown-latex-set-scale`
   reads a new scale and `M-x dsh-emacs-markdown-latex-refresh` re-renders the
   previews in the current buffer.
-  (rationale: [postmortem/211](postmortem/211-latex-scale-and-tables.md))
+  (rationale: [postmortem/212](postmortem/212-latex-scale-and-tables.md))
 
 - **Keep formulas aligned inside tables.** A table cell holding a math image
   is measured by the image's pixel width, so the formula renders inside its
   column without breaking the borders.
-  (rationale: [postmortem/211](postmortem/211-latex-scale-and-tables.md))
+  (rationale: [postmortem/212](postmortem/212-latex-scale-and-tables.md))
 
 - **Keep pending permissions when reopening a chat.** Requests already
   received stay actionable on the same connection. Reopening also restores

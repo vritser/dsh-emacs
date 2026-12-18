@@ -1759,6 +1759,7 @@ action return to the draft.  Text in the composer keeps its completion."
     (define-key map (kbd "C-c C-q") #'dsh-emacs-list-queue)
     (define-key map (kbd "C-c C-j") #'dsh-emacs-list-jobs)
     (define-key map (kbd "C-c C-p") #'dsh-emacs-answer-question)
+    (define-key map (kbd "C-c C-t") #'dsh-emacs-hold-question)
     (define-key map (kbd "C-c y")
                 '(menu-item "" dsh-emacs-approve-tool :filter dsh-emacs--approval-key))
     (define-key map (kbd "C-c n")

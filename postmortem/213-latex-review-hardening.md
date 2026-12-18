@@ -1,9 +1,9 @@
-# 212 — LaTeX preview hardening after review
+# 213 — LaTeX preview hardening after review
 
 ## Background
 
 The LaTeX preview in
-[210](210-latex-math-rendering.md)/[211](211-latex-scale-and-tables.md)
+[211](211-latex-math-rendering.md)/[212](212-latex-scale-and-tables.md)
 shipped with previews on by default, a quadratic dollar scanner, and math
 detection that ran late enough to let link parsing and emphasis pass through
 formula content. Review of the PR surfaced three blockers — security,

@@ -1356,6 +1356,23 @@
             (should (= 1 (length dsh-emacs--question-queue)))))
       (when (buffer-live-p chat) (kill-buffer chat)))))
 
+(ert-deftest dsh-emacs-test-events-session-error-reaches-only-owning-chat ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "s")
+    (let ((dsh-emacs--chat-buffers (make-hash-table :test 'equal)))
+      (puthash "s" (current-buffer) dsh-emacs--chat-buffers)
+      (goto-char (point-max))
+      (insert "unsent draft")
+      (dolist (args '(["other" "Foreign error"] ["s" "Activation failed"]))
+        (dsh-emacs-events--host-item
+         nil `((type . "emit") (event . "api-session/error") (args . ,args))))
+      (should-not (string-match-p "Foreign error" (buffer-string)))
+      (should (string-match-p "Session error" (buffer-string)))
+      (should (string-match-p "Activation failed" (buffer-string)))
+      (should (equal "unsent draft" (dsh-emacs--get-input))))))
+
 (ert-deftest dsh-emacs-test-events-waterfalls-route-before-request-decoding ()
   :tags '(dsh-unit)
   (dolist (decoded '(nil t))

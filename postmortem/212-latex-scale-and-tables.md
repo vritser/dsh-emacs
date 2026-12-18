@@ -1,9 +1,9 @@
-# 211 — Live LaTeX rescale and image-aware tables
+# 212 — Live LaTeX rescale and image-aware tables
 
 ## Background
 
 The LaTeX preview introduced in
-[210](210-latex-math-rendering.md) renders math before tables. A formula
+[211](211-latex-math-rendering.md) renders math before tables. A formula
 inside a table cell therefore carried a `display` image property, but the
 table width pass measured the cell with `string-width` whenever it was ASCII
 without a face — the raw `$...$` source length, not the image's rendered

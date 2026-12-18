@@ -1,13 +1,14 @@
-# dsh RPC protocol reference for 0.3.0-rc.1
+# dsh RPC protocol reference for 0.3.0-rc.4
 
 This source audit compares
 [`dsh-v0.2.2-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.1)
 (`66491b05e3`) with
-[`dsh-v0.3.0-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.1)
-(`bb6cdc3826`). It includes the intervening 0.2.3 and 0.3.0 alphas.
+[`dsh-v0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4)
+(`22a53e17f6`). It includes the intervening 0.2.3, 0.3.0 alpha and 0.3.0
+release-candidate changes.
 
 **Client compatibility.** The development version of dsh-emacs 0.9.0
-targets 0.3.0-rc.1. See the [migration table](#08-030-migration)
+targets 0.3.0-rc.4. See the [migration table](#08-030-migration)
 for the changed requests and the [adoption notes](#13-client-adoption-for-030)
 for verification scope.
 
@@ -306,13 +307,14 @@ See [decision 190](../postmortem/190-dsh-022-protocol-baseline.md).
 
 ### 0.8 0.3.0 migration
 
-Compared with 0.3.0-alpha.1, RC 1 keeps the RPCs used by dsh-emacs.
-Upstream [removed the experimental Rewind plugin](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.3.0-alpha.1/client-ui-rewind-removed/guide.md)
+Compared with 0.3.0-alpha.1, RC 4 keeps the RPCs used by dsh-emacs and adds
+blocking question deadlines.
+Upstream [removed the experimental Rewind plugin](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/upgrade-guide/v0.3.0-alpha.1/client-ui-rewind-removed/guide.md)
 and its `rewind/rewind` endpoint. Existing replacements and their archived
 sources remain readable. Profiles that enabled the plugin should remove it
 as described in the guide.
 
-| Area | Host contract at 0.3.0-rc.1 | Impact on dsh-emacs |
+| Area | Host contract at 0.3.0-rc.4 | Impact on dsh-emacs |
 |---|---|---|
 | Model catalog | `session/modelCatalog` moved to `models/catalog` with `args: {}`. Default initialization and its errors moved to `models/*` too (§4.29). | Both pickers use the new read, which disconnect can cancel. Ordinary sessions retain `session/selectModel`. |
 | Child controls | `subagents/interruptByUser` replaces `interruptByParent`. Prompt and stop authorize the target child (§4.14). | Both stop paths send the child ID. Only history and follow need the direct parent and mode. Input checks root availability. |
@@ -322,16 +324,17 @@ as described in the guide.
 | Presets | A deployment with a roster but no default can return `agent-preset/no-default` with `available`. | The draft offers the returned choices on manual retry. |
 | Retry | `conversationContinuation` identifies an eligible failed turn. A queued empty array requests continuation. | The matching error offers [manual continuation](customization.md#continuing-a-failed-generation). A `retry` message appears as a short notice. |
 | Projections | An append batch can publish once at its final sequence. First publication can include unchanged values (§6.1). | The batch decoder retains the final sequence even when the Plan value repeats. |
-| Transport | Cookie exchange, HTTP envelope, mux path and explicit follow activation remain. | Existing transport handles login, activation and stream resynchronization. |
+| Blocking questions | An optional `timeout.id` supports `userQuestions/watchTimeout` and `holdTimeout` (§4.25). | Observe once the chat socket is ready and let the user remove the deadline with `C-c C-t`. |
+| Transport | Cookie exchange, HTTP envelope, mux path and explicit follow activation remain. | Existing transport handles login, activation and stream resynchronization. Agent failures outside a turn appear in the open chat; turn failures keep their transcript row. |
 
 The CLI and source build declare Node.js `^24.22.3 || >=26.13.1` in
-[`apps/cli/package.json`](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/apps/cli/package.json).
+[`apps/cli/package.json`](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/apps/cli/package.json).
 This applies to the runtime launching dsh. The Emacs minimum remains 28.1.
 
 Upstream migration guides cover
-[model endpoints](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.3-alpha.3/models-remote/guide.md),
-[child controls](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.1-rc.2/subagent-user-controls/guide.md)
-and [projection publication](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/docs/upgrade-guide/v0.2.3-alpha.4/session-projection-publication/guide.md).
+[model endpoints](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/upgrade-guide/v0.2.3-alpha.3/models-remote/guide.md),
+[child controls](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/upgrade-guide/v0.2.1-rc.2/subagent-user-controls/guide.md)
+and [projection publication](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/docs/upgrade-guide/v0.2.3-alpha.4/session-projection-publication/guide.md).
 The guide directories identify earlier releases. This comparison uses the
 actual handlers at the two tags.
 
@@ -736,7 +739,9 @@ Subsequent downstream frames:
   links to a tool call and helps avoid duplicate cards. Only the original
   live waterfall's `eventId` and `clientId` can submit a decision.
 - The `request` of a `user-questions/request` waterfall = `{questions:
-  AskUserQuestionItem[], wait?}`; `AskUserQuestionItem = {id, question, header?,
+  AskUserQuestionItem[], wait?, timeout?}`. The two optional fields are
+  mutually exclusive. `timeout: {id}` identifies a blocking deadline (§4.25).
+  `AskUserQuestionItem = {id, question, header?,
   detail?, options?: [{label, description?}], multiSelect?, intent?}`.
   The intent can be `{kind:'plan-review', approve, callId?}` or
   `{kind:'approval', approve, reject, remember?, subject?, display?}` (§4.25).
@@ -1409,7 +1414,7 @@ still fall back to the session id.
 
 ### 4.14 Subagent controls
 
-At 0.3.0-rc.1 the Gateway checks access on the **child Session** for
+At 0.3.0-rc.4 the Gateway checks access on the **child Session** for
 each of these operations. A grant on the parent alone is insufficient.
 
 | Endpoint | args | value |
@@ -1873,17 +1878,17 @@ actual label in replies. This intent is part of a question and is distinct
 from the `approval/request` waterfall.
 
 
-`packages/interaction/user-questions`, namespace `userQuestions`. The
-`ask_user_question` tool gained a `timed` mode whose foreground wait can expire
-while the question stays answerable; this namespace lets a Client answer such a
-**continued** question and hold a live countdown. The blocking legacy path still
-uses the `user-questions/request` waterfall + `$events/result` (§3.3) and is
-unchanged; a timed call adds an optional `wait` to that same waterfall and, once
-continued, is answered here instead. The end-to-end recipe is §11.1.
+`packages/interaction/user-questions` exposes both kinds of timing.
+Foreground answers always use `$events/result` (§3.3). A tool call with
+`wait.timed` can become **continued** and accept a late answer (§11.1).
+A blocking request with `timeout.id` expires permanently on the Host.
+It never enters the `userQuestions` projection.
 
 | Endpoint | args | value |
 |---|---|---|
 | `userQuestions/answer` | `{ agentId, callId, answer }` | `boolean` (whether the question was still `continued`) |
+| `userQuestions/watchTimeout` (stream) | `{ agentId, id }` | `{ remainingMs: number }` or `{ held: true }`. An inactive deadline yields no frames. |
+| `userQuestions/holdTimeout` | `{ agentId, id }` | `true` permanently disables expiry for this open question. An inactive or mismatched deadline returns `false`. |
 | `userQuestions/attachWait` (stream) | `{ agentId, callId }` | `{ remainingMs: number }` — one host-computed remaining duration, then no frames once the wait ends (empty when the call has no foreground wait) |
 
 - `agentId` is the ordinary lookup parameter and must resolve to the **exact
@@ -1899,7 +1904,14 @@ continued, is answered here instead. The end-to-end recipe is §11.1.
   codes (`extends HarnessError`, **not** `RemoteError`), so on the wire the
   `code` is `gateway/internal` and only the message survives — a client cannot
   route on `DELEGATED_CALLER` / `CALLER_NOT_LIVE` / `BAD_ANSWER` / `REPLY_QUEUED`.
-- dsh-emacs **does** call both verbs (postmortem/073): while a timed question
+- For a blocking deadline, observing leaves the Host timer running. An
+  owner can request a hold even before the first observation. Emacs
+  counts down from the reported duration and accepts confirmation from
+  either the stream or a successful hold returning true. A stream ending
+  cannot settle the waterfall. Expiry raises `ASK_TIMED_OUT` on the Host
+  and the client retires the request on `cancel`. See the
+  [deadline implementation](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/interaction/user-questions/src/question-deadline.ts).
+- For a timed tool question (postmortem/073), while a question
   is being read it holds `userQuestions/attachWait` so the window cannot expire
   mid-prompt, and `M-x dsh-emacs-answer-question` submits a `continued` call
   through `userQuestions/answer`. The `wait` field of the request (§3.3) is how
@@ -2149,7 +2161,7 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 
 ### 6.1 session.control Frames (host-wide live control plane)
 
-**0.3.0-rc.1 shape**
+**0.3.0-rc.4 shape**
 ```
 baseline   { type:'baseline', value: {
               projections: Record<sessionId, SessionProjectionBaseline> } }
@@ -2202,7 +2214,7 @@ names pass through, arguments as-is):
 | `approval/request` | waterfall | approval request (§3.3) |
 | `api-session/added` | `(summary: SessionSummary)` | a session became visible, **or its Agent was created/disposed** (0.1.7 re-emits the current row so a consumer replaces its `running`/`agentAvailable` state) |
 | `api-session/activity` | `(sessionId, updatedAt)` | a user message advances list ordering |
-| `api-session/error` | `(sessionId, message)` | Agent failed outside a turn |
+| `api-session/error` | `(sessionId, message)` | Agent failed (including a failed turn) or background activation failed. Emacs displays only out-of-turn failures live in the matching open chat; a failed turn keeps its transcript row. |
 | `api-session/removed` | `(sessionId)` | session left the host registry |
 | `api-session/status` | `(sessionId, running: boolean)` | running-state change |
 | `commands/change` | `()` | command registration/deregistration |
@@ -2269,9 +2281,9 @@ The event envelope used for persistence/transport (the wire shape
   `MESSAGE_PROJECTION_EVENT_TYPES = { image/offload }` — an event in that set
   requires its owning pure interpreter, or the host refuses the read); an event
   outside the set without `ignorable` makes it refuse to interpret the whole log.
-- **0.3.0-rc.1** lists 65 known types. The additions since 0.2.2-rc.1
+- **0.3.0-rc.4** lists 65 known types. The additions since 0.2.2-rc.1
   are `action-cards/decision`, `team/mode` and `workspace-root/change`.
-  See [the tagged registry](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/core/session/src/known-event-types.ts).
+  See [the tagged registry](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.4/packages/core/session/src/known-event-types.ts).
 - **Session format version 4 (0.1.7)**: `SESSION_FORMAT_VERSION` moved from 3 to
   4. The V4 additions are the `developer/message` event and the `forked` turn-end
   reason (§7.2); the envelope itself is unchanged, and a V3 log still reads.
@@ -3190,12 +3202,14 @@ The [migration table](#08-030-migration) covers existing commands. ERT
 exercises the pickers, cancellation on disconnect, child request shapes,
 nested input, session visibility, preset recovery and repeated projections.
 
-The [default E2E suite](../test/dsh-e2e.el) passed 40 checks on an isolated
-0.3.0-rc.1 Web server with Node.js 26.15.0. These included the model
+The [default E2E suite](../test/dsh-e2e.el) passed 42 checks on an isolated
+0.3.0-rc.4 Web server with Node.js 26.15.0. These included the model
 catalog, reading baseline and marks, pinning and unpinning through the
 workspace stream, interrupting a missing child, prompt
 confirmation, reading that prompt through `session/events` and a fresh follow
-snapshot on the same socket. Live delegation, running-status
+snapshot on the same socket. The two deadline routes were exercised
+with an inactive ID. The GUI test uses simulated callbacks to hold a
+deadline while preserving input in a real minibuffer. Live delegation, running-status
 checks, timed questions and model-generated Plan review require separate
 provider-backed runs.
 

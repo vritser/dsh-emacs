@@ -84,6 +84,10 @@ Compaction uses `dsh-emacs-modeline-compacting-face` and
 `dsh-emacs-modeline-compacting-highlight-face` for the same roles, with teal
 defaults. See [Execution feedback](#execution-feedback) for its separate clock.
 
+A [blocking question](customization.md#blocking-questions-with-a-deadline)
+shows its countdown ahead of the running indicator. Press `C-c C-t` in
+the chat to keep that question open.
+
 The stats use `dsh-emacs-modeline-format-spec` to choose segments and their
 separator (one space by default). Status indicators—animation, Plan
 and subagents—and the parenthesized stats have one separating space in

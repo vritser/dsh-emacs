@@ -46,6 +46,7 @@
 (defvar dsh-emacs-events--client-id)
 (defvar dsh-emacs-events--dispatching)
 (defvar dsh-emacs--event-process)
+(defvar dsh-emacs--event-ready)
 (defvar dsh-emacs--chat-buffers)
 (defvar dsh-emacs--buffer-session)
 
@@ -213,6 +214,165 @@ is recorded on the card that asked the question."
        (equal (cdr dsh-emacs--interaction-active)
               dsh-emacs--waterfall-cancelled-event-id)))
 
+(defvar dsh-emacs--question-deadlines nil
+  "Blocking question clocks, oldest first, keyed by waterfall event ID.
+These run even in the queue.  A timeout ID can only watch or hold a
+deadline, never answer a question or claim a timed tool wait.")
+
+(defun dsh-emacs--question-clock-for-event (event-id)
+  "Find the clock belonging to waterfall EVENT-ID."
+  (cl-find event-id dsh-emacs--question-deadlines
+           :key (lambda (c) (plist-get c :event)) :test #'equal))
+
+(defun dsh-emacs--question-deadline-tick (clock)
+  "Update CLOCK's display without settling the question locally."
+  (when (memq clock dsh-emacs--question-deadlines)
+    (let* ((expires (plist-get clock :expires))
+           (seconds (and (numberp expires)
+                         (ceiling (- expires (float-time)))))
+           (done (or (eq expires 'held) (and seconds (<= seconds 0))))
+           (label (cond ((eq expires 'held) "No deadline")
+                        ((null seconds) "Timed question")
+                        ((<= seconds 0) "Deadline reached")
+                        (t (format "Question %ds" seconds)))))
+      (when (and done (plist-get clock :timer))
+        (cancel-timer (plist-get clock :timer))
+        (setf (plist-get clock :timer) nil))
+      (unless done
+        (setq label (concat label (if (plist-get clock :holding)
+                                      " · Holding…"
+                                    " · C-c C-t to hold"))))
+      (setf (plist-get clock :label) label)
+      (when-let* ((overlay (plist-get clock :overlay)))
+        (overlay-put overlay 'before-string
+                     (propertize (concat "[" label "] ") 'face 'warning)))
+      (force-mode-line-update t))))
+
+(defun dsh-emacs--question-stop-watch (event-id)
+  "Release the clock and observer for waterfall EVENT-ID, if present."
+  (when-let* ((clock (dsh-emacs--question-clock-for-event event-id)))
+    (setq dsh-emacs--question-deadlines (delq clock dsh-emacs--question-deadlines))
+    (when-let* ((timer (plist-get clock :timer))) (cancel-timer timer))
+    (when-let* ((overlay (plist-get clock :overlay))) (delete-overlay overlay))
+    (force-mode-line-update t)
+    (when-let* ((stream (plist-get clock :stream)))
+      (dsh-emacs-events-close-stream (car stream) (cdr stream)))))
+
+(defun dsh-emacs--question-timeout-frame (clock value)
+  "Apply watchTimeout VALUE to CLOCK while its delivery still exists.
+A stream end does not withdraw a question.  Keep the observed deadline
+until the Host confirms a hold, cancels the request or gets an answer."
+  (when (memq clock dsh-emacs--question-deadlines)
+    (if (null value)
+        (setf (plist-get clock :stream) nil)
+      (pcase (dsh-protocol-question-timeout--from-alist value)
+        ('held (setf (plist-get clock :expires) 'held))
+        ((and (pred numberp) ms)
+         (unless (plist-get clock :expires)
+           (setf (plist-get clock :expires) (+ (float-time) (/ ms 1000.0))
+                 (plist-get clock :timer)
+                 (run-at-time 1 1 #'dsh-emacs--question-deadline-tick clock)))))
+      (dsh-emacs--question-deadline-tick clock))))
+
+(defun dsh-emacs--question-watch-open (clock process)
+  "Open CLOCK's deadline observer on PROCESS once CHAT is socket-ready."
+  (let ((chat (plist-get clock :chat)))
+    (when (and (memq clock dsh-emacs--question-deadlines)
+               process
+               (not (plist-get clock :stream))
+               (not (eq (plist-get clock :expires) 'held))
+               (buffer-live-p chat)
+               (buffer-local-value 'dsh-emacs--event-ready chat))
+      ;; An unavailable observer must not prevent the question from opening.
+      (condition-case err
+          (when-let* ((stream
+                       (dsh-emacs-events-open-stream
+                        process "userQuestions/watchTimeout"
+                        (plist-get clock :args)
+                        "userQuestions/watchTimeout"
+                        (apply-partially #'dsh-emacs--question-timeout-frame clock))))
+            (setf (plist-get clock :stream) (cons process stream)))
+        (error (message "Could not watch question deadline: %s"
+                        (error-message-string err)))))))
+
+(defun dsh-emacs--question-watch-timeout (chat event-id session-id timeout-id)
+  "Observe TIMEOUT-ID from delivery EVENT-ID for CHAT and SESSION-ID."
+  (let* ((args (dsh-protocol-question-timeout-request session-id timeout-id))
+         (clock (list :event event-id :chat chat :args args :expires nil
+                      :timer nil :label nil :stream nil :overlay nil :holding nil))
+         (process (buffer-local-value 'dsh-emacs--event-process chat)))
+    (setq dsh-emacs--question-deadlines
+          (nconc dsh-emacs--question-deadlines (list clock)))
+    (dsh-emacs--question-deadline-tick clock)
+    (dsh-emacs--question-watch-open clock process)))
+
+(defun dsh-emacs--question-watch-reopen (chat)
+  "Resume unobserved deadline watches for CHAT after its socket handshake."
+  (when (buffer-live-p chat)
+    (let ((process (buffer-local-value 'dsh-emacs--event-process chat)))
+      (dolist (clock dsh-emacs--question-deadlines)
+        (when (eq (plist-get clock :chat) chat)
+          (let ((stream (plist-get clock :stream)))
+            (when (and (consp stream) (processp (car stream))
+                       (not (process-live-p (car stream))))
+              (setf (plist-get clock :stream) nil)))
+          (unless (plist-get clock :stream)
+            (dsh-emacs--question-watch-open clock process)))))))
+
+(defun dsh-emacs--question-clock-expired-p (clock)
+  "Return non-nil when CLOCK's numeric deadline has been reached."
+  (let ((expires (plist-get clock :expires)))
+    (and (numberp expires) (<= expires (float-time)))))
+
+(defun dsh-emacs--question-clock ()
+  "Return the clock shown in this question reader or chat.
+A held or locally expired question must not hide the next live deadline in
+the same chat.  When none is live, an expired deadline takes precedence over
+a held one."
+  (if (minibufferp)
+      (when (eq (car-safe dsh-emacs--interaction-active) 'question)
+        (dsh-emacs--question-clock-for-event (cdr dsh-emacs--interaction-active)))
+    (let (expired held)
+      (catch 'live
+        (dolist (clock dsh-emacs--question-deadlines)
+          (when (eq (plist-get clock :chat) (current-buffer))
+            (cond
+             ((eq (plist-get clock :expires) 'held)
+              (unless held (setq held clock)))
+             ((dsh-emacs--question-clock-expired-p clock)
+              (unless expired (setq expired clock)))
+             (t (throw 'live clock)))))
+        (or expired held)))))
+
+(defun dsh-emacs-hold-question ()
+  "Remove the current blocking question's time limit without answering it.
+In a chat, target the oldest timed question shown in its mode line."
+  (interactive)
+  (let ((clock (dsh-emacs--question-clock)))
+    (unless clock (user-error "No blocking question deadline here"))
+    (cond
+     ((eq (plist-get clock :expires) 'held) (message "Question has no deadline"))
+     ((plist-get clock :holding) (message "Waiting for deadline confirmation"))
+     (t
+      (setf (plist-get clock :holding) t)
+      (dsh-emacs--question-deadline-tick clock)
+      (condition-case err
+          (dsh-emacs--rpc-async
+           "userQuestions/holdTimeout" (plist-get clock :args)
+           (lambda (ok value)
+             (when (memq clock dsh-emacs--question-deadlines)
+               (setf (plist-get clock :holding) nil)
+               (cond ((and ok (eq value t)) (setf (plist-get clock :expires) 'held))
+                     ((not (eq (plist-get clock :expires) 'held))
+                      (if ok
+                          (message "Question deadline no longer available")
+                        (message "Could not hold question deadline: %s" value))))
+               (dsh-emacs--question-deadline-tick clock))))
+        ((error quit)
+         (setf (plist-get clock :holding) nil)
+         (dsh-emacs--question-deadline-tick clock)
+         (signal (car err) (cdr err))))))))
+
 (defun dsh-emacs--interaction-minibuffer-exit ()
   "Resume pending questions after the outermost minibuffer has unwound."
   ;; The hook runs for every nested minibuffer exit; only depth 1 means no
@@ -234,7 +394,9 @@ is recorded on the card that asked the question."
         (let* ((frame (pop dsh-emacs--question-queue))
                (dsh-emacs--interaction-active (cons 'question (cadr frame)))
                (dsh-emacs--waterfall-cancelled-event-id nil))
-          (dsh-emacs--question-answer frame))))))
+          (unwind-protect
+              (dsh-emacs--question-answer frame)
+            (dsh-emacs--question-stop-watch (cadr frame))))))))
 
 
 (defun dsh-emacs--question-session-label (session-id)
@@ -527,12 +689,21 @@ nothing leaks into unrelated `completing-read' prompts.  The typed text is the
 answer itself (comma-separated options, see `crm-separator'), so no key
 is remapped and completion keep working."
   (let ((map (copy-keymap (current-local-map))))
+    (when (dsh-emacs--question-clock)
+      (define-key map (kbd "C-c C-t") #'dsh-emacs-hold-question))
     (when dsh-emacs-question-skip-key
       (define-key map (if (stringp dsh-emacs-question-skip-key)
                           (kbd dsh-emacs-question-skip-key)
                         dsh-emacs-question-skip-key)
                   #'dsh-emacs--question-skip-command))
     map))
+
+(defun dsh-emacs--question-clear-clock ()
+  "Remove the prompt decoration before the next question in this batch."
+  (when-let* ((clock (dsh-emacs--question-clock))
+              (overlay (plist-get clock :overlay)))
+    (delete-overlay overlay)
+    (setf (plist-get clock :overlay) nil)))
 
 (defun dsh-emacs--question-reader-setup ()
   "Install the reader's keymap, candidate affixes and echo-area help.
@@ -552,6 +723,12 @@ read, where there is no question context to show."
   (setq-local completion-extra-properties
               (list :affixation-function #'dsh-emacs--question-affixation))
   (use-local-map (dsh-emacs--question-reader-keymap))
+  (when-let* ((clock (dsh-emacs--question-clock)))
+    ;; Leave the prompt text and the user's editable answer untouched.
+    (setf (plist-get clock :overlay)
+          (make-overlay (point-min) (minibuffer-prompt-end)))
+    (dsh-emacs--question-deadline-tick clock)
+    (add-hook 'minibuffer-exit-hook #'dsh-emacs--question-clear-clock nil t))
   (add-hook 'minibuffer-exit-hook #'dsh-emacs--question-echo-cleanup nil t)
   (dsh-emacs--question-echo
    (let ((question dsh-emacs--question-current)
@@ -778,8 +955,10 @@ them."
                    nil nil)))))
 
 (cl-defun dsh-emacs--question-requested (chat event-id session-id questions
-                                                  &optional wait)
+                                          &optional wait timeout-id)
   "Queue a `user-questions/request' waterfall EVENT-ID of SESSION-ID and answer it.
+TIMEOUT-ID identifies a blocking deadline observed from arrival, even
+when the reader is busy.  It is mutually exclusive with WAIT.
 WAIT, when non-nil, is the frame's `dsh-protocol-question-wait' struct: it
 names the timed tool call whose foreground wait the reader claims while the
 question is on screen (dsh 0.2.0; nil for the blocking legacy tool).
@@ -801,6 +980,9 @@ filter: Quit\".
 A waterfall whose EVENT-ID is already pending (queued or active) is
 dropped instead of asked twice, mirroring the approval flow.
 Explicit plan-review intent opens a document without occupying the minibuffer."
+  (when (and timeout-id (buffer-live-p chat)
+             (not (dsh-emacs--question-clock-for-event event-id)))
+    (dsh-emacs--question-watch-timeout chat event-id session-id timeout-id))
   (when (dsh-emacs-plan--request chat event-id session-id questions)
     (cl-return-from dsh-emacs--question-requested))
   (unless (or (equal dsh-emacs--interaction-active (cons 'question event-id))
@@ -860,6 +1042,7 @@ A host `cancel' frame for EVENT-ID means the waterfall was withdrawn and
 no longer needs answering; drop any still-queued copy so a replay never
 re-asks a finished question.  When the matching waterfall owns the active
 minibuffer, close it and let its drain retire without sending an outcome."
+  (dsh-emacs--question-stop-watch event-id)
   (dsh-emacs-plan--cancel event-id)
   (setq dsh-emacs--question-queue
         (cl-remove-if (lambda (entry)
@@ -968,6 +1151,8 @@ know about."
     (setq dsh-emacs--waterfall-cancelled-event-id
           (cdr dsh-emacs--interaction-active)))
   (setq dsh-emacs--question-queue nil)
+  (dolist (clock dsh-emacs--question-deadlines)
+    (dsh-emacs--question-stop-watch (plist-get clock :event)))
   (remove-hook 'minibuffer-exit-hook #'dsh-emacs--interaction-minibuffer-exit)
   (dolist (frame dsh-emacs--approval-queue)
     (dsh-emacs--approval-update frame 'expired))

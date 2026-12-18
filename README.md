@@ -1,7 +1,7 @@
 # dsh-emacs — an Emacs client for DeepSeek Harness
 
 [![CI](https://github.com/vritser/dsh-emacs/actions/workflows/ci.yml/badge.svg)](https://github.com/vritser/dsh-emacs/actions/workflows/ci.yml)
-[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)
+[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.4-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)
 
 Use [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`)
 from Emacs: streaming replies, tool calls, workspace sessions, subagent chats,
@@ -10,7 +10,7 @@ mandatory third-party Emacs packages.
 
 https://github.com/user-attachments/assets/9ee9fc66-1997-49b7-a921-5753690edafa
 
-The development version (**0.9.0 - Unreleased**) targets **dsh 0.3.0-rc.1**.
+The development version (**0.9.0 - Unreleased**) targets **dsh 0.3.0-rc.4**.
 Upgrade the server alongside the client. The model and effort pickers and
 subagent controls use the [new RPC endpoints](docs/rpc.md#08-030-migration).
 For a local server, use Node.js `^24.22.3 || >=26.13.1`. Emacs offers to
@@ -214,8 +214,13 @@ one-shot children are read-only. See [Subagents](docs/subagents.md).
 
 Agent questions use your normal minibuffer completion. Pick an option or type
 an answer; multiple-choice answers accept comma-separated options such as
-`2,3`. Empty input skips a question. `C-c C-p` answers an expired timed question.
+`2,3`. Empty input skips a question. If a countdown appears, press `C-c C-t`
+to remove the deadline without answering. Once a blocking question expires,
+it closes. `C-c C-p` answers a tool question that the server kept pending.
 See [Question prompts](docs/customization.md#ask-question-prompts).
+
+If the server cannot activate the agent or reports an error outside a turn,
+the open chat shows a **Session error** row above your draft.
 
 ### Appearance
 
@@ -268,11 +273,11 @@ already installed.
 
 ```sh
 node --version
-npm install -g @deepseek-ai/dsh@0.3.0-rc.1
+npm install -g @deepseek-ai/dsh@0.3.0-rc.4
 dsh --version
 ```
 
-Expect `0.3.0-rc.1`. Let active turns finish before restarting the server.
+Expect `0.3.0-rc.4`. Let active turns finish before restarting the server.
 Restarting clears [reading reminders](docs/customization.md#reading-reminders)
 for all clients connected to that server.
 

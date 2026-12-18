@@ -64,6 +64,47 @@
         (should-not (memq #'dsh-emacs--interaction-minibuffer-exit
                           minibuffer-exit-hook))))))
 
+(ert-deftest dsh-emacs-gui-hold-question-without-answering ()
+  "Hold a blocking deadline inside a real reader and keep the typed answer."
+  (skip-unless (display-graphic-p))
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--event-ready t)
+    (let ((dsh-emacs--question-queue nil)
+          (dsh-emacs--question-deadlines nil)
+          (dsh-emacs--interaction-active nil)
+          (dsh-emacs--event-process 'socket)
+          (dsh-emacs-enable-notifications nil)
+          (unread-command-events nil)
+          methods typed prefix)
+      (cl-letf (((symbol-function 'dsh-emacs-events-open-stream)
+                 (lambda (_proc _method _args _name handler)
+                   (funcall handler '((remainingMs . 30000)))
+                   "watch"))
+                ((symbol-function 'dsh-emacs-events-close-stream) #'ignore)
+                ((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method _args done)
+                   (push method methods)
+                   (funcall done t t)
+                   (when (equal method "userQuestions/holdTimeout")
+                     (setq typed (minibuffer-contents)
+                           prefix (overlay-get
+                                   (plist-get (dsh-emacs--question-clock) :overlay)
+                                   'before-string))))))
+        (let ((minibuffer-setup-hook
+               (list (lambda ()
+                       (insert "draft")
+                       (setq unread-command-events (listify-key-sequence
+                                                    (kbd "C-c C-t RET")))))))
+          (with-timeout (5 (ert-fail "Timed reader stalled"))
+            (dsh-emacs--question-requested
+             (current-buffer) "event" "s" '(((id . "q") (question . "Name?")))
+             nil "deadline")))
+        (should (equal typed "draft"))
+        (should (string-match-p "No deadline" prefix))
+        (should (equal methods '("$events/result" "userQuestions/holdTimeout")))
+        (should-not dsh-emacs--question-deadlines)))))
+
 (ert-deftest dsh-emacs-gui-pinned-session-keeps-status-dot ()
   "Show a pushpin only in the workspace row and retain both status dots."
   (skip-unless (and (display-graphic-p) (image-type-available-p 'svg)))

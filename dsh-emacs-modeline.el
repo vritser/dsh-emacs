@@ -1526,6 +1526,9 @@ the static indicator still needs `dsh-emacs-modeline--escape-percent'."
   (or (dsh-emacs-subagent-animation-text)
       (dsh-emacs-modeline--escape-percent (dsh-emacs-subagent-indicator))))
 
+(defvar dsh-emacs--question-deadlines)
+(declare-function dsh-emacs--question-clock "dsh-emacs-interaction" ())
+
 (defun dsh-emacs-modeline--doom-segment ()
   "Compose dsh status for both Doom and the native mode-line splice.
 Nonempty pieces have one separating space.  Outer padding separates the
@@ -1533,6 +1536,8 @@ mode name and protects the final column on right-aligned mode lines."
   (if (not (derived-mode-p 'dsh-emacs-mode))
       ""
     (let ((text (dsh-emacs-modeline--join
+                 (and (bound-and-true-p dsh-emacs--question-deadlines)
+                      (plist-get (dsh-emacs--question-clock) :label))
                  (dsh-emacs-modeline--ml-indicator)
                  (dsh-emacs-modeline--subagent-text)
                  (dsh-emacs-modeline--modeinline))))
