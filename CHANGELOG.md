@@ -32,11 +32,12 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
-- **Render LaTeX math in replies.** Inline `$...$` and `\(...\)`, display
-  `$$...$$`, `\[...\]` and common math environments appear as images when
-  `latex` and `dvipng` are installed. Raw source stays under the image;
-  `dsh-emacs-markdown-latex` turns it off and
-  `dsh-emacs-markdown-latex-toggle` hides previews in the current buffer.
+- **Render LaTeX math in replies (opt-in).** Inline `$...$` and `\(...\)`,
+  display `$$...$$`, `\[...\]` and common math environments render as images
+  when `dsh-emacs-markdown-latex` is enabled and `latex` and `dvipng` are
+  installed. Rendering is off by default and runs each fragment with shell
+  escape disabled (`-no-shell-escape`) and a
+  `dsh-emacs-markdown-latex-timeout`; the raw source stays under each image.
   (rationale: [postmortem/210](postmortem/210-latex-math-rendering.md))
 
 - **Rescale LaTeX previews live.** `M-x dsh-emacs-markdown-latex-set-scale`

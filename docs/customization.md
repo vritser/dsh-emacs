@@ -664,11 +664,11 @@ and leaves the raw reply visible. See
 
 ## LaTeX math rendering
 
-`dsh-emacs-markdown-latex` defaults to **t**. Inline `$...$` and `\(...\)`,
-display `$$...$$` and `\[...\]`, and the common math environments (for example
-`equation`, `align`, `gather`) render as images via `latex` and `dvipng`. Both
-executables must be on `PATH` and Emacs must be on a graphical display; when
-either is missing, the raw LaTeX stays visible.
+`dsh-emacs-markdown-latex` defaults to **nil** (opt-in). Inline `$...$` and
+`\(...\)`, display `$$...$$` and `\[...\]`, and the common math environments
+(for example `equation`, `align`, `gather`) render as images via `latex` and
+`dvipng`. Both executables must be on `PATH` and Emacs must be on a graphical
+display; when either is missing, the raw LaTeX stays visible.
 
 The raw source stays under each image, so copying the text still yields the
 source. `M-x dsh-emacs-markdown-latex-toggle` toggles rendering and hides
@@ -684,7 +684,8 @@ previously failed formulas.
 
 A formula inside a table cell is measured by its image width, so the
 rendered table keeps its borders aligned. Rendering runs `latex` and
-`dvipng` synchronously when a fragment closes; repeat formulas reuse the
+`dvipng` with shell escape disabled (`-no-shell-escape`) and a per-fragment
+timeout (`dsh-emacs-markdown-latex-timeout`); repeat formulas reuse the
 cache. See [decision record 210](../postmortem/210-latex-math-rendering.md)
 and [211](../postmortem/211-latex-scale-and-tables.md).
 

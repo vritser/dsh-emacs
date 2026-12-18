@@ -195,18 +195,31 @@ backticks; values are the corresponding Emacs mode prefix (the
 
   (\"elisp\" . \"emacs-lisp\")  ; ```elisp -> emacs-lisp-mode")
 
-(defcustom dsh-emacs-markdown-latex t
+(defcustom dsh-emacs-markdown-latex nil
   "When non-nil, render LaTeX math fragments as images.
 Fragments are recognized as `$...$', `\\(...\\)', `$$...$$',
 `\\[...\\]' and a small set of math environments.  Rendering needs
 the `latex' and `dvipng' executables and a graphical display; when
-either is missing, fragments stay as raw text."
+either is missing, fragments stay as raw text.
+
+Rendering shells out to `latex' and `dvipng' on assistant-generated
+content, so it is off by default.  The subprocess runs with shell
+escape disabled (`-no-shell-escape'), is capped by
+`dsh-emacs-markdown-latex-timeout', and its working files are kept in a
+private temporary directory."
   :type 'boolean
   :group 'dsh-emacs-markdown)
 
 (defcustom dsh-emacs-markdown-latex-scale 1.0
   "Scale factor applied to rendered LaTeX preview images."
   :type 'number
+  :group 'dsh-emacs-markdown)
+
+(defcustom dsh-emacs-markdown-latex-timeout 10
+  "Seconds to allow a single `latex' + `dvipng' render before aborting.
+Nil disables the timeout.  A render that exceeds it is dropped and the
+fragment stays as raw text."
+  :type '(choice (const :tag "No timeout" nil) integer)
   :group 'dsh-emacs-markdown)
 
 (defvar dsh-emacs-markdown-latex-cache-dir
@@ -475,7 +488,26 @@ all stream markers.  Return the (START . END) formatted range."
                                               source-ranges frozen)
                                :final (or final (not stream-state))))
                             (dsh-emacs-markdown--make-markers
-                             (dsh-emacs-markdown--frozen-ranges))))
+                              (dsh-emacs-markdown--frozen-ranges))))
+                         ;; Link/image parsing must not eat `[x](y)' that
+                         ;; belongs to a math fragment (e.g. `$f[a](x)$').
+                         ;; Detect math up front, using early inline-code
+                         ;; ranges, so `--inline-resources' can skip it.
+                         (early-math-ranges
+                          (let* ((inline (dsh-emacs-markdown--make-markers
+                                          (dsh-emacs-markdown--inline-code-ranges
+                                           :avoid-ranges
+                                           (dsh-emacs-markdown--sort-ranges
+                                            source-ranges rendered-ranges))))
+                                 (fragments
+                                  (car (dsh-emacs-markdown--math-fragments
+                                        :avoid-ranges
+                                        (dsh-emacs-markdown--sort-ranges
+                                         source-ranges rendered-ranges inline)))))
+                            (dsh-emacs-markdown--make-markers
+                             (mapcar (lambda (fragment)
+                                       (cons (nth 0 fragment) (nth 1 fragment)))
+                                     fragments))))
                          ;; Headers reinsert whole lines; collect resource
                          ;; markers only after that structural pass.
                          (resources
@@ -484,8 +516,9 @@ all stream markers.  Return the (START . END) formatted range."
                              :avoid-ranges (dsh-emacs-markdown--sort-ranges
                                             source-ranges rendered-ranges))
                             (dsh-emacs-markdown--inline-resources
-                             :avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                            source-ranges rendered-ranges))))
+                              :avoid-ranges (dsh-emacs-markdown--sort-ranges
+                                             source-ranges rendered-ranges
+                                             early-math-ranges))))
                          ;; Strip resolved resources before emphasis edits,
                          ;; then release the markers they no longer need.
                          (raw-resources
@@ -539,8 +572,7 @@ all stream markers.  Return the (START . END) formatted range."
                     (let ((cursor (copy-marker (point-min))))
                       (seq-doseq
                           (range (vconcat
-                                  (dsh-emacs-markdown--sort-ranges
-                                   destination-ranges math-ranges)
+                                  (dsh-emacs-markdown--sort-ranges destination-ranges)
                                   (vector (cons (point-max-marker)
                                                 (point-max-marker)))))
                         (when (< cursor (car range))
@@ -699,10 +731,14 @@ world.\" with face `dsh-emacs-markdown-bold' on \"world\"."
             nil t)
       (let* ((markup-start (match-beginning 1))
              (markup-end (match-end 1))
-             (avoid (dsh-emacs-markdown--in-avoid-range-p
-                     markup-start markup-end avoid-ranges)))
+             (open-avoid (dsh-emacs-markdown--delimiter-in-avoid-p
+                          markup-start avoid-ranges))
+             (close-avoid (and (not open-avoid)
+                               (dsh-emacs-markdown--delimiter-in-avoid-p
+                                (- markup-end 2) avoid-ranges))))
         (cond
-         (avoid (goto-char (cdr avoid)))
+         (open-avoid (goto-char (cdr open-avoid)))
+         (close-avoid (goto-char markup-end))
          ((and (dsh-emacs-markdown--strong-delimiter-p markup-start t)
                (dsh-emacs-markdown--strong-delimiter-p (- markup-end 2) nil))
           (let ((text (buffer-substring
@@ -741,10 +777,15 @@ world.\" with face `dsh-emacs-markdown-italic' on \"world\"."
             nil t)
       (let* ((markup-start (or (match-beginning 2) (match-beginning 5)))
              (markup-end (match-end 0))
-             (avoid (dsh-emacs-markdown--in-avoid-range-p
-                     markup-start markup-end avoid-ranges)))
-        (if avoid
-            (goto-char (cdr avoid))
+             (open-avoid (dsh-emacs-markdown--delimiter-in-avoid-p
+                          markup-start avoid-ranges))
+             (close-avoid (and (not open-avoid)
+                               (dsh-emacs-markdown--delimiter-in-avoid-p
+                                (1- markup-end) avoid-ranges))))
+        (cond
+         (open-avoid (goto-char (cdr open-avoid)))
+         (close-avoid (goto-char markup-end))
+         (t
           (let ((text (buffer-substring
                        (or (match-beginning 3) (match-beginning 6))
                        (or (match-end 3) (match-end 6)))))
@@ -754,7 +795,7 @@ world.\" with face `dsh-emacs-markdown-italic' on \"world\"."
             (add-face-text-property markup-start
                                     (+ markup-start (length text))
                                     'dsh-emacs-markdown-italic)
-            (setq changed t)))))
+            (setq changed t))))))
     changed))
 
 (cl-defun dsh-emacs-markdown--replace-strikethroughs (&key avoid-ranges)
@@ -775,10 +816,15 @@ For example, the buffer \"a ~~b~~ c\" becomes \"a b c\" with face
             nil t)
       (let* ((markup-start (match-beginning 0))
              (markup-end (match-end 0))
-             (avoid (dsh-emacs-markdown--in-avoid-range-p
-                     markup-start markup-end avoid-ranges)))
-        (if avoid
-            (goto-char (cdr avoid))
+             (open-avoid (dsh-emacs-markdown--delimiter-in-avoid-p
+                          markup-start avoid-ranges))
+             (close-avoid (and (not open-avoid)
+                               (dsh-emacs-markdown--delimiter-in-avoid-p
+                                (- markup-end 2) avoid-ranges))))
+        (cond
+         (open-avoid (goto-char (cdr open-avoid)))
+         (close-avoid (goto-char markup-end))
+         (t
           (let ((text (buffer-substring (match-beginning 1) (match-end 1))))
             (delete-region markup-start markup-end)
             (goto-char markup-start)
@@ -786,7 +832,7 @@ For example, the buffer \"a ~~b~~ c\" becomes \"a b c\" with face
             (add-face-text-property markup-start
                                     (+ markup-start (length text))
                                     'dsh-emacs-markdown-strikethrough)
-            (setq changed t)))))
+            (setq changed t))))))
     changed))
 
 (cl-defun dsh-emacs-markdown--replace-headers (&key avoid-ranges)
@@ -1161,18 +1207,39 @@ SOURCE is the full LaTeX fragment including its delimiters."
                         "\\end{document}\n"))
               (make-directory cache-dir t)
               (let ((default-directory work))
-                (and (eq 0 (call-process "latex" nil nil nil
-                                         "-interaction=nonstopmode"
-                                         "-halt-on-error" "formula.tex"))
-                     (eq 0 (call-process "dvipng" nil nil nil
-                                         "-D" (number-to-string dpi)
-                                         "-T" "tight"
-                                         "-bg" "Transparent"
-                                         "-fg" fg
-                                         "-o" png "formula.dvi"))
+                (and (eq 0 (dsh-emacs-markdown--latex-run
+                            "latex" "-interaction=nonstopmode"
+                            "-halt-on-error" "-no-shell-escape" "formula.tex"))
+                     (eq 0 (dsh-emacs-markdown--latex-run
+                            "dvipng" "-D" (number-to-string dpi)
+                            "-T" "tight" "-bg" "Transparent"
+                            "-fg" fg "-o" png "formula.dvi"))
                      (file-exists-p png)
                      png)))
           (delete-directory work t))))))
+
+(defun dsh-emacs-markdown--latex-run (program &rest args)
+  "Run PROGRAM with ARGS in `default-directory'; return its exit status.
+Output is discarded.  The run is bounded by
+`dsh-emacs-markdown-latex-timeout'; on expiry the process is killed and
+the symbol `timeout' is returned."
+  (let* ((deadline (and dsh-emacs-markdown-latex-timeout
+                        (+ (float-time) dsh-emacs-markdown-latex-timeout)))
+         (status nil)
+         (proc (make-process
+                :name "dsh-latex"
+                :buffer nil
+                :stderr nil
+                :command (cons program args)
+                :sentinel (lambda (process _event)
+                            (unless (eq (process-status process) 'run)
+                              (setq status (process-exit-status process)))))))
+    (while (and (process-live-p proc)
+                (or (not deadline) (< (float-time) deadline)))
+      (accept-process-output proc 0.1))
+    (if (process-live-p proc)
+        (progn (kill-process proc) 'timeout)
+      (or status -1))))
 
 (cl-defun dsh-emacs-markdown--render-latex (&key fragments)
   "Render complete LaTeX FRAGMENTS in the current buffer as images.
@@ -1191,10 +1258,12 @@ image cannot be produced is left as raw text and not retried."
                                (error nil)))))
             (if image
                 (progn
-                  (image-flush image)
-                  (put-text-property start end 'display image)
-                  (put-text-property start end 'dsh-emacs-markdown-frozen t)
-                  (put-text-property start end 'dsh-emacs-markdown-latex t))
+                   (image-flush image)
+                   (put-text-property start end 'display image)
+                   (put-text-property start end 'dsh-emacs-markdown-frozen t)
+                   (put-text-property start end 'dsh-emacs-markdown-latex t)
+                   (put-text-property start end 'dsh-emacs-markdown-latex-source
+                                      source))
               (puthash source t dsh-emacs-markdown--latex-failed))))))))
 
 (defun dsh-emacs-markdown-latex-clear-cache ()
@@ -1276,11 +1345,14 @@ widths follow the scale that was active when the table rendered."
                 (let ((end (or (next-single-property-change
                                 pos 'dsh-emacs-markdown-latex nil limit)
                                limit)))
-                  (unless (dsh-emacs-markdown--in-avoid-range-p
-                           pos (1- end) table-avoid)
-                    (push (list pos end
-                                (buffer-substring-no-properties pos end) nil)
-                          fragments)
+                   (unless (dsh-emacs-markdown--in-avoid-range-p
+                            pos (1- end) table-avoid)
+                     (push (list pos end
+                                 (or (get-text-property
+                                      pos 'dsh-emacs-markdown-latex-source)
+                                     (buffer-substring-no-properties pos end))
+                                 nil)
+                           fragments)
                     (setq count (1+ count)))
                   (setq pos end))
               (setq pos (or (next-single-property-change
@@ -3283,6 +3355,14 @@ the same range on every match inside it."
       (when (and candidate (<= end (cdr candidate)))
         candidate))))
 
+(defun dsh-emacs-markdown--delimiter-in-avoid-p (pos avoid-ranges)
+  "Return the avoid range containing delimiter position POS, or nil.
+Used by the emphasis passes to keep a delimiter pair from crossing a
+math, inline-code or fenced range: an opening or closing delimiter that
+itself sits inside one of AVOID-RANGES must not pair with a delimiter
+outside it."
+  (dsh-emacs-markdown--in-avoid-range-p pos (1+ pos) avoid-ranges))
+
 (defun dsh-emacs-markdown--source-block-ranges ()
   "Return list of (start . end) ranges covering fenced code blocks.
 
@@ -3416,23 +3496,22 @@ Move point past the match and return non-nil when found."
 
 (defun dsh-emacs-markdown--math-dollar-close (limit)
   "From just after an opening `$', move past a valid closing `$'.
-Return non-nil when found.  A closer may not be escaped, may not
-follow whitespace and may not precede a digit; a blank line ends
-the search."
+Return non-nil when found.  The search stays within the current
+line (a newline ends it); a closer may not be escaped, may not
+follow whitespace and may not precede a digit."
   (let (found done)
     (while (and (not found) (not done) (< (point) limit))
       (cond
+       ((eq (char-after) ?\n)
+        (setq done t))
        ((eq (char-after) ?$)
         (if (and (not (dsh-emacs-markdown--escaped-p (point)))
                  (not (memq (char-before) '(?\s ?\t ?\n)))
                  (let ((next (and (< (1+ (point)) limit)
-                                  (char-after (1+ (point))))))
+                                   (char-after (1+ (point))))))
                    (not (and next (>= next ?0) (<= next ?9)))))
             (progn (forward-char 1) (setq found t))
           (forward-char 1)))
-       ((and (eq (char-after) ?\n)
-             (eq (char-after (1+ (point))) ?\n))
-        (setq done t))
        (t (forward-char 1))))
     found))
 
@@ -3471,12 +3550,10 @@ too."
                   (setq open-start start)))
                ((and next (not (memq next '(?\s ?\t ?\n))))
                 (forward-char 1)
-                (if (dsh-emacs-markdown--math-dollar-close limit)
-                    (push (list start (point)
-                                (buffer-substring-no-properties start (point)) nil)
-                          fragments)
-                  (goto-char start)
-                  (forward-char 1)))
+                (when (dsh-emacs-markdown--math-dollar-close limit)
+                  (push (list start (point)
+                              (buffer-substring-no-properties start (point)) nil)
+                        fragments)))
                (t (forward-char 1)))))
            ((eq (char-after) ?\\)
             (let ((next (and (< (1+ (point)) limit)

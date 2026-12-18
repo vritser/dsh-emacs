@@ -1329,8 +1329,8 @@
          (dsh-emacs-markdown-latex-cache-dir dir)
          (calls 0))
     (unwind-protect
-        (cl-letf (((symbol-function 'call-process)
-                   (lambda (program _infile _dest _display &rest args)
+        (cl-letf (((symbol-function 'dsh-emacs-markdown--latex-run)
+                   (lambda (program &rest args)
                      (setq calls (1+ calls))
                      (when (equal program "dvipng")
                        (let ((idx (cl-position "-o" args :test #'equal)))
@@ -1398,6 +1398,47 @@
         (should (equal rendered '((1 4 "$a$" nil))))
         (should-not (get-text-property 1 'display))
         (should (get-text-property 11 'display))))))
+
+(ert-deftest dsh-emacs-test-markdown-latex-opt-in-default ()
+  :tags '(dsh-unit)
+  (should-not dsh-emacs-markdown-latex))
+
+(ert-deftest dsh-emacs-test-markdown-latex-timeout ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-markdown-latex-timeout 0.2))
+    (cl-letf (((symbol-function 'make-process) (lambda (&rest _) 'dummy-proc))
+              ((symbol-function 'process-live-p) (lambda (_p) t))
+              ((symbol-function 'accept-process-output) (lambda (&rest _) nil))
+              ((symbol-function 'kill-process) (lambda (_p) nil)))
+      (should (eq (dsh-emacs-markdown--latex-run "sleep" "5") 'timeout)))))
+
+(ert-deftest dsh-emacs-test-markdown-latex-dollar-link-preserved ()
+  :tags '(dsh-unit)
+  (let ((rendered (dsh-emacs-markdown-convert "$f[a](x)$")))
+    (should (equal (substring-no-properties rendered) "$f[a](x)$"))))
+
+(ert-deftest dsh-emacs-test-markdown-latex-bold-crosses-math ()
+  :tags '(dsh-unit)
+  (let ((rendered (dsh-emacs-markdown-convert "**value $x$ today**")))
+    (should (equal (substring-no-properties rendered) "value $x$ today"))
+    (should (memq 'dsh-emacs-markdown-bold
+                  (ensure-list (get-text-property 0 'face rendered))))))
+
+(ert-deftest dsh-emacs-test-markdown-latex-emphasis-not-crossing-math ()
+  :tags '(dsh-unit)
+  (let ((rendered (dsh-emacs-markdown-convert "$a_b * c$ and *bold*")))
+    (should (equal (substring-no-properties rendered) "$a_b * c$ and bold"))
+    (should (memq 'dsh-emacs-markdown-italic
+                  (ensure-list (get-text-property (string-match "bold" rendered)
+                                                  'face rendered))))))
+
+(ert-deftest dsh-emacs-test-markdown-latex-dollar-scan-linear-correctness ()
+  :tags '(dsh-unit)
+  ;; Currency-style dollars must not be treated as math, and the scan
+  ;; must not rescan each dollar (quadratic).
+  (let ((source (apply #'concat (make-list 100 "$10 "))))
+    (should (equal (substring-no-properties (dsh-emacs-markdown-convert source))
+                   source))))
 
 (provide 'dsh-test-markdown)
 ;;; dsh-test-markdown.el ends here
