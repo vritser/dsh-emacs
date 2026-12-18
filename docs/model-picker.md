@@ -1,7 +1,7 @@
 # Model Picker
 
 Both model and effort pickers use the deployment catalog in dsh
-0.3.0-rc.1. In a local continuable subagent chat with an available
+0.3.0-rc.4. In a local continuable subagent chat with an available
 root, `C-c C-m` and `C-c C-e` affect only that child. They read its next
 choice from `session/projections` and call
 [`subagents/selectModelByUser`](rpc.md#414-subagent-controls). An already

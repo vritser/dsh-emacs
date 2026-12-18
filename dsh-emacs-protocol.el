@@ -64,7 +64,7 @@
 ;;                        └─ dsh-protocol-settled-question (call-id answers)
 ;;                             └─ dsh-protocol-question-answer (id selected
 ;;                                  custom)
-;;   user-questions/request wait → dsh-protocol-question-wait (call-id timed)
+;;   user-questions/request → questions with optional wait or timeout id
 ;;   approval/request → dsh-protocol-approval-request (tool-name call-id
 ;;                       reason display-reasons)
 ;;
@@ -1111,11 +1111,23 @@ TIMED (an expiring foreground window) rather than indefinite."
                                                    'wait request)))
                                          (and (consp raw)
                                               (dsh-protocol-question-wait--from-alist
-                                               raw)))))))
-  "A routed question batch and optional decoded timed WAIT.
+                                               raw))))
+                                      (timeout-id
+                                       (let* ((timeout (dsh-protocol--field
+                                                        'timeout request))
+                                              (id (and (consp timeout)
+                                                       (dsh-protocol--field 'id timeout))))
+                                         (and (stringp id) (not (string-empty-p id)) id))))))
+  "A question batch with an optional foreground WAIT or blocking TIMEOUT-ID.
 Question objects stay raw until their existing Plan/reader boundaries, so
 decoding this envelope does not change per-question validation order."
-  questions wait)
+  questions wait timeout-id)
+
+(defun dsh-protocol-question-timeout--from-alist (value)
+  "Decode a watchTimeout item as remaining milliseconds or the symbol held."
+  (let ((ms (dsh-protocol--field 'remainingMs value)))
+    (cond ((eq (dsh-protocol--field 'held value) t) 'held)
+          ((and (numberp ms) (>= ms 0)) ms))))
 
 (cl-defstruct (dsh-protocol-question-answer
                (:constructor dsh-protocol-question-answer--from-alist
@@ -2077,18 +2089,19 @@ the next; a later migration-required record must not discard earlier updates."
                                     (session-id
                                      (when (member name '("api-session/removed"
                                                           "api-session/status"
-                                                          "api-session/activity"))
+                                                          "api-session/activity"
+                                                          "api-session/error"))
                                        (car args)))
                                     (value
                                      (pcase name
                                        ("api-session/added" (car args))
                                        ("api-session/status"
                                         (dsh-protocol--boolean (cadr args)))
-                                       ("api-session/activity" (cadr args))
+                                       ((or "api-session/activity" "api-session/error")
+                                        (cadr args))
                                        (_ nil))))))
   "A session emit with named arguments instead of positional wire fields.
-VALUE is the raw added summary, decoded running flag or activity timestamp;
-otherwise nil.
+VALUE is the added summary, running flag, activity timestamp, error text or nil.
 Added summaries stay raw until cache application so a mutable cached session
 cannot contaminate the payload retained for refresh replay."
   name session-id value)
@@ -2413,6 +2426,10 @@ Both decisions are result values, not rejected waterfall errors."
 (defun dsh-protocol-events-next-outcome ()
   "Encode a waterfall handoff, with no result value or error."
   '((kind . "next")))
+
+(defun dsh-protocol-question-timeout-request (session id)
+  "Encode a watch or hold for blocking deadline ID in SESSION."
+  `((agentId . ,session) (id . ,id)))
 
 (defun dsh-protocol-question-wait-request (session call-id)
   "Encode the timed wait claim for CALL-ID in SESSION."

@@ -2229,6 +2229,32 @@ so the turn owns a foldable activity."
             (ert-info ((format "%s" "footer-tail-keeps-last-text-copy-target"))
               (should (equal (current-kill 0) "**last text**")))))))))
 
+(ert-deftest dsh-emacs-test-render-session-error-reconciles-with-turn-failure ()
+  :tags '(dsh-unit)
+  (dolist (order '(active before))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs-render-style 'simple)
+      (let ((start '((type . "turn/start") (seq . 1) (data . ((turn . 1)))))
+            (fail '((type . "turn/end") (seq . 3)
+                    (data . ((turn . 1)
+                             (reason . ((kind . "error")
+                                        (error . "provider failed"))))))))
+        (pcase order
+          ('active
+           (dsh-emacs-render-event start)
+           (dsh-emacs-render-session-error "provider failed")
+           (dsh-emacs-render-event fail))
+          ('before
+           (dsh-emacs-render-session-error "provider failed")
+           (should (string-match-p "Session error" (buffer-string)))
+           (dsh-emacs-render-event start)
+           (dsh-emacs-render-event fail)))
+        (ert-info ((format "%s" (format "session-error-%s" order)))
+          (should-not (string-match-p "Session error" (buffer-string)))
+          (should (string-match-p "This turn failed" (buffer-string)))
+          (should (string-match-p "provider failed" (buffer-string))))))))
+
 (ert-deftest dsh-emacs-test-render-continuation-survives-narrow-and-folded-error ()
   :tags '(dsh-unit)
   (with-temp-buffer

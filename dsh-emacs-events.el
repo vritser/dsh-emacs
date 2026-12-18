@@ -175,6 +175,7 @@ generation and a new clientId.")
 (declare-function dsh-emacs-render-history-events "dsh-emacs-render"
                   (events &optional before-seq))
 (declare-function dsh-emacs-render--note-history-window "dsh-emacs-render" (entries has-more))
+(declare-function dsh-emacs-render-session-error "dsh-emacs-render" (text))
 (declare-function dsh-emacs-render-event "dsh-emacs-render"
                   (event &optional references))
 (declare-function dsh-emacs-render--follow-stream "dsh-emacs-render" (&optional windows))
@@ -1102,7 +1103,8 @@ No repeating timer is needed: a quiet socket stays normally readable."
                               ;; stream once the socket upgrade completed, then
                               ;; re-open per-connection feature streams.
                               (when (dsh-emacs-events--follow-open process)
-                                (dsh-emacs-jobs-reopen chat))))
+                                (dsh-emacs-jobs-reopen chat)
+                                (dsh-emacs--question-watch-reopen chat))))
                           (dsh-emacs-events--consume-frames process))
                       (delete-process process))))))))
       (error
@@ -1777,6 +1779,16 @@ retires a pending waterfall by `eventId'."
               (dsh-emacs-events--host-session-status session-id payload)
               (dsh-emacs-events--host-frame-record
                (list :session-status session-id payload))))
+           ("api-session/error"
+            ;; The host emits this for every agent error, including a failed
+            ;; turn.  The renderer decides whether it is a live out-of-turn
+            ;; notice or superseded by a turn's durable failure row.  This
+            ;; notice has no sequence and must not replay during refresh.
+            (when (and (stringp session-id) (stringp payload))
+              (when-let* ((chat (dsh-emacs-events--chat-buffer session-id))
+                          ((buffer-live-p chat)))
+                (with-current-buffer chat
+                  (dsh-emacs-render-session-error payload)))))
            ("api-session/activity"
             (when session-id
               (dsh-emacs-events--host-session-activity session-id payload)
@@ -1806,10 +1818,11 @@ retires a pending waterfall by `eventId'."
                chat event-id agent-id
                (dsh-protocol-approval-request--from-alist request)))
              ("user-questions/request"
-              (pcase-let (((cl-struct dsh-protocol-question-request questions wait)
+              (pcase-let (((cl-struct dsh-protocol-question-request
+                                      questions wait timeout-id)
                            (dsh-protocol-question-request--from-alist request)))
                 (dsh-emacs--question-requested
-                 chat event-id agent-id questions wait)))
+                 chat event-id agent-id questions wait timeout-id)))
              (_ nil)))))
       ("cancel"
        ;; Waterfall retirement: drop any still-queued question/approval frame
@@ -1817,12 +1830,7 @@ retires a pending waterfall by `eventId'."
        (when value
          (dsh-emacs--question-cancelled value)
          (dsh-emacs--approval-cancelled value)))
-      ;; Accepted no-op kinds (no UI consumes them yet): the `api-session/error'
-      ;; emit and any other host frame type we do not render.  Background jobs
-      ;; have no frame here at all since dsh 0.1.7 — they are the `job'
-      ;; namespace's own streams (`dsh-emacs-jobs.el'); the 0.1.6
-      ;; `session/control' `jobs' record is gone.  Intentionally dropped, not
-      ;; wire-parity work — revisit when an error surface is added.
+      ;; Background jobs use the job namespace's own streams.
       (_ nil))
     (when (and (memq dsh-emacs--connection-status '(initial connected))
                (eq dsh-emacs--connection-session-status 'stale)

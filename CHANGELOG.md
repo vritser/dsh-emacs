@@ -20,7 +20,7 @@ minor) and stay undated until the release is cut.
   Send live chunks through `dsh-emacs-render-event`.
   (rationale: [postmortem/198](postmortem/198-transcript-replay.md))
 
-- **Upgrade the server to dsh 0.3.0-rc.1 alongside the client.**
+- **Upgrade the server to dsh 0.3.0-rc.4 alongside the client.**
   Model and effort selection and both subagent stop commands now use the
   new endpoints. The installer offers this exact version if the CLI is
   missing. For an existing installation,
@@ -31,6 +31,15 @@ minor) and stay undated until the release is cut.
   and [postmortem/201](postmortem/201-dsh-030-protocol-baseline.md))
 
 ### Added
+
+- **Keep a blocking question open.** Press `C-c C-t` in the question
+  prompt or chat to remove its deadline without choosing an answer.
+  The countdown starts even while another command owns the minibuffer.
+  (rationale: postmortem/210)
+
+- **See session errors in the affected chat.** A live **Session error**
+  row reports agent activation failures and errors outside a turn.
+  (rationale: postmortem/210)
 
 - **Keep pending permissions when reopening a chat.** Requests already
   received stay actionable on the same connection. Reopening also restores

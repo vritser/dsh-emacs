@@ -1159,6 +1159,11 @@ still to come, including hidden injections.  :painted closes the opener.
 means an input lacked an ID.  Only an empty list permits :candidate, the
 sole request already pending at turn start, to own an early failure.")
 
+(defvar-local dsh-emacs-render--live-session-errors nil
+  "Live out-of-turn error rows as (TEXT NAMESPACE BLOCK-ID).
+A failed turn removes the row whose TEXT it supersedes with a durable
+failure row, independent of cross-socket delivery order.")
+
 (defvar-local dsh-emacs-render--turn-deliverables nil
   "Alist of (TURN . FILES) collected from `deliverables/presented' events.
 FILES is a list of (PATH . DESCRIPTION) cells.  The row is rendered by
@@ -1224,6 +1229,7 @@ Each submission owns its row until failure, fallback or a matching run.")
         dsh-emacs--command-blocks (make-hash-table :test 'equal)
         dsh-emacs--pending-command nil
         dsh-emacs-render--turn-deliverables nil
+        dsh-emacs-render--live-session-errors nil
         dsh-emacs-render--inbox-pending nil
         dsh-emacs-render--inbox-claim nil
         dsh-emacs-render--turn nil
@@ -4646,12 +4652,22 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
         (dsh-emacs--finish-turn execution requests))
       (when (equal (dsh-protocol-execution-event-reason execution) "error")
         (let* ((code (dsh-protocol-execution-event-code execution))
+               (message (dsh-protocol-execution-event-message execution))
                (state (and (integerp turn) dsh-emacs-render--reply-turns
                            (gethash turn dsh-emacs-render--reply-turns))))
+          (unless (dsh-emacs-render--history-page-p)
+            (setq dsh-emacs-render--live-session-errors
+                  (cl-remove-if
+                   (lambda (entry)
+                     (when (equal (car entry) message)
+                       (dsh-emacs-ui-delete-fragment
+                        (nth 1 entry) (nth 2 entry))
+                       t))
+                   dsh-emacs-render--live-session-errors)))
           (when (and state code)
             (setf (plist-get state :end-code) code))
           (dsh-emacs-render-info
-           "This turn failed" (dsh-protocol-execution-event-message execution)
+           "This turn failed" message
            (format "failure-%s" (dsh-protocol-execution-event-seq execution))
            (unless (and dsh-emacs-fold-work-details state) code)))
         ;; Control can qualify a failure before its transcript row arrives.
@@ -4723,6 +4739,20 @@ BLOCK-ID identifies the fragment.  Keep the explanation expanded initially."
       :status 'info)
      :create-new t :expanded t
      :insert-before insert-point)))
+
+(defun dsh-emacs-render-session-error (text)
+  "Render live session error TEXT unless an open turn owns the failure.
+The Host emits `api-session/error' for failed turns too.  While a turn is
+open its durable failure row will carry the message; a row inserted just
+before its `turn/start' is removed when that durable row arrives."
+  (unless dsh-emacs-render--turn
+    (let* ((namespace (dsh-emacs-render--make-namespace))
+           (block-id (format "session-error-%d" (random 999999))))
+      (save-restriction
+        (widen)
+        (dsh-emacs-render-info "Session error" text block-id)
+        (push (list text namespace block-id)
+              dsh-emacs-render--live-session-errors)))))
 
 (defun dsh-emacs-render-compaction-summary (event)
   "Render automatic compaction EVENT as a folded tool-style row; return seq.

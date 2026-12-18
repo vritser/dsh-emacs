@@ -80,7 +80,7 @@ several seconds.  This bounds the blocking wait of
   :group 'dsh-emacs-server)
 
 (defcustom dsh-emacs-server-install-command
-  '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.1")
+  '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.4")
   "Command (program + args) used to install the dsh CLI on demand.
 Run when the `dsh' executable is missing and the user accepts the install
 prompt.  Adapt the program to your package manager if npm is not how you

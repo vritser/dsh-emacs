@@ -22,6 +22,7 @@
 (require 'dsh-emacs-markdown)
 (require 'dsh-emacs-ui)
 
+(declare-function dsh-emacs--question-stop-watch "dsh-emacs-interaction" (event-id))
 (declare-function dsh-emacs--events-result-async "dsh-emacs-interaction"
                   (client-id event-id outcome callback))
 (declare-function dsh-emacs-notify--post "dsh-emacs-render"
@@ -192,6 +193,7 @@ the fallback rather than silently reusing the question reader."
                ;; waterfall.
                ((and existing
                      (not (equal event-id (plist-get existing :event-id))))
+                (dsh-emacs--question-stop-watch (plist-get existing :event-id))
                 (setf (plist-get existing :event-id) event-id
                       (plist-get existing :question) question
                       (plist-get existing :client-id)
@@ -221,6 +223,7 @@ the fallback rather than silently reusing the question reader."
 
 (defun dsh-emacs-plan--retire (review status)
   "Retire REVIEW with STATUS while keeping its readable document."
+  (dsh-emacs--question-stop-watch (plist-get review :event-id))
   (setf (plist-get review :retired) t
         (plist-get review :busy) nil
         (plist-get review :status) status)

@@ -507,7 +507,7 @@ follows the recorded event. The derived `custom` state is shown in the mode
 line when the effective knobs match no preset, but is never offered as a
 switch target.
 
-dsh 0.3.0-rc.1 also exposes `permissionPresets/set`. Emacs continues
+dsh 0.3.0-rc.4 also exposes `permissionPresets/set`. Emacs continues
 to use the command path described above. See [the RPC reference](rpc.md#419-permission-presets)
 for the difference in policy notifications.
 
@@ -812,6 +812,21 @@ Command errors and status messages take priority. On exit, cleanup removes
 only the question's own message and preserves an unrelated message that has
 replaced it.
 
+### Blocking questions with a deadline
+
+Some requests, including Computer Use prompts, can expire while you are
+busy in another minibuffer. The chat mode line and the question prompt
+show the remaining seconds once the server supplies them. **Timed question**
+means Emacs knows there is a deadline but has no duration yet.
+
+Press `C-c C-t` (`dsh-emacs-hold-question`) to remove the deadline for
+this question. In the minibuffer it targets the question you are reading.
+In the chat it targets the oldest question still under a deadline.
+Your text stays in place. Wait for **No deadline** before taking extra
+time. This action leaves the answer and any permission decision to you.
+If the server withdraws the question, the prompt closes and no late
+answer is available.
+
 ### Timed questions (dsh 0.2.0)
 
 A dsh 0.2.0 `ask_user_question` call may carry a foreground window (120
@@ -916,7 +931,7 @@ The full server bootstrap behavior lives in `dsh-emacs-server.el`:
 (setq dsh-emacs-server-start-on-init nil)    ; eager background start 1s after after-init-hook
 (setq dsh-emacs-server-wait-seconds 30)      ; how long to wait for the server to become ready
 (setq dsh-emacs-server-install-command
-      '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.1"))
+      '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.4"))
 ```
 
 Remote deployments need nothing special: a non-loopback base URL is only probed
