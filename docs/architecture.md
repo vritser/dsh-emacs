@@ -1752,6 +1752,27 @@ this idle callback boundary are reported while leaving the raw reply visible. Th
 the main Emacs thread and standard idle/input machinery, not a worker thread
 or an alternate parser. See [036](../postmortem/036-bounded-stream-markdown.md).
 
+## Math in assistant replies
+
+With previews enabled, the inline scanner marks complete formulas while
+finding links, images and code spans. It skips fenced blocks, consumes
+code spans as units and visits link labels without reading destinations
+as prose. A formula such as `$f[a](x)$` is consumed before the brackets
+can start a link. See [213](../postmortem/213-shared-inline-scan.md).
+
+During streaming an unfinished opener limits the ready region, so the
+watermark can revisit it. The same text properties survive the temporary
+buffer used for idle work. Only the renderer's publication points submit
+formulas in the destination buffer. A pending marker identifies one request
+across further edits. The callback checks the marker and original source
+before setting `display`. See [211](../postmortem/211-incremental-mathjax.md).
+
+Table previews use the stored row source because the displayed rows may
+already have wrapped. The last callback for a table checks its source
+identity and visible text before publishing a single new layout. Pixel
+measurement includes image widths, and wrapping treats each image as one
+glyph. See [212](../postmortem/212-table-math.md).
+
 ## Markdown resources and file navigation
 
 `dsh-emacs-markdown.el` owns inline link/image syntax, independently of
@@ -1761,9 +1782,9 @@ identity in text properties; after images and links are stripped, their parse
 markers are detached before emphasis edits. Raw destinations retain their
 markers for protection. Headers and emphasis lose only their delimiters,
 so code span markers survive until styling. The scanner skips plain runs
-in one call. It checks line starts, `[`, `!`, backticks and backslashes.
-Line scans ignore `field` properties, which cannot end a Markdown line.
-Code-span boundaries apply equally to full
+in one call. It checks line starts, `[`, `!`, backticks, backslashes and,
+when previews are enabled, `$`. Line scans ignore `field` properties,
+which cannot end a Markdown line. Code-span boundaries apply equally to full
 and streamed rendering; a bare image cannot freeze on an unfinished path
 fragment. See [171](../postmortem/171-markdown-marker-lifetime.md) and
 [172](../postmortem/172-resource-scan-prefilter.md).

@@ -192,6 +192,16 @@ backticks; values are the corresponding Emacs mode prefix (the
 
   (\"elisp\" . \"emacs-lisp\")  ; ```elisp -> emacs-lisp-mode")
 
+(defcustom dsh-emacs-markdown-latex nil
+  "Preview math in assistant replies using the optional MathJax package.
+This needs Emacs 29.1 or later, SVG support and Node.js.  Formulas stay
+as source text while the local renderer is working or unavailable."
+  :type 'boolean
+  :group 'dsh-emacs)
+
+(declare-function mathjax-available-p "ext:mathjax" ())
+(declare-function mathjax-render "ext:mathjax" (callback math &rest args))
+
 (cl-defun dsh-emacs-markdown-convert (markdown)
   "Convert MARKDOWN string into propertized text.
 
@@ -204,10 +214,12 @@ For example:
 
   (dsh-emacs-markdown-convert \"_my_ **text**\")
   => #(\"my text\" 0 2 (face italic) 3 7 (face bold))"
-  (with-temp-buffer
-    (insert markdown)
-    (dsh-emacs-markdown-replace-markup)
-    (buffer-string)))
+  (let ((math dsh-emacs-markdown-latex))
+    (with-temp-buffer
+      (setq-local dsh-emacs-markdown-latex math)
+      (insert markdown)
+      (dsh-emacs-markdown-replace-markup)
+      (buffer-string))))
 
 (defun dsh-emacs-markdown--stream-end (state)
   "Return the renderable frontier, advancing STATE over new complete lines.
@@ -291,6 +303,222 @@ a second time."
           pos)
          (t (point-max)))))))
 
+(defconst dsh-emacs-markdown--math-opener
+  (rx (or "$$" "$" "\\(" "\\["
+          (seq "\\begin{"
+               (group (or "align" "equation" "gather" "multline"
+                          "matrix" "pmatrix" "bmatrix" "cases"
+                          "aligned" "displaymath")
+                      (? "*"))
+               "}")))
+  "Math openers, with the environment name in group one.")
+
+(defun dsh-emacs-markdown--scan-formula (limit streaming)
+  "Consume the matched opener and protect a complete formula before LIMIT.
+Leave point just after an unmatched opener so Markdown can still parse
+the following text.  Return the opener if STREAMING needs more input."
+  (let* ((start (point))
+         (open (match-string-no-properties 0))
+         (env (match-string-no-properties 1))
+         (inline (member open '("$" "\\(")))
+         (close (cond (env (concat "\\end{" env "}"))
+                      ((equal open "\\[") "\\]")
+                      ((equal open "\\(") "\\)")
+                      (t open))))
+    (goto-char (match-end 0))
+    ;; A number followed by an operator or a TeX command can start math.
+    ;; A separate \(…\) after a price must keep its own opener.
+    (unless (and (equal open "$")
+                 (looking-at
+                  (rx (or blank
+                          (seq (+ digit) (? "." (+ digit))
+                               (or (group "|") (any ",;:!?")
+                                   (seq (+ blank)
+                                        (or (not (any blank "+*/=<>^\\-"))
+                                            (seq "\\" (not alpha)))))))))
+                 (or (not (match-beginning 1))
+                     (save-excursion (beginning-of-line) (looking-at-p "[ \t]*|"))))
+      (let ((body (point))
+            (pattern (concat (regexp-quote close) "\\|" (regexp-quote open)
+                             "\\|`\\|\\\\."))
+            end)
+        (when inline (setq limit (min limit (line-end-position))))
+        (setq limit (next-single-property-change
+                     start 'dsh-emacs-markdown-frozen nil limit))
+        ;; Consume escapes in pairs.  Stop at code or another opener
+        ;; so malformed input cannot repeatedly scan the whole tail.
+        (while (and (not end) (< (point) limit)
+                    (re-search-forward pattern limit t))
+          (let ((token (match-string-no-properties 0)))
+            (cond
+             ((equal token close) (setq end (match-beginning 0)))
+             ((or (equal token "`") (equal token open))
+              (setq limit (match-beginning 0))))))
+        (cond
+         ((not end)
+          (goto-char body)
+          (and streaming (= limit (point-max)) start))
+         ((and (equal open "$")
+               (or (memq (char-before end) '(?\s ?\t)) (looking-at "[0-9]")))
+          (goto-char body)
+          nil)
+         ((< body end)
+          (let ((tex (if env (buffer-substring-no-properties start (point))
+                       (buffer-substring-no-properties body end))))
+            (add-text-properties
+             start (point)
+             (list 'dsh-emacs-markdown-frozen 'math
+                   'dsh-emacs-markdown-math (cons tex (not inline)))))
+          nil))))))
+
+(defun dsh-emacs-markdown--math-available-p ()
+  "Return non-nil if this frame can preview formulas locally."
+  ;; mathjax 0.1 uses Emacs 29's with-memoization despite its 27.1 header.
+  (and (display-graphic-p) (image-type-available-p 'svg)
+       (fboundp 'with-memoization)
+       (require 'mathjax nil t)
+       (mathjax-available-p)))
+
+(defun dsh-emacs-markdown--request-math (request callback)
+  "Send a (TEX . DISPLAY-P) REQUEST, reporting startup errors to CALLBACK."
+  (condition-case err
+      ;; MathJax starts Node lazily.  A binary stream binding would leave
+      ;; Unicode in its JSON replies undecodable and stall later callbacks.
+      (let ((coding-system-for-read 'utf-8-unix)
+            (coding-system-for-write 'utf-8-unix))
+        (mathjax-render callback (car request)
+                        :options (list :display (or (cdr request) :false))))
+    (error (funcall callback (list (cons 'error (error-message-string err)))))))
+
+(defun dsh-emacs-markdown--math-result-image (result)
+  "Convert MathJax RESULT to an image sized in ex units, or nil on failure."
+  (if-let* ((svg (alist-get 'svg result)))
+      (condition-case err
+          (let ((fg (face-foreground 'default nil t))
+                (ex (if (string-match " height=\"\\([0-9.]+\\)ex\"" svg)
+                        (string-to-number (match-string 1 svg))
+                      2)))
+            (create-image (if fg (string-replace "currentColor" fg svg) svg)
+                          'svg t :ascent 'center :scale 1
+                          :height (max 1 (round (* ex 0.5 (frame-char-height))))))
+        (error (message "MathJax image failed: %s" (error-message-string err))
+               nil))
+    (message "MathJax: %s" (alist-get 'error result))
+    nil))
+
+(defun dsh-emacs-markdown--math-target-end (start text property owner)
+  "Return the end of TEXT at START if PROPERTY still identifies OWNER.
+A corrected reply can contain identical text with a new owner."
+  (let ((end (+ start (length text))))
+    (and (derived-mode-p 'dsh-emacs-mode)
+         (<= end (point-max))
+         (not (text-property-not-all start end property owner))
+         (equal text (buffer-substring-no-properties start end))
+         end)))
+
+(defun dsh-emacs-markdown--math-result (marker source result)
+  "Display RESULT only if MARKER still identifies the original SOURCE."
+  (when-let* ((buffer (marker-buffer marker))
+              (start (marker-position marker)))
+    (with-current-buffer buffer
+      (save-restriction
+        (widen)
+        (when-let* ((end (dsh-emacs-markdown--math-target-end
+                          start source 'dsh-emacs-markdown-math marker)))
+          (set-marker marker nil)
+          (with-silent-modifications
+            (remove-text-properties start end '(dsh-emacs-markdown-math nil))
+            (when-let* ((dsh-emacs-markdown-latex)
+                        (image (dsh-emacs-markdown--math-result-image result)))
+              (put-text-property start end 'display image))))))))
+
+(defun dsh-emacs-markdown--reflow-math-table (marker original text prepared)
+  "Publish PREPARED only if MARKER still starts the ORIGINAL table with TEXT."
+  (when-let* ((buffer (marker-buffer marker))
+              (start (marker-position marker)))
+    (set-marker marker nil)
+    (with-current-buffer buffer
+      (save-excursion
+        (save-restriction
+          (widen)
+          (when-let* ((dsh-emacs-markdown-latex)
+                      (end (dsh-emacs-markdown--math-target-end
+                            start text 'dsh-emacs-markdown-table-source original)))
+            (let ((inhibit-read-only t)
+                  (buffer-undo-list t))
+              (atomic-change-group
+                (dsh-emacs-markdown--render-table
+                 `((:start . ,start) (:end . ,end)
+                   (:source . ,prepared) (:reflow . t)))))))))))
+
+(defun dsh-emacs-markdown--preview-table-math (start end source)
+  "Resolve formulas from unwrapped SOURCE, then reflow START..END once."
+  (let* ((marker (copy-marker start t))
+         (text (buffer-substring-no-properties start end))
+         ;; Count first.  Startup errors can call back synchronously.
+         (jobs (cl-loop with prop = 'dsh-emacs-markdown-math
+                        for from = 0 then to
+                        while (< from (length source))
+                        for to = (next-single-property-change
+                                  from prop source (length source))
+                        for request = (get-text-property from prop source)
+                        when request collect (list from to request)))
+         (remaining (length jobs))
+         prepared)
+    (with-silent-modifications
+      (remove-text-properties start end '(dsh-emacs-markdown-math nil)))
+    (pcase-dolist (`(,from ,to ,request) jobs)
+      (dsh-emacs-markdown--request-math
+       request
+       (lambda (result)
+         (when (marker-buffer marker)
+           (when-let* ((image (dsh-emacs-markdown--math-result-image result)))
+             (unless prepared (setq prepared (copy-sequence source)))
+             (put-text-property from to 'display image prepared))
+           (when (and (zerop (cl-decf remaining)) prepared)
+             (remove-text-properties 0 (length prepared)
+                                     '(dsh-emacs-markdown-math nil) prepared)
+             (condition-case err
+                 (dsh-emacs-markdown--reflow-math-table marker source text prepared)
+               (error (message "MathJax table failed: %s"
+                               (error-message-string err)))))))))))
+
+(defun dsh-emacs-markdown--preview-math (start end)
+  "Submit newly published formulas between START and END in a chat.
+The pending marker travels with the text through later Markdown edits.
+Submit each formatted table as one batch using its stored source."
+  (when-let* ((dsh-emacs-markdown-latex)
+              (prop 'dsh-emacs-markdown-math)
+              (pos (text-property-not-all start end prop nil))
+              ((dsh-emacs-markdown--math-available-p)))
+    (let ((inhibit-read-only t))
+      (while pos
+        (let ((request (get-text-property pos prop))
+              (table (get-text-property pos 'dsh-emacs-markdown-table-source))
+              (next (next-single-property-change pos prop nil end)))
+          (cond
+           (table
+            (pcase-let ((`(,beg . ,finish)
+                         (save-excursion
+                           (goto-char pos)
+                           (dsh-emacs-markdown-table--region-at-point))))
+              (dsh-emacs-markdown--preview-table-math beg finish table)
+              (setq next finish)))
+           ((markerp request)
+            ;; A replacement may leave the marker after the opener.
+            ;; Never advance it into a multiline formula when only
+            ;; its last line was revisited.
+            (when (> request pos) (set-marker request pos)))
+           (t
+            (let ((marker (copy-marker pos t))
+                  (source (buffer-substring-no-properties pos next)))
+              (with-silent-modifications
+                (put-text-property pos next prop marker))
+              (dsh-emacs-markdown--request-math
+               request (apply-partially #'dsh-emacs-markdown--math-result
+                                        marker source)))))
+          (setq pos (and (< next end) (text-property-not-all next end prop nil))))))))
+
 (defun dsh-emacs-markdown--yank-plain (text)
   "Insert TEXT without the rendered transcript's properties when yanking."
   (insert (substring-no-properties text)))
@@ -313,10 +541,10 @@ of the buffer, an unclosed inline backtick protects the rest of
 its line, and incomplete bold/italic/strike spans are skipped
 until their closing delimiter arrives.
 
-One inline scan records links, images and code spans.  Strip headers
-and resolved resource syntax before emphasis.  Italic, bold, and strike
-passes loop until a full round makes no changes.  Style the recorded
-code spans and tables afterwards.
+One inline scan records links, images and code spans and, when enabled,
+protects formulas.  Strip headers and resolved resource syntax before
+emphasis.  Italic, bold, and strike passes loop until a full round makes
+no changes.  Style the recorded code spans and tables afterwards.
 
 The buffer is narrowed to the streaming watermark for the
 duration of the passes — content before the watermark is already
@@ -439,8 +667,11 @@ all stream markers.  Return the (START . END) formatted range."
                 (pcase-let* ((source-ranges
                               (vconcat (dsh-emacs-markdown--make-markers
                                         (dsh-emacs-markdown--source-block-ranges))))
-                             (`(,resources ,inline-ranges)
-                              (dsh-emacs-markdown--scan-inline source-ranges)))
+                             (`(,resources ,inline-ranges ,pending)
+                              (dsh-emacs-markdown--scan-inline
+                               source-ranges (and stream-state (not final)))))
+                  ;; Leave unfinished math untouched until the next flush.
+                  (when pending (narrow-to-region start pending))
                   (when render-images
                     (dsh-emacs-markdown--replace-image-file-paths
                      :avoid-ranges source-ranges :final (or final (not stream-state))))
@@ -606,6 +837,14 @@ delimiter is never eligible."
                (skip-chars-backward "\\\\")
                (zerop (% (- pos (point)) 2)))))))
 
+(defun dsh-emacs-markdown--avoid-emphasis (start end ranges)
+  "Allow emphasis around a formula, but never use a delimiter inside it."
+  (or (dsh-emacs-markdown--in-avoid-range-p start end ranges)
+      (when (or (eq (get-text-property start 'dsh-emacs-markdown-frozen) 'math)
+                (eq (get-text-property (1- end) 'dsh-emacs-markdown-frozen)
+                    'math))
+        (cons start end))))
+
 (defun dsh-emacs-markdown--style-delimited (start end width face)
   "Strip WIDTH characters at each edge of START..END and apply FACE.
 Leave the body in place so nested inline markers keep their positions."
@@ -640,7 +879,7 @@ world.\" with face `dsh-emacs-markdown-bold' on \"world\"."
             nil t)
       (let* ((markup-start (match-beginning 1))
              (markup-end (match-end 1))
-             (avoid (dsh-emacs-markdown--in-avoid-range-p
+             (avoid (dsh-emacs-markdown--avoid-emphasis
                      markup-start markup-end avoid-ranges)))
         (cond
          (avoid (goto-char (cdr avoid)))
@@ -675,7 +914,7 @@ world.\" with face `dsh-emacs-markdown-italic' on \"world\"."
             nil t)
       (let* ((markup-start (or (match-beginning 2) (match-beginning 5)))
              (markup-end (match-end 0))
-             (avoid (dsh-emacs-markdown--in-avoid-range-p
+             (avoid (dsh-emacs-markdown--avoid-emphasis
                      markup-start markup-end avoid-ranges)))
         (if avoid
             (goto-char (cdr avoid))
@@ -702,7 +941,7 @@ For example, the buffer \"a ~~b~~ c\" becomes \"a b c\" with face
             nil t)
       (let* ((markup-start (match-beginning 0))
              (markup-end (match-end 0))
-             (avoid (dsh-emacs-markdown--in-avoid-range-p
+             (avoid (dsh-emacs-markdown--avoid-emphasis
                      markup-start markup-end avoid-ranges)))
         (if avoid
             (goto-char (cdr avoid))
@@ -867,22 +1106,27 @@ so callers preserve the raw text, including a still-streaming URL."
                   (setf (nth 4 incomplete) raw))))
             incomplete)))))
 
-(defun dsh-emacs-markdown--scan-inline (&optional source-ranges)
+(defun dsh-emacs-markdown--scan-inline (&optional source-ranges streaming)
   "Scan the ready text once, skipping SOURCE-RANGES and frozen spans.
-Return (RESOURCES CODE) with marker positions.  Recurse into link
-labels but never into destinations."
+Return (RESOURCES CODE PENDING).  Links and code use markers.  Closed
+formulas are frozen in place.  PENDING is the first unfinished formula
+when STREAMING.  Recurse into link labels but never into destinations."
   ;; Field boundaries are display metadata, not Markdown line boundaries.
   ;; Otherwise line-end-position can stop a plain run without advancing it.
   (let ((inhibit-field-text-motion t)
-        resources code)
+        (math dsh-emacs-markdown-latex)
+        (case-fold-search nil)
+        (plain (if dsh-emacs-markdown-latex "^$[!`\\\\" "^[!`\\\\"))
+        resources code pending)
     (save-excursion
       (cl-labels
           ((scan (limit images-only)
-             (while (< (point) limit)
+             (while (and (not pending) (< (point) limit))
                (if (and (not (bolp))
+                        (not (and math (eq (char-after) ?$)))
                         (not (memq (char-after) '(?\\ ?` ?! ?\[))))
                    (progn
-                     (skip-chars-forward "^[!`\\\\"
+                     (skip-chars-forward plain
                                          (min limit (line-end-position)))
                      (when (and (eolp) (< (point) limit))
                        (forward-char 1)))
@@ -902,6 +1146,10 @@ labels but never into destinations."
                                    nil nil)
                              resources)
                        (goto-char finish)))
+                    ((and math (memq (char-after) '(?$ ?\\))
+                          (looking-at dsh-emacs-markdown--math-opener))
+                     (setq pending (dsh-emacs-markdown--scan-formula
+                                    limit (and streaming (not images-only)))))
                     ((eq (char-after) ?\\)
                      (forward-char (min 2 (- limit (point)))))
                     ((eq (char-after) ?`)
@@ -926,7 +1174,7 @@ labels but never into destinations."
                     (t (forward-char))))))))
         (goto-char (point-min))
         (scan (point-max) nil)))
-    (list (nreverse resources) (nreverse code))))
+    (list (nreverse resources) (nreverse code) pending)))
 
 (defun dsh-emacs-markdown--replace-links (resources)
   "Render links in RESOURCES and return their records.
@@ -1838,17 +2086,19 @@ WINDOW supplies the font context."
                        (= (seq-elt result (1+ i)) #xFE0F))
               (setq scale (dsh-emacs-markdown--table-char-height-scale
                            #xFE0F window))))
-          (when scale
+          (when (and scale (not (get-text-property i 'display result)))
             (put-text-property i (1+ i) 'display
                                `(height ,scale)
                                result))))
       result)))
 
 (cl-defun dsh-emacs-markdown--table-display-width (&key str window)
-  "Return display width of STR in character units.
+  "Return the fractional display width of STR in character units.
+Round only when allocating columns, so adjacent images share a line
+whenever their combined pixel width fits.
 
-ASCII content with no face properties uses the cheap
-`string-width'.  Non-ASCII content, or ASCII content carrying a
+Plain ASCII content uses the cheap `string-width'.  Images,
+non-ASCII content, or ASCII content carrying a
 `face' property (whose font may render at a different pixel
 width — e.g. a theme styling inline-code with a wider family),
 uses full pixel measurement so column widths reflect
@@ -1861,12 +2111,11 @@ pipes between rows."
            (window-live-p window)
            (fboundp 'window-text-pixel-size)
            (display-graphic-p (window-frame window))
-           (or (not (string-match-p (rx bos (* ascii) eos) str))
-               (dsh-emacs-markdown--text-has-face-p str)))
+           (dsh-emacs-markdown--table-needs-pixels-p str))
       (condition-case nil
           (let ((char-px (dsh-emacs-markdown--table-char-pixel-width window))
                 (real-px (dsh-emacs-markdown--table-measure-string str window)))
-            (ceiling (/ (float real-px) char-px)))
+            (/ (float real-px) char-px))
         (error (string-width str)))
     (string-width str)))
 
@@ -1907,14 +2156,11 @@ Accounts for borders and padding (`| X | Y |' = 2 padding +
                         (max m (floor (- w (* s ratio)))))
                       natural-widths min-widths shrinkable)))))))
 
-(defun dsh-emacs-markdown--text-has-face-p (text)
-  "Return non-nil if TEXT carries any `face' text property.
-Used to decide whether table cell measurement / wrap must take the
-pixel-accurate path: a face like `dsh-emacs-markdown-inline-code'
-that pulls in a different font family or weight can render at a
-different pixel width than `string-width' reports."
-  (or (get-text-property 0 'face text)
-      (next-single-property-change 0 'face text)))
+(defun dsh-emacs-markdown--table-needs-pixels-p (text)
+  "Return non-nil when TEXT needs pixel measurement for width and padding."
+  (or (not (string-match-p (rx bos (* ascii) eos) text))
+      (text-property-not-all 0 (length text) 'face nil text)
+      (text-property-not-all 0 (length text) 'display nil text)))
 
 (defun dsh-emacs-markdown--table-face-width-ratio (face window)
   "Return pixel-width ratio of FACE-styled text vs unfaced text in WINDOW.
@@ -1989,12 +2235,21 @@ width exceeds the column budget, drifting the right pipe."
            (selectors 0))
       ;; Reuse each face-aware measurement for the fit check and wrapping,
       ;; including characters revisited after backing up to a word boundary.
-      (dotimes (i len)
-        (let ((char-width (dsh-emacs-markdown--table-wrap-char-width text i window)))
-          (aset widths i char-width)
-          (setq total (+ total char-width)))
-        (when (= (aref text i) #xFE0F)
-          (setq selectors (1+ selectors))))
+      ;; An image replaces its whole source run.  Charge the first
+      ;; character and leave the remaining entries at zero.
+      (let ((i 0))
+        (while (< i len)
+          (let* ((image (eq (car-safe (get-text-property i 'display text)) 'image))
+                 (next (if image (next-single-property-change i 'display text len)
+                         (1+ i)))
+                 (size (if image
+                           (dsh-emacs-markdown--table-display-width
+                            :str (substring text i next) :window window)
+                         (dsh-emacs-markdown--table-wrap-char-width text i window))))
+            (aset widths i size)
+            (when (= (aref text i) #xFE0F) (cl-incf selectors))
+            (setq total (+ total size)
+                  i next))))
       (if (<= total (- width selectors))
           (list text)
         (let ((lines nil)
@@ -2009,13 +2264,18 @@ width exceeds the column budget, drifting the right pipe."
                       end-pos (1+ end-pos)))
               ;; A glyph wider than the column must still make progress.
               (when (= end-pos pos)
-                (setq end-pos (1+ pos)))
+                (setq end-pos
+                      (if (eq (car-safe (get-text-property pos 'display text)) 'image)
+                          (next-single-property-change pos 'display text len)
+                        (1+ pos))))
               ;; Prefer the last whitespace within [pos, end-pos).
               (let ((break-pos end-pos))
                 (when (< end-pos len)
                   (let ((scan (1- end-pos)))
                     (while (and (> scan pos)
-                                (not (memq (aref text scan) '(?\s ?\t))))
+                                (or (not (memq (aref text scan) '(?\s ?\t)))
+                                    (eq (car-safe (get-text-property
+                                                   scan 'display text)) 'image)))
                       (setq scan (1- scan)))
                     (when (> scan pos)
                       (setq break-pos (1+ scan)))))
@@ -2046,9 +2306,7 @@ via different paths and drift sub-pixel on their right edge."
            (window-live-p window)
            (fboundp 'window-text-pixel-size)
            (display-graphic-p (window-frame window))
-           (or force-pixel
-               (not (string-match-p (rx bos (* ascii) eos) str))
-               (dsh-emacs-markdown--text-has-face-p str)))
+           (or force-pixel (dsh-emacs-markdown--table-needs-pixels-p str)))
       (condition-case nil
           (let* ((char-px (dsh-emacs-markdown--table-char-pixel-width window))
                  (target-px (* width char-px))
@@ -2125,10 +2383,7 @@ logical rows (skipping the visual continuation lines)."
          ;; the ASCII path's `string-width' undercounts and the right
          ;; pipe drifts past the column boundary.
          (force-pixel-flags
-          (mapcar (lambda (cell)
-                    (or (not (string-match-p (rx bos (* ascii) eos) cell))
-                        (dsh-emacs-markdown--text-has-face-p cell)))
-                  processed-cells))
+          (mapcar #'dsh-emacs-markdown--table-needs-pixels-p processed-cells))
          (max-lines (apply #'max 1 (mapcar #'length wrapped))))
     ;; Insert each piece once instead of concatenating per cell, line and
     ;; row: every copy of a propertized string conses its interval list.
@@ -2198,7 +2453,7 @@ containing emoji/CJK line up with the column's right border."
                 (setq widths (append widths (list dw))))
               (setq col (1+ col))))
           (push (cons row (nreverse processed-cells)) processed-rows))))
-    (list (cons :natural-widths widths)
+    (list (cons :natural-widths (mapcar #'ceiling widths))
           (cons :processed-rows (nreverse processed-rows)))))
 
 (cl-defun dsh-emacs-markdown--table-min-widths (&key processed-rows window)
@@ -2216,7 +2471,21 @@ natural total — see `dsh-emacs-markdown--render-table-source'."
                 (setf (nth col min-widths) (max (nth col min-widths) mw))
               (setq min-widths (append min-widths (list mw))))
             (setq col (1+ col))))))
-    min-widths))
+    (mapcar #'ceiling min-widths)))
+
+(defun dsh-emacs-markdown--publish (start end text)
+  "Replace START..END with prepared TEXT, preserving reading positions.
+Diff only characters with a bounded comparison.  Protected strings can
+leak properties into Emacs's internal coding work buffer.  Then install
+the new properties even on characters retained by the diff."
+  (replace-region-contents
+   start end (lambda () (substring-no-properties text)) 0.01)
+  (let ((pos 0))
+    (while (< pos (length text))
+      (let ((next (next-property-change pos text (length text))))
+        (set-text-properties (+ start pos) (+ start next)
+                             (text-properties-at pos text))
+        (setq pos next)))))
 
 (defun dsh-emacs-markdown--render-table (table)
   "Render TABLE by replacing [:start, :end] with the rendered :source.
@@ -2250,9 +2519,11 @@ rendered region from inheriting either of our two properties."
          (rendered (dsh-emacs-markdown--render-table-source
                     :source source :window window))
          (carried (dsh-emacs-markdown--carry-properties table-start)))
-    (delete-region table-start table-end)
-    (goto-char table-start)
-    (insert rendered)
+    (if (map-elt table :reflow)
+        (dsh-emacs-markdown--publish table-start table-end rendered)
+      (delete-region table-start table-end)
+      (goto-char table-start)
+      (insert rendered))
     (let ((end (+ table-start (length rendered))))
       (when carried
         (add-text-properties table-start end carried))
@@ -2261,7 +2532,10 @@ rendered region from inheriting either of our two properties."
        `(dsh-emacs-markdown-frozen t
          dsh-emacs-markdown-table-source ,source
          rear-nonsticky (dsh-emacs-markdown-frozen
-                         dsh-emacs-markdown-table-source))))))
+                         dsh-emacs-markdown-table-source)))
+      (when (map-elt table :reflow)
+        (dsh-emacs-markdown--mirror-face-to-font-lock-face
+         table-start end 'dsh-emacs-assistant-body-face)))))
 
 (defun dsh-emacs-markdown--carry-properties (pos)
   "Return a plist of properties at POS to carry across our delete+insert.

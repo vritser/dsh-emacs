@@ -47,6 +47,10 @@ For multiple project services, use the development version’s
 [connection lifecycle and optional profile switcher](docs/server-switching.md).
 After disconnecting, run `M-x dsh-emacs` to reconnect to the configured service.
 
+For [math previews in replies and tables](docs/customization.md#math-previews), install
+`mathjax` from GNU ELPA and set `dsh-emacs-markdown-latex` to `t`.
+Previews require graphical Emacs 29.1+ with SVG support and Node.js.
+
 ## Using it
 
 `M-x dsh-emacs` opens the session list. Press `p` on a top-level session to

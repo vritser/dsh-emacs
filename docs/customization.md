@@ -662,6 +662,39 @@ An interrupted attempt may repeat computation; a formatting error is reported
 and leaves the raw reply visible. See
 [decision record 036](../postmortem/036-bounded-stream-markdown.md).
 
+## Math previews
+
+`dsh-emacs-markdown-latex` defaults to `nil`. To preview formulas in new
+assistant replies and reloaded history, install
+[`mathjax`](https://elpa.gnu.org/packages/mathjax.html) with
+`M-x package-install RET mathjax RET` and evaluate
+
+```emacs-lisp
+(setq dsh-emacs-markdown-latex t)
+```
+
+Use graphical Emacs 29.1+ with SVG support. Check that
+`M-: (executable-find "node")` returns a path. MathJax runs locally in
+Node.js and understands a subset of TeX. No TeX installation is needed.
+
+Inline `$x^2$` and `\(x^2\)` stay on one line. Use `$$...$$`, `\[...\]`
+or environments such as `align`, `equation` and `pmatrix` for display math.
+Escape literal dollars as `\$`. For ambiguous expressions starting with
+a number and a space, prefer `\(...\)` to avoid the currency heuristic.
+
+Each closed formula can appear while the reply continues. The
+[Markdown size threshold](#markdown-responsiveness) still applies.
+Copying preserves the formula source. Formulas stay as text inside code,
+when a dependency is missing or if conversion fails.
+
+In a Markdown table, previews start when the table ends. Once MathJax
+has answered for every formula in that table, its columns adjust together.
+Text in a mixed cell can wrap around a formula. Each formula stays intact,
+so a particularly wide formula can make the table wider than the window.
+
+To turn off previews, set the option to `nil` and reopen the chat to
+remove existing images.
+
 ## Desktop notifications
 
 `dsh-emacs-enable-notifications` (default **t**) posts a desktop notification

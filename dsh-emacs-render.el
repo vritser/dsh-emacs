@@ -38,6 +38,10 @@
 (declare-function dsh-emacs-markdown--watermark-start "dsh-emacs-markdown"
                   (&optional stream-state))
 (defvar dsh-emacs-markdown--render-window)
+(declare-function dsh-emacs-markdown--preview-math "dsh-emacs-markdown"
+                  (start end))
+(declare-function dsh-emacs-markdown--publish "dsh-emacs-markdown"
+                  (start end text))
 
 ;; Defined by image.el, which a build without image support may not load; the
 ;; attachment placeholder checks the available types at runtime.
@@ -1349,7 +1353,8 @@ NEW-TEXT lets long partial lines skip formatting until a newline arrives."
                                       :base-face 'dsh-emacs-assistant-body-face
                                       :stream-state markdown)))
                           (dsh-emacs-render--protect-stream-region
-                           state body-start body-end)))
+                           state body-start body-end)
+                          (dsh-emacs-markdown--preview-math body-start body-end)))
                     (set-marker (plist-get state :start) start)
                     (set-marker-insertion-type end-marker insertion-type)))))))))))
 
@@ -1402,6 +1407,9 @@ IDLE-ONLY is set by the timer; nil permits an explicit immediate attempt."
                         (while-no-input
                           (with-temp-buffer
                             (let ((inhibit-read-only t)
+                                  (dsh-emacs-markdown-latex
+                                   (buffer-local-value 'dsh-emacs-markdown-latex
+                                                       buffer))
                                   (dsh-emacs-markdown--render-window window)
                                   (markdown (list :scan nil :pending nil :kind nil
                                                   :watermark nil)))
@@ -1429,23 +1437,10 @@ IDLE-ONLY is set by the timer; nil permits an explicit immediate attempt."
                                 (buffer-undo-list t))
                       (save-excursion
                         (atomic-change-group
-                          ;; Available since Emacs 27.1.  Preserve reading
-                          ;; positions and neighboring jobs; cap diff work.
-                          ;; Diff only characters: protected string properties
-                          ;; can leak into Emacs's internal coding work buffer.
-                          (replace-region-contents
-                           start end (lambda () (substring-no-properties text)) 0.01)
-                          ;; The text diff retains old properties on unchanged
-                          ;; characters.  Install the prepared display properties.
-                          (let ((pos 0))
-                            (while (< pos (length text))
-                              (let ((next (next-property-change pos text (length text))))
-                                (set-text-properties
-                                 (+ start pos) (+ start next)
-                                 (text-properties-at pos text))
-                                (setq pos next))))
+                          (dsh-emacs-markdown--publish start end text)
                           (dsh-emacs-render--protect-stream-region
                            state start (+ start (length text)))))
+                      (dsh-emacs-markdown--preview-math start (+ start (length text)))
                       (set-marker (plist-get state :start) body-start)
                       (set-marker (plist-get state :end) (+ start (length text)))
                       (dsh-emacs-render--reset-markdown-state state)
@@ -2463,7 +2458,8 @@ submission was pending.  Reply text and per-turn facts remain unchanged."
                   (buffer-undo-list t))
               (put-text-property (car range) (cdr range)
                                  'dsh-emacs-message-seq seq))
-            (when defer
+            (if (not defer)
+                (dsh-emacs-markdown--preview-math (car range) (cdr range))
               (dsh-emacs-render--stream-render-region
                (list :start (copy-marker (car range))
                      :end (copy-marker (cdr range) nil)

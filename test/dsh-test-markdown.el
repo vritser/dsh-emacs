@@ -1224,5 +1224,184 @@
           (should (keymapp (get-text-property 5 'keymap)))
           (should-not (get-text-property 10 'keymap)))))))
 
+(ert-deftest dsh-emacs-test-markdown-mathjax-boundaries ()
+  :tags '(dsh-unit)
+  (let* ((dsh-emacs-markdown-latex t)
+         (text (dsh-emacs-markdown-render
+                (concat "# $f[a](x)$\nCosts $5 and **tax**. Then **value $x$ today**.\n"
+                        "Use `echo $x$` or [link](https://example.org/$z$).\n"
+                        "\\$escaped\\$ and \\(z\\)\\[y\\]\n"
+                        "\\begin{pmatrix}a & b\\end{pmatrix}\n"
+                        "```text\n$code$\n```\n")))
+         (pos 0) formulas)
+    (while (< pos (length text))
+      (when-let* ((math (get-text-property pos 'dsh-emacs-markdown-math text)))
+        (push math formulas))
+      (setq pos (next-single-property-change
+                 pos 'dsh-emacs-markdown-math text (length text))))
+    (should (equal (nreverse formulas)
+                   '(("f[a](x)") ("x") ("z") ("y" . t)
+                     ("\\begin{pmatrix}a & b\\end{pmatrix}" . t))))
+    (should (string-prefix-p
+             "$f[a](x)$\nCosts $5 and tax. Then value $x$ today.\nUse echo $x$ or link."
+             text))
+    (should (memq 'dsh-emacs-markdown-bold
+                  (ensure-list (get-text-property
+                                (string-match "value" text) 'face text))))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-number-before-command ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-markdown-latex t))
+    (dolist (tex '("3 \\times 4=12" "3 \\cdot 4" "2.5  \\pi"))
+      (let ((text (dsh-emacs-markdown-render (concat "$" tex "$"))))
+        (should (equal (get-text-property 0 'dsh-emacs-markdown-math text)
+                       (list tex)))))
+    ;; A new inline fragment after a price starts at its own delimiter.
+    (let ((text (dsh-emacs-markdown-render "$5 \\(x\\) and $y$")))
+      (should-not (get-text-property 0 'dsh-emacs-markdown-math text))
+      (should (equal (get-text-property 3 'dsh-emacs-markdown-math text)
+                     '("x"))))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-utf8-process ()
+  :tags '(dsh-unit)
+  (let ((coding-system-for-read 'binary)
+        (coding-system-for-write 'binary)
+        observed)
+    (cl-letf (((symbol-function 'mathjax-render)
+               (lambda (&rest _)
+                 (setq observed (list coding-system-for-read
+                                      coding-system-for-write)))))
+      (dsh-emacs-markdown--request-math '("3 \\times 4") #'ignore))
+    (should (equal observed '(utf-8-unix utf-8-unix)))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-shares-inline-scan ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-markdown-latex t)
+        (parse (symbol-function 'dsh-emacs-markdown--resource-at-point))
+        (blocks (symbol-function 'dsh-emacs-markdown--source-block-ranges))
+        (links 0) (fences 0))
+    (cl-letf (((symbol-function 'dsh-emacs-markdown--resource-at-point)
+               (lambda (limit) (cl-incf links) (funcall parse limit)))
+              ((symbol-function 'dsh-emacs-markdown--source-block-ranges)
+               (lambda () (cl-incf fences) (funcall blocks))))
+      (let ((text (dsh-emacs-markdown-render
+                   (concat "# [**$x$**](https://host/$z$) $f[a](x)$\n"
+                           "**see `$code$`** and $y$\n"
+                           "```text\n$literal$\n```\n"))))
+        (should (string-prefix-p "$x$ $f[a](x)$\nsee $code$ and $y$\n" text))
+        (should (keymapp (get-text-property 0 'keymap text)))
+        (should (equal (get-text-property 0 'dsh-emacs-markdown-math text)
+                       '("x")))
+        (should (equal (get-text-property 4 'dsh-emacs-markdown-math text)
+                       '("f[a](x)")))
+        (dolist (literal '("$code$" "$literal$"))
+          (should-not (get-text-property (string-match (regexp-quote literal) text)
+                                         'dsh-emacs-markdown-math text)))
+        (should (= links 1))
+        (should (= fences 1))))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-inline-boundaries ()
+  :tags '(dsh-unit)
+  (let* ((dsh-emacs-markdown-latex t)
+         (text (dsh-emacs-markdown-render
+                (concat "[link](https://host/`$url$) $x$ `$code$`\n"
+                        "\\(unfinished [link](url) \\(y\\)\n"
+                        "$unfinished `[literal](url)` [ok](url)"))))
+    (should (equal text (concat "link $x$ $code$\n"
+                                "\\(unfinished link \\(y\\)\n"
+                                "$unfinished [literal](url) ok\n")))
+    (should (equal (get-text-property 5 'dsh-emacs-markdown-math text)
+                   '("x")))
+    (should (equal (get-text-property (string-match "y" text)
+                                      'dsh-emacs-markdown-math text)
+                   '("y")))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-disabled ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-markdown-latex nil))
+    (cl-letf (((symbol-function 'dsh-emacs-markdown--scan-formula)
+               (lambda (&rest _) (ert-fail "Math scanning was disabled"))))
+      (should (equal (dsh-emacs-markdown-render "$x$ **bold**") "$x$ bold\n")))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-compact-table ()
+  :tags '(dsh-unit)
+  (let* ((dsh-emacs-markdown-latex t)
+         (text (dsh-emacs-markdown-render
+                (concat "|A|B|\n|---|---|\n|$5|$x$|\n|$3.50|$|x|$|\n"
+                        "|$2 + 2$|$y$|\n|$7|total=$z$|\n|$8|\\(w\\)|\n"))))
+    (should (equal (substring-no-properties text)
+                   (concat "│ A       │ B         │\n"
+                           "├─────────┼───────────┤\n"
+                           "│ $5      │ $x$       │\n"
+                           "│ $3.50   │ $|x|$     │\n"
+                           "│ $2 + 2$ │ $y$       │\n"
+                           "│ $7      │ total=$z$ │\n"
+                           "│ $8      │ \\(w\\)     │\n")))
+    (dolist (price '("$5" "$3.50" "$7" "$8"))
+      (should-not (get-text-property (string-match (regexp-quote price) text)
+                                     'dsh-emacs-markdown-math text)))
+    (should (equal (get-text-property (string-match (regexp-quote "\\(w\\)") text)
+                                      'dsh-emacs-markdown-math text)
+                   '("w")))
+    (dolist (tex '("x" "|x|" "2 + 2" "y" "z"))
+      (let ((pos (string-match (regexp-quote (concat "$" tex "$")) text)))
+        (should (equal (get-text-property pos 'dsh-emacs-markdown-math text)
+                       (cons tex nil)))))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-adjacent-images ()
+  :tags '(dsh-unit)
+  (let* ((window (selected-window))
+         (cell (concat (propertize "\\(y\\)" 'display '(image :data "y"))
+                       (propertize "\\(z\\)" 'display '(image :data "z")))))
+    (cl-letf (((symbol-function 'display-graphic-p) #'always)
+              ((symbol-function 'dsh-emacs-markdown--table-measure-string)
+               (lambda (str _window)
+                 (cond ((equal str " ") 7)
+                       ((equal str cell) 16)
+                       (t 8)))))
+      (with-temp-buffer
+        (insert "| " cell " |")
+        (let* ((rows (dsh-emacs-markdown--collect-table-rows))
+               (table (dsh-emacs-markdown--preprocess-table
+                       :rows rows :window window)))
+          (should (equal (map-elt table :natural-widths) '(3)))
+          (should (equal (dsh-emacs-markdown--table-min-widths
+                          :processed-rows (map-elt table :processed-rows)
+                          :window window)
+                         '(3)))))
+      (should (equal-including-properties
+               (dsh-emacs-markdown--table-wrap-text cell 3 window)
+               (list cell)))
+      (should (equal (dsh-emacs-markdown--table-wrap-text cell 2 window)
+                     '("\\(y\\)" "\\(z\\)"))))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-table-wrap ()
+  :tags '(dsh-unit)
+  (let* ((window (selected-window))
+         (formula (propertize "$a + b$" 'display '(image :type svg :data "sum")))
+         (cell (concat "left " formula " right")))
+    (cl-letf (((symbol-function 'display-graphic-p) #'always)
+              ((symbol-function 'dsh-emacs-markdown--table-measure-string)
+               (lambda (str _window)
+                 ;; A complete or partial image run measures 46 pixels.
+                 (let ((pos (text-property-not-all 0 (length str) 'display nil str)))
+                   (if pos
+                       (+ 46 (* 10 (+ pos (- (length str)
+                                             (next-single-property-change
+                                              pos 'display str (length str))))))
+                     (* 10 (length str)))))))
+      (should (= 15.6 (dsh-emacs-markdown--table-display-width
+                       :str cell :window window)))
+      (should (= 5 (dsh-emacs-markdown--table-longest-word
+                    :str cell :window window)))
+      (should (equal-including-properties
+               (dsh-emacs-markdown--table-wrap-text cell 6 window)
+               (list "left" formula "right")))
+      (should (equal (get-text-property
+                      (length formula) 'display
+                      (dsh-emacs-markdown--pad-table-string
+                       :str formula :width 5 :window window))
+                     '(space :width (4)))))))
+
 (provide 'dsh-test-markdown)
 ;;; dsh-test-markdown.el ends here

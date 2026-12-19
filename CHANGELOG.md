@@ -32,6 +32,19 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Preview formulas as replies stream in.** Enable
+  `dsh-emacs-markdown-latex` to render completed formulas with the optional
+  MathJax package. Expressions such as `$3 \times 4=12$` render even with
+  a space before the TeX command. You can still copy the original source.
+  Thanks to @lucaspeixotot for [PR #10](https://github.com/vritser/dsh-emacs/pull/10),
+  which helped shape table rendering and Markdown compatibility.
+  (rationale: [postmortem/211](postmortem/211-incremental-mathjax.md))
+
+- **See formulas inside Markdown tables.** With math previews enabled,
+  prices and formulas stay in separate cells even in compact rows like
+  `|$5|$x$|`. Adjacent formulas stay on one line when they fit.
+  (rationale: [postmortem/212](postmortem/212-table-math.md))
+
 - **Keep a blocking question open.** Press `C-c C-t` in the question
   prompt or chat to remove its deadline without choosing an answer.
   The countdown starts even while another command owns the minibuffer.
@@ -149,6 +162,10 @@ minor) and stay undated until the release is cut.
   intervening line once, reducing delays in long chats.
 
 ### Fixed
+
+- **Preview formulas after Markdown links.** Backticks in a link's URL
+  no longer hide formulas that follow it.
+  (rationale: [postmortem/213](postmortem/213-shared-inline-scan.md))
 
 - **Show decisions received after reopening a chat.** A live result now
   completes a request from the opening history. A matching live approval
