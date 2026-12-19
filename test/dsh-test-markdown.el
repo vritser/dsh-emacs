@@ -282,7 +282,7 @@
                  (lambda (&rest args)
                    (setq checks (1+ checks))
                    (apply scan args))))
-        (should (= (length (dsh-emacs-markdown--inline-resources)) 1)))
+        (should (= (length (car (dsh-emacs-markdown--scan-inline))) 1)))
       (ert-info ((format "avoid-range checks: %d" checks))
         ;; One check per line start and interesting character, not one per
         ;; buffer character.
@@ -591,14 +591,16 @@
 
 (ert-deftest dsh-emacs-test-markdown-resource-markers-end-before-emphasis ()
   :tags '(dsh-unit)
-  (let ((scan (symbol-function 'dsh-emacs-markdown--inline-resources))
+  (let ((scan (symbol-function 'dsh-emacs-markdown--scan-inline))
         (bold (symbol-function 'dsh-emacs-markdown--replace-bolds))
         resources checked opened)
     (with-temp-buffer
       (insert "[**label**](https://example.test) ![raw](missing**file**.png)")
-      (cl-letf (((symbol-function 'dsh-emacs-markdown--inline-resources)
+      (cl-letf (((symbol-function 'dsh-emacs-markdown--scan-inline)
                  (lambda (&rest args)
-                   (setq resources (apply scan args))))
+                   (let ((result (apply scan args)))
+                     (setq resources (car result))
+                     result)))
                 ((symbol-function 'dsh-emacs-markdown--replace-bolds)
                  (lambda (&rest args)
                    (should (= (length resources) 2))
@@ -854,7 +856,7 @@
                   ("``" "")))
     (with-temp-buffer
       (insert (car case))
-      (let ((ranges (dsh-emacs-markdown--inline-code-ranges)))
+      (let ((ranges (mapcar #'cdr (cadr (dsh-emacs-markdown--scan-inline)))))
         (ert-info ((car case))
           (should (= (length ranges) 1))
           (should (equal (buffer-substring (caar ranges) (cdar ranges))
@@ -895,7 +897,8 @@
         (let ((start (copy-marker (1+ width)))
               (middle (copy-marker (+ 3 width)))
               (end (copy-marker (+ 1 width (length body)))))
-          (dsh-emacs-markdown--style-inline-code)
+          (dsh-emacs-markdown--style-inline-code
+           (cadr (dsh-emacs-markdown--scan-inline)))
           (should (equal (buffer-string) (concat body " tail")))
           (should (= start 1))
           (should (= middle 3))
@@ -903,7 +906,8 @@
           (should (equal (buffer-substring start end) body))
           ;; Frozen literal ticks must not become new delimiters on a rerender.
           (let ((once (buffer-string)))
-            (dsh-emacs-markdown--style-inline-code)
+            (dsh-emacs-markdown--style-inline-code
+             (cadr (dsh-emacs-markdown--scan-inline)))
             (should (equal-including-properties (buffer-string) once)))
           (mapc (lambda (marker) (set-marker marker nil))
                 (list start middle end)))))))
@@ -914,11 +918,22 @@
     (insert "``one `literal`\n`next`\n``two``` tail")
     (should (equal (mapcar (lambda (range)
                              (buffer-substring (car range) (cdr range)))
-                           (dsh-emacs-markdown--inline-code-ranges))
+                           (mapcar #'cdr (cadr (dsh-emacs-markdown--scan-inline))))
                    '("one `literal`" "next" "two``` tail")))
-    (dsh-emacs-markdown--style-inline-code)
+    (dsh-emacs-markdown--style-inline-code
+     (cadr (dsh-emacs-markdown--scan-inline)))
     (should (equal (buffer-string)
                    "``one `literal`\nnext\n``two``` tail"))))
+
+(ert-deftest dsh-emacs-test-markdown-inline-runs-stay-inside-labels ()
+  :tags '(dsh-unit)
+  ;; Removing a destination can put two unrelated backtick runs together.
+  (let ((text (dsh-emacs-markdown-render "[``a](url)`b` [`c`](url)`d`")))
+    (should (equal text "``ab cd\n"))
+    (should (keymapp (get-text-property 2 'keymap text)))
+    (should-not (get-text-property 3 'keymap text))
+    (should (eq (get-text-property 3 'face text)
+                'dsh-emacs-markdown-inline-code))))
 
 (ert-deftest dsh-emacs-test-markdown-inline-runs-streaming-protection ()
   :tags '(dsh-unit)

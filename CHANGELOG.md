@@ -121,6 +121,10 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Render replies with many inline code spans faster.** Code inside a
+  link label and code immediately after it keep their own formatting.
+  (rationale: [postmortem/214](postmortem/214-inline-code-scanning.md))
+
 - **Spot running subagents at a glance.** The subagent picker now leads each
   row with a colored status glyph and counts running children in its prompt.
   Rows keep only navigation fields: status, activity and duration; the full id

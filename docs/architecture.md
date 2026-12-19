@@ -1759,10 +1759,11 @@ filesystem resolution. Resource scanning captures destinations before prose
 styling can consume their punctuation. Rendered resources retain their click
 identity in text properties; after images and links are stripped, their parse
 markers are detached before emphasis edits. Raw destinations retain their
-markers for protection. The scanner skips runs that cannot begin a resource in
-one call, so only line starts and `[`, `!`, a backtick or a backslash get
-per-position work. Line scans ignore `field` properties, which cannot end a
-Markdown line. Single-line and code-span boundaries apply equally to full
+markers for protection. Headers and emphasis lose only their delimiters,
+so code span markers survive until styling. The scanner skips plain runs
+in one call. It checks line starts, `[`, `!`, backticks and backslashes.
+Line scans ignore `field` properties, which cannot end a Markdown line.
+Code-span boundaries apply equally to full
 and streamed rendering; a bare image cannot freeze on an unfinished path
 fragment. See [171](../postmortem/171-markdown-marker-lifetime.md) and
 [172](../postmortem/172-resource-scan-prefilter.md).

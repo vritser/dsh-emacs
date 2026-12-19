@@ -313,11 +313,10 @@ of the buffer, an unclosed inline backtick protects the rest of
 its line, and incomplete bold/italic/strike spans are skipped
 until their closing delimiter arrives.
 
-Italic, bold, and strike passes loop until a full round makes no
-changes, so adjacent delimiters peel one layer per round
-(e.g. `**_X_**' resolves in two rounds).  Headers, inline code,
-links, images, bare image-path lines, dividers, source-block
-styling, and table styling run once after the loop.
+One inline scan records links, images and code spans.  Strip headers
+and resolved resource syntax before emphasis.  Italic, bold, and strike
+passes loop until a full round makes no changes.  Style the recorded
+code spans and tables afterwards.
 
 The buffer is narrowed to the streaming watermark for the
 duration of the passes — content before the watermark is already
@@ -429,49 +428,34 @@ all stream markers.  Return the (START . END) formatted range."
                   (dsh-emacs-markdown--set-watermark stream-state))
                 (cons start (point-max))))
           (save-restriction
-            (narrow-to-region (point-min) end)
             (when scan (set-marker-insertion-type scan t))
             (save-excursion
               (when force
                 (with-silent-modifications
-                  (remove-text-properties (point-min) (point-max)
+                  (remove-text-properties (point-min) end
                                           '(dsh-emacs-markdown-watermark nil))))
-              (let ((watermark (dsh-emacs-markdown--watermark-start stream-state)))
-                (save-restriction
-                  (narrow-to-region watermark (point-max))
-                  (let* ((source-ranges (dsh-emacs-markdown--sort-ranges
-                                         (dsh-emacs-markdown--make-markers
-                                          (dsh-emacs-markdown--source-block-ranges))))
-                         (rendered-ranges
-                          (let ((frozen (dsh-emacs-markdown--make-markers
-                                         (dsh-emacs-markdown--frozen-ranges))))
-                            (when render-images
-                              (dsh-emacs-markdown--replace-image-file-paths
-                               :avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                              source-ranges frozen)
-                               :final (or final (not stream-state))))
-                            (dsh-emacs-markdown--make-markers
-                             (dsh-emacs-markdown--frozen-ranges))))
-                         ;; Headers reinsert whole lines; collect resource
-                         ;; markers only after that structural pass.
-                         (resources
-                          (progn
-                            (dsh-emacs-markdown--replace-headers
-                             :avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                            source-ranges rendered-ranges))
-                            (dsh-emacs-markdown--inline-resources
-                             :avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                            source-ranges rendered-ranges))))
-                         ;; Strip resolved resources before emphasis edits,
-                         ;; then release the markers they no longer need.
+              (let ((origin (point-min)))
+                (narrow-to-region start end)
+                (pcase-let* ((source-ranges
+                              (vconcat (dsh-emacs-markdown--make-markers
+                                        (dsh-emacs-markdown--source-block-ranges))))
+                             (`(,resources ,inline-ranges)
+                              (dsh-emacs-markdown--scan-inline source-ranges)))
+                  (when render-images
+                    (dsh-emacs-markdown--replace-image-file-paths
+                     :avoid-ranges source-ranges :final (or final (not stream-state))))
+                  (let* ((protected
+                          (dsh-emacs-markdown--sort-ranges
+                           source-ranges (dsh-emacs-markdown--make-markers
+                                          (dsh-emacs-markdown--frozen-ranges))))
+                         (_ (dsh-emacs-markdown--replace-headers
+                             :avoid-ranges protected))
                          (raw-resources
                           (let ((rendered
                                  (nconc
                                   (when render-images
-                                    (dsh-emacs-markdown--replace-images
-                                     :resources resources :defer-freeze t))
-                                  (dsh-emacs-markdown--replace-links
-                                   :resources resources :defer-freeze t))))
+                                    (dsh-emacs-markdown--replace-images resources))
+                                  (dsh-emacs-markdown--replace-links resources))))
                             (prog1 (cl-set-difference resources rendered
                                                       :test #'eq)
                               ;; Label properties now own resource identity.
@@ -486,14 +470,9 @@ all stream markers.  Return the (START . END) formatted range."
                                             (car resource))
                                           (nth 3 resource)))
                                   raw-resources))
-                         (code-avoid-ranges
-                          (dsh-emacs-markdown--sort-ranges
-                           source-ranges rendered-ranges destination-ranges))
-                         (inline-ranges (dsh-emacs-markdown--make-markers
-                                         (dsh-emacs-markdown--inline-code-ranges
-                                          :avoid-ranges code-avoid-ranges)))
                          (avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                        code-avoid-ranges inline-ranges)))
+                                        protected destination-ranges
+                                        (mapcar #'cdr inline-ranges))))
                     ;; Containment-only avoid checks cannot stop a delimiter
                     ;; pair crossing a URL boundary.  Style each prose gap.
                     (let ((cursor (copy-marker (point-min))))
@@ -521,12 +500,9 @@ all stream markers.  Return the (START . END) formatted range."
                                                             :avoid-ranges avoid-ranges))
                                              (strike-changed (dsh-emacs-markdown--replace-strikethroughs
                                                               :avoid-ranges avoid-ranges)))
-                                         (or italic-changed bold-changed strike-changed)))))
-                            (dsh-emacs-markdown--style-inline-code
-                             :avoid-ranges code-avoid-ranges)))
+                                         (or italic-changed bold-changed strike-changed)))))))
                         (set-marker cursor (max cursor (cdr range)))))
-                    ;; Text properties survive emphasis's delete/reinsert;
-                    ;; resource markers do not.  Freeze only the styled labels.
+                    (dsh-emacs-markdown--style-inline-code inline-ranges)
                     ;; Inline code and emphasis style a label after the link
                     ;; face was applied, prepending their face; put the link
                     ;; face back in front so the link colour stays visible
@@ -596,9 +572,10 @@ all stream markers.  Return the (START . END) formatted range."
                     ;; implementation cruft.
                     (put-text-property (point-min) (point-max)
                                        'yank-handler
-                                       '(dsh-emacs-markdown--yank-plain)))))
-              (dsh-emacs-markdown--set-watermark stream-state)
-              (cons start (point-max)))))
+                                       '(dsh-emacs-markdown--yank-plain)))
+                  (narrow-to-region origin (point-max))
+                  (dsh-emacs-markdown--set-watermark stream-state source-ranges)
+                  (cons start (point-max)))))))
       (when scan (set-marker-insertion-type scan nil))
       (when (and stream-state final)
         (when-let* ((watermark (plist-get stream-state :watermark)))
@@ -628,6 +605,13 @@ delimiter is never eligible."
                (goto-char pos)
                (skip-chars-backward "\\\\")
                (zerop (% (- pos (point)) 2)))))))
+
+(defun dsh-emacs-markdown--style-delimited (start end width face)
+  "Strip WIDTH characters at each edge of START..END and apply FACE.
+Leave the body in place so nested inline markers keep their positions."
+  (delete-region (- end width) end)
+  (delete-region start (+ start width))
+  (add-face-text-property start (- end (* 2 width)) face))
 
 (cl-defun dsh-emacs-markdown--replace-bolds (&key avoid-ranges)
   "Replace `**X**' / `__X__' spans in current buffer with bold X.
@@ -662,16 +646,9 @@ world.\" with face `dsh-emacs-markdown-bold' on \"world\"."
          (avoid (goto-char (cdr avoid)))
          ((and (dsh-emacs-markdown--strong-delimiter-p markup-start t)
                (dsh-emacs-markdown--strong-delimiter-p (- markup-end 2) nil))
-          (let ((text (buffer-substring
-                       (or (match-beginning 2) (match-beginning 3))
-                       (or (match-end 2) (match-end 3)))))
-            (delete-region markup-start markup-end)
-            (goto-char markup-start)
-            (insert text)
-            (add-face-text-property markup-start
-                                    (+ markup-start (length text))
-                                    'dsh-emacs-markdown-bold)
-            (setq changed t)))
+          (dsh-emacs-markdown--style-delimited
+           markup-start markup-end 2 'dsh-emacs-markdown-bold)
+          (setq changed t))
          (t (goto-char (+ markup-start 2))))))
     changed))
 
@@ -702,16 +679,9 @@ world.\" with face `dsh-emacs-markdown-italic' on \"world\"."
                      markup-start markup-end avoid-ranges)))
         (if avoid
             (goto-char (cdr avoid))
-          (let ((text (buffer-substring
-                       (or (match-beginning 3) (match-beginning 6))
-                       (or (match-end 3) (match-end 6)))))
-            (delete-region markup-start markup-end)
-            (goto-char markup-start)
-            (insert text)
-            (add-face-text-property markup-start
-                                    (+ markup-start (length text))
-                                    'dsh-emacs-markdown-italic)
-            (setq changed t)))))
+          (dsh-emacs-markdown--style-delimited
+           markup-start markup-end 1 'dsh-emacs-markdown-italic)
+          (setq changed t))))
     changed))
 
 (cl-defun dsh-emacs-markdown--replace-strikethroughs (&key avoid-ranges)
@@ -736,14 +706,9 @@ For example, the buffer \"a ~~b~~ c\" becomes \"a b c\" with face
                      markup-start markup-end avoid-ranges)))
         (if avoid
             (goto-char (cdr avoid))
-          (let ((text (buffer-substring (match-beginning 1) (match-end 1))))
-            (delete-region markup-start markup-end)
-            (goto-char markup-start)
-            (insert text)
-            (add-face-text-property markup-start
-                                    (+ markup-start (length text))
-                                    'dsh-emacs-markdown-strikethrough)
-            (setq changed t)))))
+          (dsh-emacs-markdown--style-delimited
+           markup-start markup-end 2 'dsh-emacs-markdown-strikethrough)
+          (setq changed t))))
     changed))
 
 (cl-defun dsh-emacs-markdown--replace-headers (&key avoid-ranges)
@@ -775,57 +740,24 @@ with face `dsh-emacs-markdown-header-2' on \"My title\"."
                      markup-start markup-end avoid-ranges)))
         (if avoid
             (goto-char (cdr avoid))
-          (let* ((level (- (match-end 1) (match-beginning 1)))
-                 (text (buffer-substring (match-beginning 2) (match-end 2)))
-                 ;; The trailing `\\n' we re-insert below would otherwise
-                 ;; punch a hole in the caller's contiguous block range
-                 ;; (eg. `invisible'/`agent-shell-ui-section') and break
-                 ;; toggle/replace operations — same hazard called out in
-                 ;; `--style-source-blocks'.  Carry over the original
-                 ;; newline's caller props.
-                 (carried (dsh-emacs-markdown--carry-properties
-                           (1- markup-end))))
-            (delete-region markup-start markup-end)
-            (goto-char markup-start)
-            (insert text "\n")
-            (when carried
-              (add-text-properties markup-start (point) carried))
-            (add-face-text-property markup-start
-                                    (+ markup-start (length text))
-                                    (intern (format "dsh-emacs-markdown-header-%d"
-                                                    (min (max level 1) 6))))))))))
+          ;; Keep the title and its newline in place.  Inline markers
+          ;; and the caller's text properties then survive the edit.
+          (let ((level (min 6 (- (match-end 1) (match-beginning 1))))
+                (width (- (match-end 2) (match-beginning 2))))
+            (delete-region markup-start (match-beginning 2))
+            (add-face-text-property
+             markup-start (+ markup-start width)
+             (intern (format "dsh-emacs-markdown-header-%d" level)))))))))
 
-(cl-defun dsh-emacs-markdown--style-inline-code (&key avoid-ranges)
-  "Strip matching backtick runs from complete single-line code spans.
-
-The body is left in place with face `dsh-emacs-markdown-inline-code'
-and tagged `dsh-emacs-markdown-frozen' so literal backticks and other
-Markdown characters are never re-processed on subsequent calls.
-Spans inside AVOID-RANGES (typically fenced blocks) are left untouched.
-
-For example, the buffer \"a `code` b\" becomes \"a code b\" with
-face `dsh-emacs-markdown-inline-code' on \"code\"."
-  (let ((ranges (dsh-emacs-markdown--inline-code-ranges
-                 :complete-only t
-                 :avoid-ranges (dsh-emacs-markdown--sort-ranges
-                                avoid-ranges
-                                (dsh-emacs-markdown--frozen-ranges)))))
-    ;; Edit right-to-left so earlier integer ranges keep their positions.
-    (dolist (range (nreverse ranges))
-      (let* ((body-start (car range))
-             (body-end (cdr range))
-             (width (progn
-                      (goto-char body-start)
-                      (- (skip-chars-backward "`"))))
-             (start (- body-start width))
-             (end (- body-end width)))
-        ;; Delete only delimiters: downstream passes retain body markers.
-        (delete-region body-end (+ body-end width))
-        (delete-region start body-start)
-        (add-face-text-property start end 'dsh-emacs-markdown-inline-code)
-        (add-text-properties start end
-                             '(dsh-emacs-markdown-frozen t
-                                                         rear-nonsticky (dsh-emacs-markdown-frozen)))))))
+(defun dsh-emacs-markdown--style-inline-code (ranges)
+  "Strip delimiters around complete code bodies in RANGES."
+  (pcase-dolist (`(,width ,beg . ,end) ranges)
+    (when width
+      (dsh-emacs-markdown--style-delimited
+       (- beg width) (+ end width) width 'dsh-emacs-markdown-inline-code)
+      (add-text-properties beg end
+                           '(dsh-emacs-markdown-frozen t
+                             rear-nonsticky (dsh-emacs-markdown-frozen))))))
 
 (defun dsh-emacs-markdown--resource-at-point (limit)
   "Parse one single-line resource at point, bounded by LIMIT.
@@ -935,31 +867,27 @@ so callers preserve the raw text, including a still-streaming URL."
                   (setf (nth 4 incomplete) raw))))
             incomplete)))))
 
-(cl-defun dsh-emacs-markdown--inline-resources (&key avoid-ranges)
-  "Scan single-line links and images outside AVOID-RANGES.
-Return resource records with marker positions.  Scan left to right so
-backticks in destinations cannot open code spans in following prose.
-Only images are recognized inside link labels; labels are never reparsed
-as links after their outer resource has been rendered."
+(defun dsh-emacs-markdown--scan-inline (&optional source-ranges)
+  "Scan the ready text once, skipping SOURCE-RANGES and frozen spans.
+Return (RESOURCES CODE) with marker positions.  Recurse into link
+labels but never into destinations."
   ;; Field boundaries are display metadata, not Markdown line boundaries.
   ;; Otherwise line-end-position can stop a plain run without advancing it.
   (let ((inhibit-field-text-motion t)
-        resources)
+        resources code)
     (save-excursion
       (cl-labels
           ((scan (limit images-only)
              (while (< (point) limit)
                (if (and (not (bolp))
                         (not (memq (char-after) '(?\\ ?` ?! ?\[))))
-                   ;; Only line starts and these characters can begin a
-                   ;; resource; skip every other position in one call.
                    (progn
                      (skip-chars-forward "^[!`\\\\"
                                          (min limit (line-end-position)))
                      (when (and (eolp) (< (point) limit))
                        (forward-char 1)))
                  (let ((avoid (dsh-emacs-markdown--in-avoid-range-p
-                               (point) (1+ (point)) avoid-ranges)))
+                               (point) (1+ (point)) source-ranges)))
                    (cond
                     (avoid (goto-char (min limit (cdr avoid))))
                     ((get-text-property (point) 'dsh-emacs-markdown-frozen)
@@ -977,13 +905,9 @@ as links after their outer resource has been rendered."
                     ((eq (char-after) ?\\)
                      (forward-char (min 2 (- limit (point)))))
                     ((eq (char-after) ?`)
-                     (let ((ranges (save-restriction
-                                     (narrow-to-region (point) (min limit (line-end-position)))
-                                     (dsh-emacs-markdown--inline-code-ranges))))
-                       (if ranges
-                           (progn (goto-char (cdar ranges))
-                                  (skip-chars-forward "`" limit))
-                         (skip-chars-forward "`" limit))))
+                     (push (dsh-emacs-markdown--scan-code-span
+                            (min limit (line-end-position)))
+                           code))
                     ((or (and (eq (char-after) ?!) (eq (char-after (1+ (point))) ?\[))
                          (and (not images-only) (eq (char-after) ?\[)))
                      (let ((resource (dsh-emacs-markdown--resource-at-point
@@ -1002,19 +926,14 @@ as links after their outer resource has been rendered."
                     (t (forward-char))))))))
         (goto-char (point-min))
         (scan (point-max) nil)))
-    (nreverse resources)))
+    (list (nreverse resources) (nreverse code))))
 
-(cl-defun dsh-emacs-markdown--replace-links
-    (&key avoid-ranges (resources nil resources-supplied-p) defer-freeze)
-  "Render links in RESOURCES, or scan outside AVOID-RANGES.
-Return the rendered records.  With DEFER-FREEZE, mark labels for freezing
-only after prose styling, and tag them so the link face keeps priority over
-that styling (see `dsh-emacs-markdown-render').  Capture the rendering
+(defun dsh-emacs-markdown--replace-links (resources)
+  "Render links in RESOURCES and return their records.
+Mark labels for freezing after prose styling.  Capture the rendering
 buffer's directory for clicks made after switching buffers."
   (let (rendered)
-    (dolist (resource (if resources-supplied-p resources
-                        (dsh-emacs-markdown--inline-resources
-                         :avoid-ranges avoid-ranges)))
+    (dolist (resource resources)
       (pcase-let ((`(,start ,beg ,end ,finish ,url ,image) resource))
         (when (and url (not image))
           (let ((directory default-directory))
@@ -1028,27 +947,20 @@ buffer's directory for clicks made after switching buffers."
                               (let ((default-directory directory))
                                 (dsh-emacs-markdown--open-link url))))
                    'mouse-face 'highlight
-                   (if defer-freeze 'dsh-emacs-markdown-resource
-                     'dsh-emacs-markdown-frozen) t
+                   'dsh-emacs-markdown-resource t
+                   'dsh-emacs-markdown-link-label t
                    'rear-nonsticky '(dsh-emacs-markdown-frozen
                                      dsh-emacs-markdown-resource
-                                     dsh-emacs-markdown-link-label))
-             (when defer-freeze
-               (put-text-property start end 'dsh-emacs-markdown-link-label t)))
+                                     dsh-emacs-markdown-link-label)))
             (push resource rendered)))))
     (nreverse rendered)))
 
-(cl-defun dsh-emacs-markdown--replace-images
-    (&key avoid-ranges (resources nil resources-supplied-p) defer-freeze)
-  "Render local images in RESOURCES, or scan outside AVOID-RANGES.
-Return rendered records, leaving unresolvable images raw.  DEFER-FREEZE
-keeps labels styleable until the caller freezes their resource properties.
+(defun dsh-emacs-markdown--replace-images (resources)
+  "Render local images in RESOURCES and return their records.
+Leave unresolvable images raw and keep labels styleable like links.
 Preserve positions so an enclosing link can supply its own click target."
   (let (rendered)
-    (dolist (resource (reverse
-                       (if resources-supplied-p resources
-                         (dsh-emacs-markdown--inline-resources
-                          :avoid-ranges avoid-ranges))))
+    (dolist (resource (reverse resources))
       (pcase-let ((`(,start ,beg ,end ,finish ,url ,imagep) resource))
         (when (and url imagep)
           (when-let* ((path (dsh-emacs-markdown--resolve-image-url url)))
@@ -1071,8 +983,7 @@ Preserve positions so an enclosing link can supply its own click target."
                                   (dsh-emacs-ui-navigate
                                    (point-marker) #'find-file path)))
                        'mouse-face 'highlight
-                       (if defer-freeze 'dsh-emacs-markdown-resource
-                         'dsh-emacs-markdown-frozen) t
+                       'dsh-emacs-markdown-resource t
                        'rear-nonsticky '(dsh-emacs-markdown-frozen
                                          dsh-emacs-markdown-resource)))
                 (push resource rendered)))))))
@@ -1120,6 +1031,7 @@ renders the image in place of that text."
                      line-start line-end avoid-ranges)))
         (cond
          (avoid (goto-char (cdr avoid)))
+         ((get-text-property (match-beginning 1) 'dsh-emacs-markdown-frozen))
          ((or final (< line-end (point-max)))
           (let* ((path-start (match-beginning 1))
                  (path-end (match-end 1))
@@ -2904,8 +2816,9 @@ point, a table from there can no longer accumulate."
            (t (setq continue nil))))
         (or rendered-table-start pending-table-start)))))
 
-(defun dsh-emacs-markdown--set-watermark (&optional stream-state)
+(defun dsh-emacs-markdown--set-watermark (stream-state &optional source-ranges)
   "Save the safe frontier in STREAM-STATE or on the first character.
+SOURCE-RANGES holds the current pass's fence markers in document order.
 The live stream's marker has insertion type nil so appended text stays
 unrendered.  Non-stream callers retain the serializable text property.
 
@@ -2943,17 +2856,15 @@ only to end-of-line, so they're naturally within that zone."
             (with-silent-modifications
               (put-text-property (point-min) (1+ (point-min))
                                  'dsh-emacs-markdown-watermark open-start)))
-        (let* ((source-ranges
-                (save-restriction
-                  ;; Stable text cannot acquire a new open fence.  Keep this
-                  ;; final scan incremental too, like the rendering passes.
-                  (narrow-to-region (dsh-emacs-markdown--watermark-start stream-state)
-                                    (point-max))
-                  (dsh-emacs-markdown--source-block-ranges)))
+        (let* ((last (and (> (length source-ranges) 0)
+                          (aref source-ranges (1- (length source-ranges)))))
                (open-fence-start
-                (let ((last (car (last source-ranges))))
-                  (when (and last (= (cdr last) (point-max)))
-                    (car last))))
+                ;; A rendered fence has lost its opening delimiter.
+                (when (and last (= (cdr last) (point-max))
+                           (save-excursion
+                             (goto-char (car last))
+                             (looking-at-p "[ \t]*```")))
+                  (marker-position (car last))))
                (extending-table-start
                 (dsh-emacs-markdown--extending-table-start))
                (last-line-start
@@ -3079,40 +2990,21 @@ invoked many times as content grows."
                       limit))))
     (nreverse ranges)))
 
-(cl-defun dsh-emacs-markdown--inline-code-ranges (&key avoid-ranges complete-only)
-  "Return list of (start . end) ranges covering inline code bodies.
-
-Delimiters are maximal backtick runs of equal length; different-length
-runs inside a body are literal text.  The delimiters are not included
-in the returned ranges.  Backticks inside AVOID-RANGES are ignored.
-An unmatched opener protects its body to end-of-line while streaming,
-unless COMPLETE-ONLY is non-nil.  Multiline code spans are not supported.
-
-For example, given the buffer \"a `code` b\" returns a list with
-one range covering the body \"code\"."
-  (let ((ranges '())
-        (case-fold-search nil))
-    (save-excursion
-      (goto-char (point-min))
-      (while (not (eobp))
-        (let ((line-end (line-end-position))
-              open-end open-width)
-          (while (re-search-forward "`+" line-end t)
-            (let* ((start (match-beginning 0))
-                   (end (match-end 0))
-                   (width (- end start)))
-              (unless (dsh-emacs-markdown--in-avoid-range-p
-                       start end avoid-ranges)
-                (cond
-                 ((not open-end)
-                  (setq open-end end open-width width))
-                 ((= width open-width)
-                  (push (cons open-end start) ranges)
-                  (setq open-end nil open-width nil))))))
-          (when (and open-end (not complete-only))
-            (push (cons open-end line-end) ranges)))
-        (forward-line 1)))
-    (nreverse ranges)))
+(defun dsh-emacs-markdown--scan-code-span (limit)
+  "Consume a backtick span at point and return (WIDTH BEG . END).
+BEG and END mark the body.  WIDTH is nil if no equally wide run
+closes it before LIMIT.  Removing links can bring unrelated backticks
+together, so decide which delimiters match before editing."
+  (let* ((width (skip-chars-forward "`" limit))
+         (beg (point))
+         end)
+    (while (and (not end) (re-search-forward "`+" limit t))
+      (when (and (= (- (point) (match-beginning 0)) width)
+                 (not (get-text-property (match-beginning 0)
+                                         'dsh-emacs-markdown-frozen)))
+        (setq end (match-beginning 0))))
+    (unless end (goto-char limit))
+    (cons (and end width) (cons (copy-marker beg) (copy-marker (or end limit))))))
 
 (defun dsh-emacs-markdown--deconstruct (text)
   "Return TEXT broken into (SUBSTRING FACES) runs.
