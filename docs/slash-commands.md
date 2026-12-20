@@ -25,9 +25,11 @@ collapsed by default (`RET` on the row expands it).
 `/usr/local/…`, `//`, `Hello`) sends as an ordinary message. A command line
 that does **not** match the server registry falls back to a plain message.
 
-Overlapping commands have separate pending rows. Each admission response
-links one pending row to its server command ID. A rejected command or a
-fallback removes only that submission's row.
+Overlapping commands have separate pending rows. A live `command/run`
+takes over the oldest pending row with the same command name, because the
+stream can deliver the run before `commands/execute` replies. The reply
+retires that submission's placeholder if the run has not already done so.
+A rejected command or a fallback removes only its own row.
 
 > Note: `session.send`-style editing of history is not a thing here — a command
 > line never reaches the model; only the fallback (unknown) case does.

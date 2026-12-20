@@ -27,10 +27,108 @@
           (funcall (nth 1 callbacks) t '((commandId . "remote")))
           (unless event-first (dsh-emacs-render-event run))
           (should (gethash "pending-compact" dsh-emacs--command-blocks))
+          (should (= 2 (hash-table-count dsh-emacs--command-blocks)))
+          (should (gethash "remote" dsh-emacs--command-blocks))
+          (should-not (gethash "pending-goal-2" dsh-emacs--command-blocks))
           (funcall (car callbacks) nil "failure")
           (should (equal '("remote") (hash-table-keys dsh-emacs--command-blocks)))
           (should-not dsh-emacs--pending-command)
           (should-not dsh-emacs--pending-submissions))))))
+
+(ert-deftest dsh-emacs-test-command-live-run-replaces-unacknowledged-row ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "live-run"
+                dsh-emacs--session-id "live-run"
+                dsh-emacs-show-commands t)
+    (let (callback)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (_method _params cb) (setq callback cb))))
+        (dsh-emacs--submit-prompt "/compact")
+        (should (= 1 (hash-table-count dsh-emacs--command-blocks)))
+        ;; The stream delivers command/run before commands/execute returns,
+        ;; while /compact is still running and its commandId is unknown here.
+        (should (= 10 (dsh-emacs-render-event
+                       '((type . "command/run") (seq . 10)
+                         (data . ((commandId . "cmd-live")
+                                  (name . "compact")))))))
+        (ert-info ((format "%s" "live-run-replaces-unacknowledged-row"))
+          (should (equal '("cmd-live")
+                         (hash-table-keys dsh-emacs--command-blocks)))
+          (should-not dsh-emacs--pending-command)
+          (should (= 1 (how-many "^● compact" (point-min) (point-max)))))
+        ;; The late execution reply names the row already shown by the run.
+        (funcall callback t '((commandId . "cmd-live")
+                              (result . ((kind . "success")
+                                         (text . "Compacted")))))
+        (should (equal '("cmd-live")
+                       (hash-table-keys dsh-emacs--command-blocks)))
+        (should (= 1 (how-many "^● compact" (point-min) (point-max))))
+        (dsh-emacs-render-event
+         '((type . "command/done") (seq . 11)
+           (data . ((commandId . "cmd-live") (kind . "success")
+                    (text . "Compacted")))))
+        (should (= 1 (how-many "^● compact" (point-min) (point-max))))
+        (should (= 1 (how-many "✓ done" (point-min) (point-max))))))))
+
+(ert-deftest dsh-emacs-test-command-live-run-adopts-one-row-by-name ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "run-by-name"
+                dsh-emacs--session-id "run-by-name"
+                dsh-emacs-show-commands t)
+    (let (callbacks)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (_method _params cb) (push cb callbacks))))
+        (dsh-emacs--submit-prompt "/goal first")
+        (dsh-emacs--submit-prompt "/compact")
+        ;; One live run consumes only an unacknowledged row with its name.
+        (dsh-emacs-render-event
+         '((type . "command/run") (seq . 20)
+           (data . ((commandId . "goal-live") (name . "goal")))))
+        (should (gethash "goal-live" dsh-emacs--command-blocks))
+        (should (gethash "pending-compact" dsh-emacs--command-blocks))
+        (should-not (gethash "pending-goal" dsh-emacs--command-blocks))
+        (should (= 2 (hash-table-count dsh-emacs--command-blocks)))
+        ;; A reply before its run retires its own placeholder; the run then
+        ;; creates the real row once.
+        (funcall (car callbacks) t '((commandId . "compact-live")
+                                     (result . ((kind . "success")))))
+        (should-not (gethash "pending-compact" dsh-emacs--command-blocks))
+        (should (= 1 (hash-table-count dsh-emacs--command-blocks)))
+        (dsh-emacs-render-event
+         '((type . "command/run") (seq . 21)
+           (data . ((commandId . "compact-live") (name . "compact")))))
+        ;; The late reply for the row already taken by the stream is harmless.
+        (funcall (nth 1 callbacks) t '((commandId . "goal-live")
+                                       (result . ((kind . "success")))))
+        (should (gethash "goal-live" dsh-emacs--command-blocks))
+        (should (gethash "compact-live" dsh-emacs--command-blocks))
+        (should (= 2 (hash-table-count dsh-emacs--command-blocks)))
+        (should-not dsh-emacs--pending-command)
+        (should (= 1 (how-many "^● goal" (point-min) (point-max))))
+        (should (= 1 (how-many "^● compact" (point-min) (point-max))))))))
+
+(ert-deftest dsh-emacs-test-command-live-run-takes-one-same-name-row ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs-show-commands t)
+    (dsh-emacs-render-command-optimistic "/goal first")
+    (dsh-emacs-render-command-optimistic "/goal second")
+    (should (equal (mapcar #'car dsh-emacs--pending-command)
+                   '("pending-goal-2" "pending-goal")))
+    ;; The rightmost pending entry is the oldest submission.
+    (dsh-emacs-render-event
+     '((type . "command/run") (seq . 30)
+       (data . ((commandId . "goal-live") (name . "goal")))))
+    (should (gethash "goal-live" dsh-emacs--command-blocks))
+    (should (gethash "pending-goal-2" dsh-emacs--command-blocks))
+    (should-not (gethash "pending-goal" dsh-emacs--command-blocks))
+    (should (= 2 (hash-table-count dsh-emacs--command-blocks)))
+    (should (= 2 (how-many "^● goal" (point-min) (point-max))))))
 
 (ert-deftest dsh-emacs-test-command-catalog-abandoned-reads-can-retry ()
   :tags '(dsh-unit)
@@ -706,7 +804,10 @@
               (ert-info ((format "%s" "command-optimistic-creates-temp-entry"))
                 (should (and entry
                              dsh-emacs--pending-command
-                             (equal (caar dsh-emacs--pending-command) "pending-compact")))))))
+                             (equal (caar dsh-emacs--pending-command)
+                                    "pending-compact")
+                             (equal (cdar dsh-emacs--pending-command)
+                                    "compact")))))))
       (kill-buffer buf))))
 
 ;; --- Test 98b: command/run replaces the optimistic row ---
@@ -719,7 +820,6 @@
       (dsh-emacs-render-command-optimistic "/compact")
       (should (gethash "pending-compact" dsh-emacs--command-blocks))
       (should (dsh-emacs-ui-find-block ns "cmd-pending-compact"))
-      (dsh-emacs-render-command-settle "pending-compact" "real-123")
       (should (= 10 (dsh-emacs-render-event
                      '((type . "command/run") (seq . 10)
                        (data . ((commandId . "real-123")

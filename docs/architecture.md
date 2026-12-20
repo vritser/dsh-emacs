@@ -105,8 +105,10 @@ tracks local submissions independently of server turn activity. Disconnect
 also checks outstanding server writes. The original draft stays unchanged
 through upload and routing. Only the outgoing prompt and its local echo
 substitute file names for blank input. Slash submissions each own a temporary
-row ID. An admission links it to a server command ID, or retires it if the
-matching run already arrived. See
+row ID and parsed command name. A live `command/run` takes over the oldest
+pending row with the same name, since a slow command's run arrives before its
+execution reply. That reply retires the submission's own placeholder if it is
+still present. See
 [decision record 184](../postmortem/184-pending-submissions.md).
 
 ## New session drafts (`dsh-emacs.el`)

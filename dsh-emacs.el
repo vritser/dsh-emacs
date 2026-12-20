@@ -2293,9 +2293,7 @@ once every staged file has become a receipt."
            (dsh-emacs-command-execute
             session-id (string-trim message) parts complete))
          (lambda (&optional ok execution err)
-           (dsh-emacs-render-command-settle
-            temp-id (and ok execution
-                         (dsh-protocol-command-execution-command-id execution)))
+           (dsh-emacs-render-command-settle temp-id)
            (cond
             ((not ok)
              (dsh-emacs--restore-draft message staged)

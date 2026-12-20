@@ -163,6 +163,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Show a running slash command once.** The pending row now hands over to
+  the live `command/run` event before `commands/execute` replies, so a slow
+  command such as `/compact` no longer appears as two pending rows.
+
 - **Preview formulas after Markdown links.** Backticks in a link's URL
   no longer hide formulas that follow it.
   (rationale: [postmortem/213](postmortem/213-shared-inline-scan.md))
