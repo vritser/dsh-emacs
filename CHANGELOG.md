@@ -32,6 +32,15 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Use Agent teamwork from Emacs.** Toggle Agent Team mode for a root chat
+  with `M-x dsh-emacs-toggle-agent-team` and see its enabled-only `Team`
+  mode-line badge, whose tooltip counts running, pending and completed shared
+  tasks. The badge stays in sync with the host's projection; failed saves are
+  reported as unconfirmed without overriding the shown state, and child chats
+  hide the badge and reject the toggle. Turning the mode off retains tasks and
+  subagents.
+  (rationale: [postmortem/215](postmortem/215-agent-team-mode.md))
+
 - **Preview formulas as replies stream in.** Enable
   `dsh-emacs-markdown-latex` to render completed formulas with the optional
   MathJax package. Expressions such as `$3 \times 4=12$` render even with

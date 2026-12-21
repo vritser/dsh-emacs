@@ -322,6 +322,18 @@ Plan mode supplies planning guidance to the model. Sandbox permissions and
 approval policy remain independent. Todo cards continue to show task progress;
 their presence does not imply that Plan mode is active.
 
+### Agent teamwork
+
+When the root session's Agent Team mode is enabled, the mode line shows a
+` Team ` badge beside the Plan indicator and activity segment. Its tooltip
+counts running, pending and completed shared tasks. The badge is display-only:
+it has no click action or associated command. The badge is hidden while the
+mode is off, before the `agentTeam` projection arrives, or in a child chat
+whose root owns the selection. Toggling the mode does not change the badge
+optimistically; it waits for the host projection. Run
+`M-x dsh-emacs-toggle-agent-team` in the root chat to toggle the mode; see
+[Agent teamwork](agent-team.md).
+
 ### Queue and background jobs
 
 Pending input stays in the Composer Next Message preview above the input.

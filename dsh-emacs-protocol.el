@@ -1958,9 +1958,13 @@ An absent or invalid failure clears eligibility at the same watermark."
 SUBAGENTS is one complete batch.  GOAL-UPDATE-P distinguishes a missing/null
 goal, which clears the row, from a non-object value, which leaves it alone.
 QUESTIONS is a decoded state including its watermark, or nil to skip it.
-Plan is applied earlier; inbox and unknown projections have no follow consumer."
+AGENT-TEAM is the root-session Team projection, or nil when the field is
+absent, explicitly null, or malformed.  AGENT-TEAM-UPDATE-P distinguishes an
+absent/explicitly null field, which clears the local mirror, from a malformed
+non-null field, which leaves the last valid mirror in place.  Plan is applied
+earlier; inbox and unknown projections have no follow consumer."
   subagents title context permission goal goal-update-p questions model-selection
-  continuation)
+  continuation agent-team agent-team-update-p)
 
 (defun dsh-protocol-follow-projections--from-alist (baseline)
   "Decode the late projections in a follow BASELINE.
@@ -1970,7 +1974,18 @@ must surface after history and the assistant prefix have been applied."
          (values (dsh-protocol--field 'values baseline))
          (apply-values (listp values))
          (raw-goal (dsh-protocol--field 'goal values))
-         (goal-update-p (and apply-values (listp raw-goal))))
+         (goal-update-p (and apply-values (listp raw-goal)))
+         (agent-team-entry (and apply-values
+                                (or (assoc 'agentTeam values)
+                                    (assoc "agentTeam" values))))
+         (agent-team-raw (and agent-team-entry (cdr agent-team-entry)))
+         (agent-team (and agent-team-entry
+                          (dsh-protocol-team-projection--from-alist
+                           agent-team-raw)))
+         (agent-team-update-p (and apply-values
+                                   (or (null agent-team-entry)
+                                       (null agent-team-raw)
+                                       agent-team))))
     (dsh-protocol--make-follow-projections
      :subagents subagents
      :continuation (dsh-protocol-continuation--from-alist baseline)
@@ -1989,7 +2004,94 @@ must surface after history and the assistant prefix have been applied."
      :goal-update-p goal-update-p
      :questions (and apply-values
                      (dsh-protocol-user-questions-baseline--from-alist
-                      baseline)))))
+                      baseline))
+     :agent-team agent-team
+     :agent-team-update-p agent-team-update-p)))
+
+;;; Agent teamwork (`agentTeam' projection and mode selection)
+
+(cl-defstruct (dsh-protocol-team-task
+               (:constructor dsh-protocol--make-team-task))
+  "One shared task in the root session's `agentTeam' projection.
+STATUS is pending, in_progress, completed or deleted.  BLOCKED-BY names
+dependency task IDs; READY and SCOPE-WARNINGS are host-derived."
+  id revision subject description status owner-id owner-name
+  blocked-by write-scopes ready scope-warnings)
+
+(defun dsh-protocol-team-task--from-alist (alist)
+  "Decode one shared task from wire ALIST, or nil when malformed."
+  (when (and (consp alist) (proper-list-p alist))
+    (let* ((id (dsh-protocol--field 'id alist))
+           (revision (dsh-protocol--field 'revision alist))
+           (subject (dsh-protocol--field 'subject alist))
+           (description (dsh-protocol--field 'description alist))
+           (status (dsh-protocol--field 'status alist))
+           (owner-id (dsh-protocol--field 'ownerId alist))
+           (owner-name (dsh-protocol--field 'ownerName alist))
+           (raw-blocked (dsh-protocol--field 'blockedBy alist))
+           (raw-scopes (dsh-protocol--field 'writeScopes alist))
+           (raw-ready (dsh-protocol--field 'ready alist))
+           (raw-warnings (dsh-protocol--field 'writeScopeWarnings alist))
+           (blocked (and (or (null raw-blocked) (proper-list-p raw-blocked)
+                             (vectorp raw-blocked))
+                         (dsh-protocol--list raw-blocked)))
+           (scopes (and (or (null raw-scopes) (proper-list-p raw-scopes)
+                            (vectorp raw-scopes))
+                        (dsh-protocol--list raw-scopes)))
+           (warnings (and (or (null raw-warnings) (proper-list-p raw-warnings)
+                              (vectorp raw-warnings))
+                          (dsh-protocol--list raw-warnings))))
+      (when (and (stringp id) (not (string-empty-p id))
+                 (integerp revision) (> revision 0)
+                 (stringp subject)
+                 (stringp description)
+                 (member status '("pending" "in_progress" "completed" "deleted"))
+                 (or (null owner-id)
+                     (and (stringp owner-id) (not (string-empty-p owner-id))))
+                 (or (null owner-name)
+                     (and owner-id (stringp owner-name)
+                          (not (string-empty-p owner-name))))
+                 (or (null raw-blocked) (proper-list-p raw-blocked)
+                     (vectorp raw-blocked))
+                 (cl-every #'stringp blocked)
+                 (or (null raw-scopes) (proper-list-p raw-scopes)
+                     (vectorp raw-scopes))
+                 (cl-every #'stringp scopes)
+                 (memq raw-ready '(t :json-false))
+                 (or (null raw-warnings) (proper-list-p raw-warnings)
+                     (vectorp raw-warnings))
+                 (cl-every #'stringp warnings))
+        (dsh-protocol--make-team-task
+         :id id :revision revision :subject subject :description description
+         :status status :owner-id owner-id :owner-name owner-name
+         :blocked-by blocked :write-scopes scopes :ready (eq raw-ready t)
+         :scope-warnings warnings)))))
+
+(cl-defstruct (dsh-protocol-team-projection
+               (:constructor dsh-protocol--make-team-projection))
+  "Decoded root-session `agentTeam' projection.
+ENABLED is the saved Team mode selection; TASKS is the non-deleted host
+task board in source order.  FAILURE reports a board projection error
+beside the last valid tasks."
+  enabled tasks failure)
+
+(defun dsh-protocol-team-projection--from-alist (value)
+  "Decode the `agentTeam' session projection VALUE, or nil when malformed."
+  (when (and (consp value) (proper-list-p value))
+    (let* ((raw-enabled (dsh-protocol--field 'enabled value))
+           (raw-tasks (dsh-protocol--field 'tasks value))
+           (failure (dsh-protocol--field 'failure value)))
+      (when (and (memq raw-enabled '(t :json-false))
+                 (or (null raw-tasks) (proper-list-p raw-tasks)
+                     (vectorp raw-tasks))
+                 (or (null failure) (stringp failure)))
+        (let ((tasks (mapcar #'dsh-protocol-team-task--from-alist
+                             (dsh-protocol--list raw-tasks))))
+          (when (cl-every #'identity tasks)
+            (dsh-protocol--make-team-projection
+             :enabled (eq raw-enabled t)
+             :tasks tasks
+             :failure failure)))))))
 
 ;;; Core control projections.
 (cl-defstruct (dsh-protocol-projection
@@ -1997,8 +2099,20 @@ must surface after history and the assistant prefix have been applied."
   "One session projection with a KEY and its decoded VALUE.
 KEY is a string except for the normalized `continuation' key.
 Known values are protocol structs, queue-item lists or scalar values;
-unknown values retain their wire identity for forward-compatible routing."
-  session-id key value)
+unknown values retain their wire identity for forward-compatible routing.
+UPDATE-P is non-nil when VALUE is a valid update for KEY, including an
+explicit nil Agent Team clear; it is nil when a malformed non-null Agent
+Team value must leave the last valid state alone."
+  session-id key value update-p)
+
+(defun dsh-protocol--projection-update-p (key value raw-value)
+  "Return non-nil when decoded VALUE is a valid update for KEY.
+RAW-VALUE is the wire value before decoding.  An explicit nil for
+`agentTeam' is a clear, while a malformed non-null wire object is ignored
+so the caller can retain the last valid projection."
+  (or (not (equal key "agentTeam"))
+      value
+      (null raw-value)))
 
 (defun dsh-protocol-projection-value--from-alist (key value &optional seq)
   "Decode projection VALUE for string KEY at SEQ.
@@ -2008,28 +2122,32 @@ Subagent cells need the enclosing update frame and are decoded separately."
     ("permissions" (dsh-protocol-permission-value--from-alist value))
     ("modelSelection" (dsh-protocol-model-selection-projection--from-alist value))
     ("goal" (dsh-protocol-goal-projection--from-alist value))
+    ("agentTeam" (dsh-protocol-team-projection--from-alist value))
     ("inbox" (dsh-protocol-queue-items-from-inbox value))
     ("plan" (dsh-protocol-plan--from-alist value seq))
     ("userQuestions" (dsh-protocol-user-questions--from-alist value seq))
     (_ value)))
 
 (defun dsh-protocol-projection--from-alist (frame)
-  "Decode one normalized projection FRAME, preserving its sequence metadata."
+  "Decode one normalized projection FRAME, preserving its sequence metadata.
+An `agentTeam' value is an update when it decodes or is an explicit null;
+a malformed non-null object keeps UPDATE-P nil so consumers can ignore it."
   (let* ((raw-key (dsh-protocol--field 'key frame))
-         (key (if (symbolp raw-key) (symbol-name raw-key) raw-key)))
-    (when (equal key "conversationContinuation")
-      (setq key 'continuation))
+         (key (if (symbolp raw-key) (symbol-name raw-key) raw-key))
+         (key (if (equal key "conversationContinuation") 'continuation key))
+         (raw-value (dsh-protocol--field 'value frame))
+         (value
+          (pcase key
+            ('continuation (dsh-protocol-continuation--from-alist frame t))
+            ((or "subagentCatalog" "subagent" "subagentTiming" "tokenUsage")
+             (dsh-protocol-subagent-cell--from-alist frame))
+            (_ (dsh-protocol-projection-value--from-alist
+                key raw-value (dsh-protocol--field 'seq frame))))))
     (dsh-protocol--make-projection
      :session-id (dsh-protocol--field 'sessionId frame)
      :key key
-     :value
-     (pcase key
-       ('continuation (dsh-protocol-continuation--from-alist frame t))
-       ((or "subagentCatalog" "subagent" "subagentTiming" "tokenUsage")
-        (dsh-protocol-subagent-cell--from-alist frame))
-       (_ (dsh-protocol-projection-value--from-alist
-           key (dsh-protocol--field 'value frame)
-           (dsh-protocol--field 'seq frame)))))))
+     :value value
+     :update-p (dsh-protocol--projection-update-p key value raw-value))))
 
 (cl-defstruct (dsh-protocol-control-session
                (:constructor dsh-protocol--make-control-session))
@@ -2052,13 +2170,16 @@ For goal/inbox, missing keys stay missing and explicit nil values clear."
      (append
       (list (dsh-protocol--make-projection
              :session-id session-id :key "plan"
-             :value (dsh-protocol-plan-baseline--from-alist baseline))
+             :value (dsh-protocol-plan-baseline--from-alist baseline)
+             :update-p t)
             (dsh-protocol--make-projection
              :session-id session-id :key "userQuestions"
-             :value (dsh-protocol-user-questions-baseline--from-alist baseline))
+             :value (dsh-protocol-user-questions-baseline--from-alist baseline)
+             :update-p t)
             (dsh-protocol--make-projection
              :session-id session-id :key 'continuation
-             :value (dsh-protocol-continuation--from-alist baseline)))
+             :value (dsh-protocol-continuation--from-alist baseline)
+             :update-p t))
       (cl-loop
        for cell in (dsh-protocol--list (dsh-protocol--field 'values baseline))
        for raw-key = (car-safe cell)
@@ -2067,10 +2188,13 @@ For goal/inbox, missing keys stay missing and explicit nil values clear."
                  (not (member key '("plan" "userQuestions" "conversationContinuation"
                                     "subagentCatalog"
                                     "subagent" "subagentTiming" "tokenUsage"))))
-       collect (dsh-protocol--make-projection
-                :session-id session-id :key key
-                :value (dsh-protocol-projection-value--from-alist
-                        key (cdr cell))))))))
+       collect (let* ((raw-value (cdr cell))
+                      (value (dsh-protocol-projection-value--from-alist
+                              key raw-value)))
+                 (dsh-protocol--make-projection
+                  :session-id session-id :key key :value value
+                  :update-p (dsh-protocol--projection-update-p
+                             key value raw-value))))))))
 
 (defun dsh-protocol-control-baseline--from-alist (value)
   "Return nonempty session records from control baseline VALUE, in wire order.
@@ -2351,6 +2475,12 @@ Request background activation and assistant frames; omit a nil message bound."
 The required submittedAttachments argument is an array, including when empty."
   `((agentId . ,session) (line . ,line)
     (submittedAttachments . ,(vconcat parts))))
+
+(defun dsh-protocol-agent-team-set-enabled-request (session enabled)
+  "Encode saving Agent Team mode ENABLED for root SESSION.
+The host accepts only the root session and serializes the flag as a JSON
+boolean, not null."
+  `((agentId . ,session) (enabled . ,(if enabled t :json-false))))
 
 (defun dsh-protocol-reference-query-request (session query)
   "Encode SESSION and QUERY for file and session reference discovery.

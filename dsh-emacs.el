@@ -71,6 +71,7 @@
 (require 'dsh-emacs-interaction)
 (require 'dsh-emacs-events)
 (require 'dsh-emacs-modeline)
+(require 'dsh-emacs-team)
 (require 'dsh-emacs-queue)
 (require 'dsh-emacs-jobs)
 (require 'dsh-emacs-provider)

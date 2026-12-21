@@ -231,6 +231,15 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
         (:unavailable "Root Agent unavailable")
         (_ "Root availability pending. Run dsh-emacs-subagent-refresh"))))))
 
+(defun dsh-emacs-subagent--child-p ()
+  "Whether the current chat is a subagent conversation.
+An addressed child chat counts even before its session row is cached; an
+unaddressed chat counts when its cached row reports origin `subagent'."
+  (or (bound-and-true-p dsh-emacs--buffer-subagent)
+      (when-let* ((id (bound-and-true-p dsh-emacs--buffer-session))
+                  (session (and id (dsh-emacs--chat-session-item id))))
+        (equal (dsh-protocol-session-origin session) "subagent"))))
+
 (defun dsh-emacs-subagent-require (action &optional session-id)
   "Check ACTION against the current child's capabilities or SESSION-ID."
   (let* ((address (bound-and-true-p dsh-emacs--buffer-subagent))

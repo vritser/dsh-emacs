@@ -17,6 +17,7 @@ dsh-emacs/
 ├── dsh-emacs-queue.el        # Pending-input queue mirror (queue/steer)
 ├── dsh-emacs-subagent.el     # Durable child catalogs, completion, availability and navigation
 ├── dsh-emacs-jobs.el         # Background jobs: job/list + job/follow streams, stop
+├── dsh-emacs-team.el         # Agent teamwork toggle, projection mirror and save guard
 ├── dsh-emacs-plan.el         # Plan documents, asynchronous review and decisions
 ├── dsh-emacs-server.el       # HTTP/RPC client, server bootstrap, authentication, configuration entry
 ├── dsh-emacs-provider.el     # Minibuffer provider setup through settings and credential RPCs
@@ -828,7 +829,8 @@ protocol field changes stay in the decoder. Covered payloads:
   Plan before history rendering, then replays the assistant prefix and applies
   the remaining projections. The latter decode at that late application point
   into `dsh-protocol-follow-projections`: a complete subagent batch, title,
-  context, permission, model selection, goal/update flag and questions.
+  context, permission, model selection, goal/update flag, Agent Team
+  projection and questions.
   Missing/null goal clears the row; a non-object goal is skipped. Questions apply
   to the current follow chat, after its cards exist. This path does not consume
   inbox or reapply Plan.
@@ -930,6 +932,18 @@ protocol field changes stay in the decoder. Covered payloads:
 - `plan` session projection → `dsh-protocol-plan` (active, pending, available,
   seq); constructors decode both control increments and projection baselines,
   including the watermark of an absent capability
+- `agentTeam` session projection → `dsh-protocol-team-projection` (enabled,
+  tasks, failure), with each task decoded as `dsh-protocol-team-task`.
+  Follow snapshots and live control projections both reach
+  `dsh-emacs-team-apply` in the owning chat. A live update or clear that
+  arrives while a follow snapshot is still rendering is preserved in a
+  per-chat snapshot slot, so the older snapshot value cannot overwrite it. A
+  live control `null` clears the local projection, as does a replacement
+  control baseline with `null` or an absent key; a malformed non-null value is
+  ignored and keeps the last valid state. Follow snapshots keep their existing
+  absent/null-clears and malformed-ignored semantics. The enabled-only
+  mode-line badge and its task counts refresh from that chat-local mirror. See
+  [215](../postmortem/215-agent-team-mode.md).
 - `commands/list` → `dsh-protocol-command` (name, description, input) and
   `skills/list` → `dsh-protocol-skill-list` (skills) → `dsh-protocol-skill`
   (name, description, when-to-use, model-invocable, path) — the two catalogs
@@ -1149,6 +1163,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `session/fork` | Branch through the latest completed turn, or the reply at point (`C-c C-y`, inclusive `atSeq`) |
 | `models/catalog` | Read the deployment catalog for both pickers. Disconnect can cancel this read. |
 | `session/selectModel` | Switch the session's model |
+| `agentTeams/setEnabled` | Save the root session's Agent Team mode (`M-x dsh-emacs-toggle-agent-team`) |
 | `subagents/selectModelByUser` | Set one continuable child's model and effort |
 | `sessionStatus/mark` | Set or clear a reminder, or acknowledge a visible turn |
 | `session/rename` | Rename a session (its display title) |

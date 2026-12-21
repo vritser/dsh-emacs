@@ -38,6 +38,7 @@
 ;;; Code:
 (declare-function dsh-emacs-subagent-indicator "dsh-emacs-subagent" (&optional phase))
 (declare-function dsh-emacs-subagent-animation-text "dsh-emacs-subagent" ())
+(declare-function dsh-emacs-subagent--child-p "dsh-emacs-subagent" ())
 
 (require 'cl-lib)
 (require 'color)
@@ -98,6 +99,10 @@ Callers build the clip lazily, so an absent backend must not signal."
 ;; The renderer's pending text refresh can also redraw the running indicator.
 (defvar dsh-emacs--streaming-assistant)
 (defvar dsh-emacs--streaming-thinking)
+
+;; Agent Team state is owned by `dsh-emacs-team.el' and read here for its
+;; badge, so the mode line can be loaded before the team module.
+(defvar dsh-emacs-team--projection)
 
 ;;; ---------------------------------------------------------------------------
 
@@ -776,6 +781,33 @@ an old start may still describe the current operation after reconnection."
      'mouse-face 'mode-line-highlight
      'local-map dsh-emacs-modeline--status-map)))
 
+(defun dsh-emacs-modeline--team-indicator ()
+  "Return the enabled Agent Team badge with counts, or nil when hidden."
+  (when-let* ((team (bound-and-true-p dsh-emacs-team--projection))
+              ((dsh-protocol-team-projection-enabled team))
+              ((not (dsh-emacs-subagent--child-p))))
+    (let* ((tasks (dsh-protocol-team-projection-tasks team))
+           (running (cl-count-if
+                     (lambda (task)
+                       (equal (dsh-protocol-team-task-status task)
+                              "in_progress"))
+                     tasks))
+           (pending (cl-count-if
+                     (lambda (task)
+                       (equal (dsh-protocol-team-task-status task) "pending"))
+                     tasks))
+           (completed (cl-count-if
+                       (lambda (task)
+                         (equal (dsh-protocol-team-task-status task)
+                                "completed"))
+                       tasks)))
+      (propertize " Team "
+                  'face 'dsh-emacs-accent-face
+                  'help-echo
+                  (format (concat "Agent teamwork is on · %d running, "
+                                  "%d pending, %d completed")
+                          running pending completed)))))
+
 (defun dsh-emacs-modeline-note-step (turn step start-p)
   "Record the running turn's step for the mode line.
 TURN and STEP are the integers from a `step/start' / `step/end' event,
@@ -1013,7 +1045,7 @@ and text properties remain intact."
     (string-join (nreverse trimmed) " ")))
 
 (defun dsh-emacs-modeline--ml-indicator ()
-  "Return the running animation, step and Plan mode near the mode name.
+  "Return animation, step, Plan mode and Team badge near the mode name.
 Standalone compaction shares the activity slot without implying a busy turn."
   (let* ((frame (if dsh-emacs-modeline--doom-segment-installed ""
                   (dsh-emacs--ml-busy-indicator)))
@@ -1021,7 +1053,8 @@ Standalone compaction shares the activity slot without implying a busy turn."
                 frame
                 (when dsh-emacs--ml-busy
                   (dsh-emacs-modeline--step-indicator))
-                (dsh-emacs-modeline--plan-indicator))))
+                (dsh-emacs-modeline--plan-indicator)
+                (dsh-emacs-modeline--team-indicator))))
     (if (string-empty-p text) "" (concat " " text " "))))
 
 (defun dsh-emacs-modeline--escape-percent (txt)

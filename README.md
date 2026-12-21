@@ -5,8 +5,8 @@
 
 Use [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`)
 from Emacs: streaming replies, tool calls, workspace sessions, subagent chats,
-file attachments, and model selection. Requires **Emacs 28.1+**, with no
-mandatory third-party Emacs packages.
+Agent teamwork, file attachments, and model selection. Requires **Emacs 28.1+**,
+with no mandatory third-party Emacs packages.
 
 https://github.com/user-attachments/assets/9ee9fc66-1997-49b7-a921-5753690edafa
 
@@ -210,6 +210,11 @@ plans, images or job output. `M-x dsh-emacs-list-subagents` opens child
 conversations. Continuable children accept follow-up input, while
 one-shot children are read-only. See [Subagents](docs/subagents.md).
 
+Enable Agent teamwork in a root chat with `M-x dsh-emacs-toggle-agent-team`.
+The `Team` mode-line badge appears while the mode is on, and its tooltip counts
+running, pending and completed shared tasks. See
+[Agent teamwork](docs/agent-team.md).
+
 Agent questions use your normal minibuffer completion. Pick an option or type
 an answer; multiple-choice answers accept comma-separated options such as
 `2,3`. Empty input skips a question. If a countdown appears, press `C-c C-t`
@@ -288,7 +293,7 @@ for all clients connected to that server.
 
 - [Customization](docs/customization.md) — options, history, workspaces, approvals
 - [@ references](docs/reference.md) · [Slash commands](docs/slash-commands.md) · [Skills](docs/skills.md)
-- [Shell commands](docs/shell-commands.md) · [Model picker](docs/model-picker.md) · [Subagents](docs/subagents.md)
+- [Shell commands](docs/shell-commands.md) · [Model picker](docs/model-picker.md) · [Subagents](docs/subagents.md) · [Agent teamwork](docs/agent-team.md)
 - [Mode line](docs/modeline.md) · [UI styling](docs/ui-styling.md)
 - [Changelog](CHANGELOG.md) — release notes and breaking changes
 - [Architecture](docs/architecture.md) · [RPC protocol](docs/rpc.md) · [0.3.0 adoption](docs/rpc.md#13-client-adoption-for-030)

@@ -48,6 +48,16 @@
 Core model updates delivered while history yields fill matching slots;
 the late snapshot projections must not replace those newer live values.")
 
+(defvar dsh-emacs-events--snapshot-team-slots nil
+  "Dynamic stack of (SESSION-ID . PROJECTION) slots for active snapshots.
+Live Agent Team updates delivered while history yields fill matching slots,
+including an explicit nil clear; the late snapshot projections must not
+replace those newer live values.")
+
+(defconst dsh-emacs-events--snapshot-team-unset (make-symbol "team-snapshot-unset")
+  "Sentinel for an Agent Team snapshot slot that saw no live update.
+An explicit nil clear is a real update, so it must differ from this value.")
+
 ;; Last wall-clock time (float-time) at which the stream delivered an event,
 ;; and watchdog bookkeeping for confirming the stream stays healthy mid-turn.
 (defvar-local dsh-emacs--ws-last-event-time nil)
@@ -159,6 +169,7 @@ generation and a new clientId.")
 (defvar dsh-emacs--queue-process)
 (declare-function dsh-emacs-composer-set-goal "dsh-emacs-composer" (goal))
 (declare-function dsh-emacs-jobs-reopen "dsh-emacs-jobs" (chat))
+(declare-function dsh-emacs-team-apply "dsh-emacs-team" (projection))
 
 ;; Defined in dsh-emacs-modeline.el, which loads after this module.  Referenced
 ;; at runtime from teardown only.
@@ -793,7 +804,11 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
                   (session-id dsh-emacs--buffer-session)
                   (model-slot (cons session-id nil))
                   (dsh-emacs-events--snapshot-model-slots
-                   (cons model-slot dsh-emacs-events--snapshot-model-slots)))
+                   (cons model-slot dsh-emacs-events--snapshot-model-slots))
+                  (team-slot (cons session-id
+                                   dsh-emacs-events--snapshot-team-unset))
+                  (dsh-emacs-events--snapshot-team-slots
+                   (cons team-slot dsh-emacs-events--snapshot-team-slots)))
         ;; A snapshot replaces transient output with its durable window
         ;; and active prefix; it must not append onto the disconnected
         ;; socket's partial text or folded Think fragments.
@@ -871,7 +886,8 @@ history can yield to newer updates; questions settle the cards just rendered
 in the current chat.  Inbox is owned by the control stream."
   (pcase-let (((cl-struct dsh-protocol-follow-projections
                          subagents title context permission
-                         goal goal-update-p questions model-selection continuation)
+                         goal goal-update-p questions model-selection
+                         continuation agent-team agent-team-update-p)
                (dsh-protocol--struct
                 #'dsh-protocol-follow-projections-p
                 #'dsh-protocol-follow-projections--from-alist projections)))
@@ -890,6 +906,12 @@ in the current chat.  Inbox is owned by the control stream."
                     model-selection))
     (when goal-update-p
       (dsh-emacs-events--apply-goal-projection session-id goal))
+    (when agent-team-update-p
+      (let* ((slot (assoc session-id dsh-emacs-events--snapshot-team-slots))
+             (live-p (and slot
+                          (not (eq (cdr slot)
+                                   dsh-emacs-events--snapshot-team-unset)))))
+        (dsh-emacs-team-apply (if live-p (cdr slot) agent-team))))
     (when questions
       (dsh-emacs--session-questions-apply questions))))
 
@@ -1859,6 +1881,17 @@ retires a pending waterfall by `eventId'."
     (dsh-emacs-events--host-set-archived archived-session-ids)
     (dsh-emacs-events--host-repaint)))
 
+(defun dsh-emacs-events--apply-agent-team (session-id value)
+  "Apply live decoded Agent Team VALUE to SESSION-ID's chat.
+Record VALUE in any active snapshot slot, including an explicit nil clear,
+so the older follow snapshot cannot replace this newer state."
+  (let ((slot (assoc session-id dsh-emacs-events--snapshot-team-slots)))
+    (when slot (setcdr slot value)))
+  (let ((chat (dsh-emacs-events--chat-buffer session-id)))
+    (when (buffer-live-p chat)
+      (with-current-buffer chat
+        (dsh-emacs-team-apply value)))))
+
 (defun dsh-emacs-events--host-control-baseline (process value)
   "Seed the projection caches from a `session/control' baseline VALUE.
 Decode and apply each session in wire order.  Subagent cells land as one
@@ -1873,14 +1906,19 @@ after every session has been applied."
                   (dsh-protocol-control-session--from-alist entry)))
         (dsh-emacs-subagent-apply session-id subagents)
         (dolist (projection projections)
-          (dsh-emacs-events--host-apply-projection process projection)))))
+          (dsh-emacs-events--host-apply-projection process projection))
+        ;; A replacement baseline omits a projection that is no longer
+        ;; registered or supported; clear any chat-local Agent Team mirror.
+        (unless (cl-find "agentTeam" projections
+                         :key #'dsh-protocol-projection-key :test #'equal)
+          (dsh-emacs-events--apply-agent-team session-id nil)))))
   (dsh-emacs-events--host-repaint))
 
 (defun dsh-emacs-events--host-apply-projection (process projection)
   "Apply a decoded control PROJECTION arriving on PROCESS.
 Legacy fixtures may supply a wire update frame.  Buffer-local projections
 only reach their session's live chat; other cells update the shared caches."
-  (pcase-let (((cl-struct dsh-protocol-projection session-id key value)
+  (pcase-let (((cl-struct dsh-protocol-projection session-id key value update-p)
                (dsh-protocol--struct
                 #'dsh-protocol-projection-p
                 #'dsh-protocol-projection--from-alist projection)))
@@ -1899,6 +1937,9 @@ only reach their session's live chat; other cells update the shared caches."
              (when (equal session-id (car slot)) (setcdr slot value)))))
         ("goal"
          (dsh-emacs-events--apply-goal-projection session-id value))
+        ("agentTeam"
+         (when update-p
+           (dsh-emacs-events--apply-agent-team session-id value)))
         ('continuation
          (when-let* ((chat (dsh-emacs-events--chat-buffer session-id))
                      ((buffer-live-p chat)))
@@ -2259,7 +2300,8 @@ the retired process handle so another call can finish cleanup."
     (pop dsh-emacs-events--retiring-processes))
   (dsh-emacs-events-host-disconnect)
   (setq dsh-emacs--host-refresh-depth 0 dsh-emacs--host-refresh-frames nil
-        dsh-emacs-events--snapshot-model-slots nil))
+        dsh-emacs-events--snapshot-model-slots nil
+        dsh-emacs-events--snapshot-team-slots nil))
 
 (provide 'dsh-emacs-events)
 
