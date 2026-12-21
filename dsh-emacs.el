@@ -1308,39 +1308,80 @@ sessions; it defaults to building one from `dsh-emacs--sessions'."
          (item (gethash id index)))
     (or (and item (dsh-emacs-session--display-title item)) id)))
 
-(defun dsh-emacs--switch-entry-labels (candidates session-index ws-index ws-label)
+(defun dsh-emacs--switch-entry-labels (candidates session-index ws-index ws-label
+                                                  &optional show-workspace)
   "Return the (LABEL . ID) completion entries for CANDIDATES.
 Labels are the bare display titles: workspace names never take part in
-filtering, so typing a workspace name does not narrow the list.  A
-workspace title is appended (via `dsh-emacs--switch-entry-label') only
-when several candidates share one display title — the disambiguator that
-keeps same-titled sessions from different workspaces selectable — and the
-session id if that still collides.  Preserves CANDIDATES' (recency)
-order."
+filtering, so typing a workspace name does not narrow the list.  Without
+SHOW-WORKSPACE, a workspace title is appended (via
+`dsh-emacs--switch-entry-label') only when several candidates share one
+display title, so same-titled sessions from different workspaces stay
+tellable apart.  With SHOW-WORKSPACE every label stays a bare title because
+the picker shows each row's workspace tag after the title.  Session ids are
+never shown.  When even that label collides, the row keeps the same visible text
+and gets a unique numeric suffix marked with an empty `display' property,
+keeping the completion strings distinct so each row still maps to its own
+session.  Preserves CANDIDATES' (recency) order."
   (let ((counts (make-hash-table :test 'equal))
-        (seen (make-hash-table :test 'equal))
+        (occurrences (make-hash-table :test 'equal))
+        (used (make-hash-table :test 'equal))
         (entries nil))
     ;; First pass: count display-title occurrences (duplicate
     ;; titles need workspace disambiguation)
     (dolist (s candidates)
       (let ((title (dsh-emacs--switch-title s session-index)))
         (puthash title (1+ (gethash title counts 0)) counts)))
-    ;; Second pass: build (label . id); unique titles show bare
+    ;; Second pass: build (label . id); unique titles show bare.  A
+    ;; repeated visible label gets an invisible ` [N]' suffix; `used' holds
+    ;; raw strings so the suffix cannot collide with another visible title.
     (dolist (s candidates)
       (let* ((id (dsh-protocol-session-session-id s))
              (title (dsh-emacs--switch-title s session-index))
-             (label (if (> (gethash title counts 0) 1)
-                        (dsh-emacs--switch-entry-label
-                         s session-index ws-index ws-label)
-                      title)))
-        (if (gethash label seen)
-            (let ((final (format "%s · %s" label id)))
-              (puthash final t seen)
-              (setq entries (cons (cons final id) entries)))
-          (progn
-            (puthash label t seen)
-            (setq entries (cons (cons label id) entries))))))
+             (base (if (and (not show-workspace)
+                            (> (gethash title counts 0) 1))
+                       (dsh-emacs--switch-entry-label
+                        s session-index ws-index ws-label)
+                     title))
+             (n (1+ (gethash base occurrences 0)))
+             (raw (if (= n 1) base (format "%s [%d]" base n))))
+        (puthash base n occurrences)
+        (while (gethash raw used)
+          (setq n (1+ n)
+                raw (format "%s [%d]" base n)))
+        (puthash raw t used)
+        (let ((label
+               (if (equal raw base)
+                   base
+                 ;; Keep the unique raw text for completion and lookup;
+                 ;; hide only the generated suffix from the displayed row.
+                 (let ((label (concat base
+                                      (propertize (substring raw (length base))
+                                                  'display ""))))
+                   (put-text-property 0 1 'dsh-emacs-switch-label-width
+                                      (string-width base) label)
+                   label))))
+          (push (cons label id) entries))))
     (nreverse entries)))
+
+(defun dsh-emacs--switch-label-width (label)
+  "Return the display width of switch completion LABEL.
+Collision suffixes appended by `dsh-emacs--switch-entry-labels' are
+hidden, so their label carries the visible width explicitly."
+  (or (get-text-property 0 'dsh-emacs-switch-label-width label)
+      (string-width label)))
+
+(defun dsh-emacs--switch-activity-suffix (time column)
+  "Return the activity-time suffix for a switch candidate.
+TIME is the session's formatted compact activity time and COLUMN is the
+display column where activity times start.  A single space carries the
+same `:align-to' display property as the session list, so Emacs places
+the time at that column regardless of the title's rendered glyph widths
+(wide CJK characters are not as wide as two ASCII columns in every
+font).  The display-only time never becomes part of the candidate label.
+Return nil when TIME is nil."
+  (when time
+    (concat (propertize " " 'display `(space :align-to ,column))
+            (propertize time 'face 'dsh-emacs-muted-face))))
 
 ;;;###autoload
 (defun dsh-emacs-switch-workspace-session (&optional all)
@@ -1352,8 +1393,9 @@ workspaces), falls back to switching any cached session.
 
 With prefix argument ALL, or via `dsh-emacs-switch-session', offer
 every visible session across all workspaces (the Ungrouped bucket
-included) instead; workspace names never take part in filtering — they
-disambiguate only same-titled sessions.
+included) instead.  That picker appends a muted tag naming the row's
+workspace after the session title, before the relative time; the tag is
+display-only and workspace names never take part in filtering.
 
 The completion list is capped at `dsh-emacs-switch-max-candidates'
 entries while the input is empty (recency-first; type to narrow the full
@@ -1396,11 +1438,84 @@ results in bounded increments."
                      "No other sessions"
                    "No other sessions in this workspace"))
       (let* ((entries (dsh-emacs--switch-entry-labels
-                         candidates session-index ws-index ws-label))
+                         candidates session-index ws-index ws-label all))
              (vec (vconcat entries))
              (id-table (dsh-emacs--switch-id-table vec))
              (table (dsh-emacs--switch-table
                      vec dsh-emacs-switch-max-candidates))
+             ;; The all-workspaces picker names every row's workspace in a
+             ;; column after the title.  It is display-only so workspace
+             ;; names still never narrow filtering.
+             (workspace-tag
+              (lambda (label)
+                (when all
+                  (let* ((id (gethash label id-table))
+                         (ws-id (and id (gethash id ws-index)))
+                         (name (if ws-id
+                                   (funcall ws-label ws-id)
+                                 "Ungrouped")))
+                    (propertize (format "[%s]" name)
+                                'face 'dsh-emacs-muted-face)))))
+             ;; Freeze each row's relative time for this picker so the
+             ;; width measured below and the drawn suffix cannot disagree.
+             (activity-times
+              (let ((times (make-hash-table :test 'equal)))
+                (pcase-dolist (`(,label . ,id) entries)
+                  (when-let* ((session (gethash id session-index))
+                              (time (dsh-emacs-session--compact-time
+                                     (dsh-protocol-session-updated-at
+                                      session))))
+                    (puthash label time times)))
+                times))
+             ;; Titles fill a fixed field like the session list: at least
+             ;; its column width, widened by any title past it.  The extra
+             ;; six columns leave room for a completion frontend's leading
+             ;; icon (Nerd Icons adds an arrow) and the list's two-column
+             ;; gap.  `:align-to' then places the next column at that display
+             ;; column, not at a count of padding spaces.
+             (title-column
+              (max dsh-emacs-session--time-column
+                   (+ 6 (cl-loop for (label . _id) in entries
+                                 maximize (dsh-emacs--switch-label-width label)
+                                 into width
+                                 finally return (or width 0)))))
+             ;; In the all-workspaces picker the muted workspace tags form
+             ;; their own left-aligned column after the title field, and
+             ;; the activity times get a second fixed column after the widest
+             ;; tag plus a two-column gap.  The scoped picker has no tag
+             ;; column, so its time stays at `title-column'.
+             (workspace-width
+              (if all
+                  (cl-loop for (label . _id) in entries
+                           for tag = (funcall workspace-tag label)
+                           maximize (string-width tag) into width
+                           finally return (or width 0))
+                0))
+             (time-column
+              (if all (+ title-column workspace-width 2) title-column))
+             ;; Workspace tag and activity time are display-only
+             ;; affixation/annotation, so filtering still matches titles and
+             ;; scoped disambiguators only.  Both ride the same suffix: an
+             ;; align-to space puts the muted tag at `title-column', then
+             ;; the time's own align-to space puts it at `time-column'.
+             (row-suffix
+              (lambda (label)
+                (let ((tag (funcall workspace-tag label))
+                      (time (dsh-emacs--switch-activity-suffix
+                             (gethash label activity-times) time-column)))
+                  (if tag
+                      (concat (propertize " " 'display
+                                          `(space :align-to ,title-column))
+                              tag (or time ""))
+                    time))))
+             (completion-extra-properties
+              (list :annotation-function row-suffix
+                    :affixation-function
+                    (lambda (labels)
+                      (mapcar (lambda (label)
+                                (list label ""
+                                      (or (funcall row-suffix label) "")))
+                              labels))))
              (picked (dsh-emacs-ui--completing-read-ordered
                       (dsh-emacs--switch-prompt workspace-id all)
                       table nil t)))
@@ -1413,8 +1528,9 @@ results in bounded increments."
 (defun dsh-emacs-switch-session ()
   "Switch to another session across ALL workspaces (Ungrouped included).
 The all-workspaces counterpart of `dsh-emacs-switch-workspace-session':
-every visible session is offered (workspace names only disambiguate
-same-titled sessions), and the current session itself is never offered."
+every visible session is offered, the current session itself is never
+offered, and each row shows a muted `[workspace]' tag after its title
+(`[Ungrouped]' outside a workspace).  Also bound to `C-c M-l'."
   (interactive)
   (dsh-emacs-switch-workspace-session 'all))
 
@@ -1771,6 +1887,7 @@ action return to the draft.  Text in the composer keeps its completion."
     (define-key map (kbd "C-c C-l") #'dsh-emacs-list-sessions-display)
     (define-key map (kbd "C-c C-s") #'dsh-emacs-switch-workspace-session)
     (define-key map (kbd "C-c M-s") #'dsh-emacs-switch-session)
+    (define-key map (kbd "C-c M-l") #'dsh-emacs-switch-session)
     (define-key map (kbd "C-c C-w") #'dsh-emacs-copy-dwim)
     (define-key map (kbd "C-c C-y") #'dsh-emacs-fork-message-at-point)
     (define-key map (kbd "C-c C-f") #'dsh-emacs-modeline-toggle)

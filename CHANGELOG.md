@@ -32,6 +32,30 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **See each session's workspace in the all-workspaces switcher.** `C-c M-s`
+  and its new `C-c M-l` alias append a muted `[workspace]` tag after every
+  session title — `[Ungrouped]` outside a workspace — in its own fixed
+  column before the aligned relative time. Workspace tags line up with each
+  other and times line up after the widest tag, so the picker reads as a
+  three-column table. The tag is display-only: it does not join the
+  completion label or filtering. The workspace-scoped `C-c C-s` picker stays
+  title-only, session ids remain hidden, and both fixed columns account for
+  wide characters.
+  (rationale: [postmortem/218](postmortem/218-workspace-after-session-in-switcher.md))
+
+- **See when each session was last active while switching.** The session
+  switcher (`C-c C-s` and `C-c M-s`) now aligns its muted relative times
+  with the same display-column mechanism and default column as the session
+  list. Values stay left-aligned, so `now`, `5m` and `10mo` begin together,
+  and ASCII, mixed and wide CJK titles line up instead of drifting with
+  each title's rendered glyph widths. Ordinary titles use the list's time
+  column; a title wider than its 46-column field widens the shared column
+  just enough for the widest candidate and a leading completion icon, and
+  every row still uses that column. The time itself is display-only and is
+  captured when the picker opens: titles, recency order and filtering are
+  unchanged by it, and sessions without a timestamp show no time.
+  (rationale: [postmortem/216](postmortem/216-switch-session-activity-time.md))
+
 - **Use Agent teamwork from Emacs.** Toggle Agent Team mode for a root chat
   with `M-x dsh-emacs-toggle-agent-team` and see its enabled-only `Team`
   mode-line badge, whose tooltip counts running, pending and completed shared
@@ -142,6 +166,13 @@ minor) and stay undated until the release is cut.
   (rationale: [postmortem/187](postmortem/187-single-service-lifecycle.md))
 
 ### Changed
+
+- **Keep session ids out of the session switcher.** Rows no longer append
+  `· session-...` when titles and workspaces collide. Duplicate rows keep
+  the same clean visible title and stay separately selectable in recency
+  order; a display-invisible `[N]` suffix keeps their completion strings
+  distinct, and the time column is measured from the visible title only.
+  (rationale: [postmortem/217](postmortem/217-hide-session-ids-in-switch-picker.md))
 
 - **Render replies with many inline code spans faster.** Code inside a
   link label and code immediately after it keep their own formatting.

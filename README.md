@@ -120,7 +120,7 @@ to [toggle its reading reminder](docs/customization.md#reading-reminders).
 | `C-c >` | Return to the draft and follow new output |
 | `C-c C-w` / `C-c C-y` | Copy content / fork through the assistant reply at point |
 | `C-c C-l` | Locate this session in the list ([jump preference](docs/customization.md#renaming-and-grouping)) |
-| `C-c C-s` / `C-c M-s` | Switch sessions in this workspace / across all workspaces |
+| `C-c C-s` / `C-c M-s` (or `C-c M-l`) | [Switch sessions](docs/customization.md#switching-sessions) in this workspace / across all workspaces; the all-workspaces picker shows each row's workspace after its title |
 | `C-c C-r` | Refresh the chat |
 | `M-p` / `M-n` | Recall previous / next input |
 | `TAB` | Visit pending approval buttons from an empty composer or the transcript. In a draft, complete commands, skills, references, local paths, or words |

@@ -369,6 +369,50 @@ These default keys apply in the session list opened by `M-x dsh-emacs`:
 | `M` | Reorder the workspace under point |
 | `w` | Filter by workspace; empty input clears the filter |
 
+### Switching sessions
+
+From a chat buffer, `C-c C-s` (`dsh-emacs-switch-workspace-session`) offers
+other visible sessions in the current workspace; `C-c M-s`
+(`dsh-emacs-switch-session`, also bound to `C-c M-l`, or a prefix argument
+on the first command) offers every visible session across workspaces,
+including Ungrouped. When the current session belongs to no workspace, the
+first command also falls back to all cached sessions. The current session
+is never offered.
+
+The all-workspaces picker is a three-column table: session title, then a
+muted `[workspace]` tag (or `[Ungrouped]` outside a workspace), then the
+relative time. The tag is display-only and does not join completion labels
+or filtering, so typing a workspace name does not narrow the list. Tags are
+left-aligned in their own fixed column; with ordinary titles that column is
+the same as the session list's default column 52. The time starts in a
+second fixed column two columns after the widest workspace tag. Both columns
+move right just enough when a title or workspace name is wider, and every
+row uses the same columns. The workspace-scoped picker stays title-only;
+within that picker, workspace names are appended to the title only to
+disambiguate same-titled sessions. Session ids are never displayed: when
+even the visible title collides, rows keep the same clean title and remain
+separate candidates in recency order, distinguished internally by a
+display-invisible ordinal suffix that still maps each pick to the right
+session.
+
+Candidates are listed most recently active first and capped at
+`dsh-emacs-switch-max-candidates` while the input is empty; typing searches
+the full set. Each row shows a muted relative time placed at a fixed display
+column, aligned the same way as the session list. In the workspace-scoped
+picker the time starts at the list's column 52, after its 46-column title
+field and the two-column gap; in the all-workspaces picker it starts after
+the workspace-tag column. Values are left-aligned, so `5m` starts directly
+under `now` or `10mo`. Emacs positions every column itself rather than
+counting padding spaces, so ASCII, mixed and wide CJK titles line up even
+though CJK glyphs are not exactly two ASCII columns wide. The
+`[workspace]` tag counts toward row width. Longer titles or tags are not
+truncated here: the shared columns move right just enough for the widest
+row or tag, with room for a leading completion icon and the two-column gaps.
+The compact time format is `now`, `5m`, `1h`, `2d` and so on, captured when
+the picker opens; reopen it to refresh a stale list. The time is
+display-only and does not join candidate labels or filtering; sessions
+without a timestamp show none.
+
 ### Forking conversations
 
 In a chat buffer, `C-c C-y` (`dsh-emacs-fork-message-at-point`) creates and

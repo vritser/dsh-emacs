@@ -1002,6 +1002,14 @@ rows, otherwise the generated summary title, else a cwd-derived name."
      ((and inferred (not (string-empty-p inferred))) inferred)
      (t (dsh-emacs-session--generate-name session)))))
 
+(defconst dsh-emacs-session--title-width 46
+  "Display columns reserved for a session title in the session list.")
+
+(defconst dsh-emacs-session--time-column 52
+  "Display column where a root session row's relative time starts.
+It follows the leading disclosure/status glyphs, the title field and the
+two-column gap.  The switch picker aligns its times to the same column.")
+
 (defconst dsh-emacs-session--pin-svg
   (concat "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' "
           "viewBox='0 0 16 16' fill='none' stroke='currentColor' "
@@ -1098,9 +1106,12 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
                 (concat
                  (make-string (or indent 0) ?\s) disclosure
                  (dsh-emacs-session--status-dot status) " "
-                 (dsh-emacs-session--pad-right title-str 46)
+                 (dsh-emacs-session--pad-right
+                  title-str dsh-emacs-session--title-width)
                  (propertize " " 'display
-                             `(space :align-to ,(+ (or indent 0) 3 49)))
+                             `(space :align-to
+                                     ,(+ (or indent 0)
+                                         dsh-emacs-session--time-column)))
                  (if child (or detail "")
                    (propertize (or detail "") 'face 'dsh-emacs-muted-face))))))
     (when dsh-emacs-session--row-cache

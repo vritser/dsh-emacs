@@ -1900,7 +1900,8 @@
   (let ((keys (where-is-internal 'dsh-emacs-switch-session
                                  dsh-emacs-mode-map)))
     (ert-info ((format "%s" "switch-session-all-keybinding"))
-      (should (and keys (equal (car keys) (kbd "C-c M-s")))))))
+      (should (member (kbd "C-c M-s") keys))
+      (should (member (kbd "C-c M-l") keys)))))
 
 ;; --- Test 114: with no candidates at all, the all scope gives a
 ;; dedicated prompt ---
@@ -1969,6 +1970,357 @@
     (ert-info ((format "%s" "switch-id-table-roundtrip"))
       (should (equal "s1" (gethash "In W1 · WS1" id-table)))
       (should (equal "s2" (gethash "Ungrouped" id-table))))))
+
+;; --- Test 117a: switch candidates align activity like the session list ---
+(ert-deftest dsh-emacs-test-workspace-switch-shows-last-activity-time ()
+  :tags '(dsh-unit)
+  (let* ((now 1800000000.0)
+         (long-title (make-string 50 ?x))
+         (dsh-emacs--sessions nil)
+         (dsh-emacs--workspaces nil)
+         (dsh-emacs--archived-sessions nil)
+         (dsh-emacs--current-session "s-cur")
+         (recent (dsh-protocol-session--from-alist
+                  (list (cons 'sessionId "s-recent")
+                        (cons 'projections
+                              (list (cons 'values
+                                          (list (cons 'title "Recent")))))
+                        (cons 'updatedAt (round (* (- now 300) 1000)))
+                        (cons 'blank :json-false))))
+         (wide (dsh-protocol-session--from-alist
+                (list (cons 'sessionId "s-wide")
+                      (cons 'projections
+                            (list (cons 'values
+                                        (list (cons 'title "中文会话")))))
+                      (cons 'updatedAt (round (* (- now 30) 1000)))
+                      (cons 'blank :json-false))))
+         (long (dsh-protocol-session--from-alist
+                (list (cons 'sessionId "s-long")
+                      (cons 'projections
+                            (list (cons 'values
+                                        (list (cons 'title long-title)))))
+                      (cons 'updatedAt (round (* (- now 600) 1000)))
+                      (cons 'blank :json-false))))
+         (older (dsh-protocol-session--from-alist
+                 (list (cons 'sessionId "s-older")
+                       (cons 'projections
+                             (list (cons 'values
+                                         (list (cons 'title "Older")))))
+                       (cons 'updatedAt
+                             (round (* (- now (* 300 86400)) 1000)))
+                       (cons 'blank :json-false))))
+         (untimed (dsh-protocol-session--from-alist
+                   (list (cons 'sessionId "s-untimed")
+                         (cons 'projections
+                               (list (cons 'values
+                                           (list (cons 'title "Untimed")))))
+                         (cons 'blank :json-false))))
+         (extra 'unset)
+         (collection nil))
+    (setq dsh-emacs--sessions (list untimed older recent wide long))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (setq collection coll
+                       extra completion-extra-properties)
+                 nil))
+              ((symbol-function 'float-time) (lambda (&optional _) now)))
+      (dsh-emacs-switch-workspace-session))
+    (ert-info ((format "%s" "switch-shows-last-activity-time"))
+      (should (equal (dsh-test-completion-items collection)
+                     (list "中文会话" "Recent" long-title "Older" "Untimed")))
+      (let ((annotation (plist-get extra :annotation-function))
+            (affixation (plist-get extra :affixation-function)))
+        (should (functionp annotation))
+        (should (functionp affixation))
+        (let ((recent-suffix (funcall annotation "Recent"))
+              (wide-suffix (funcall annotation "中文会话"))
+              (long-suffix (funcall annotation long-title))
+              (older-suffix (funcall annotation "Older")))
+          ;; The 50-column title is wider than the session list's 46-column
+          ;; field, so the shared time column grows from 52 to 56 (four
+          ;; columns for a frontend's leading icon plus the two-column gap).
+          ;; Every suffix is one space with the list's `:align-to' display
+          ;; property followed by the left-aligned muted value.  No count of
+          ;; padding spaces is used: Emacs itself places the time, so wide
+          ;; CJK glyphs cannot drift left of ASCII rows.
+          (should (equal (substring-no-properties recent-suffix) " 5m"))
+          (should (equal (substring-no-properties wide-suffix) " now"))
+          (should (equal (substring-no-properties long-suffix) " 10m"))
+          (should (equal (substring-no-properties older-suffix) " 10mo"))
+          (dolist (row (list (cons "Recent" recent-suffix)
+                             (cons "中文会话" wide-suffix)
+                             (cons long-title long-suffix)
+                             (cons "Older" older-suffix)))
+            (should (equal (get-text-property 0 'display (cdr row))
+                           '(space :align-to 56)))
+            (should (eq (get-text-property 1 'face (cdr row))
+                        'dsh-emacs-muted-face))
+            (should (null (get-text-property 1 'display (cdr row)))))
+          (should (null (funcall annotation "Untimed")))
+          (let ((labels (list "Recent" "中文会话" long-title
+                              "Older" "Untimed"))
+                (rows (funcall affixation
+                               (list "Recent" "中文会话" long-title
+                                     "Older" "Untimed"))))
+            (should (equal (mapcar (lambda (row)
+                                     (substring-no-properties (nth 0 row)))
+                                   rows)
+                           labels))
+            (should (equal (mapcar (lambda (row)
+                                     (substring-no-properties (nth 2 row)))
+                                   rows)
+                           '(" 5m" " now" " 10m" " 10mo" "")))
+            (should (equal (nth 1 (car rows)) ""))
+            (should (equal (get-text-property 0 'display (nth 2 (car rows)))
+                           '(space :align-to 56)))
+            (should (eq (get-text-property 1 'face (nth 2 (car rows)))
+                        'dsh-emacs-muted-face)))))
+      ;; The time is display-only: it neither labels nor filters sessions.
+      (should (equal (dsh-test-completion-items collection)
+                     (list "中文会话" "Recent" long-title "Older" "Untimed")))
+      (should (null (all-completions "5m" collection))))))
+
+;; --- Test 117b: the all-workspaces picker names each row's workspace ---
+(ert-deftest dsh-emacs-test-workspace-switch-all-shows-workspace-prefixes ()
+  :tags '(dsh-unit)
+  (let* ((now 1800000000.0)
+         (long-workspace (make-string 50 ?w))
+         (dsh-emacs--sessions nil)
+         (dsh-emacs--archived-sessions nil)
+         (dsh-emacs--current-session "s-cur")
+         (w1 (dsh-protocol-workspace--from-alist
+              (list (cons 'workspaceId "w1") (cons 'title "WS1")
+                    (cons 'path "/tmp/ws1") (cons 'sessionIds ["s1"])
+                    (cons 'createdAt "x") (cons 'updatedAt "x"))))
+         (w2 (dsh-protocol-workspace--from-alist
+              (list (cons 'workspaceId "w2") (cons 'title "WS2")
+                    (cons 'path "/tmp/ws2") (cons 'sessionIds ["s2"])
+                    (cons 'createdAt "x") (cons 'updatedAt "x"))))
+         (w3 (dsh-protocol-workspace--from-alist
+              (list (cons 'workspaceId "w3") (cons 'title long-workspace)
+                    (cons 'path "/tmp/ws3") (cons 'sessionIds ["s4"])
+                    (cons 'createdAt "x") (cons 'updatedAt "x"))))
+         (s1 (dsh-protocol-session--from-alist
+              (list (cons 'sessionId "s1")
+                    (cons 'projections
+                          (list (cons 'values (list (cons 'title "Shared")))))
+                    (cons 'updatedAt (round (* (- now 60) 1000)))
+                    (cons 'blank :json-false))))
+         (s2 (dsh-protocol-session--from-alist
+              (list (cons 'sessionId "s2")
+                    (cons 'projections
+                          (list (cons 'values (list (cons 'title "Shared")))))
+                    (cons 'updatedAt (round (* (- now 7200) 1000)))
+                    (cons 'blank :json-false))))
+         (s3 (dsh-protocol-session--from-alist
+              (list (cons 'sessionId "s3")
+                    (cons 'projections
+                          (list (cons 'values (list (cons 'title "Loose")))))
+                    (cons 'updatedAt (round (* (- now 3600) 1000)))
+                    (cons 'blank :json-false))))
+         (s4 (dsh-protocol-session--from-alist
+              (list (cons 'sessionId "s4")
+                    (cons 'projections
+                          (list (cons 'values (list (cons 'title "Wide")))))
+                    (cons 'updatedAt (round (* (- now 120) 1000)))
+                    (cons 'blank :json-false))))
+         (extra 'unset)
+         (collection nil))
+    (setq dsh-emacs--workspaces (list w1 w2 w3)
+          dsh-emacs--sessions (list s2 s4 s3 s1)
+          dsh-emacs--archived-sessions nil)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (setq collection coll
+                       extra completion-extra-properties)
+                 nil))
+              ((symbol-function 'float-time) (lambda (&optional _) now)))
+      (dsh-emacs-switch-session))
+    (ert-info ((format "%s" "switch-all-shows-workspace-prefixes"))
+      ;; Titles stay the raw labels; same-titled rows are kept distinct by a
+      ;; hidden ordinal, and the workspace is display-only affixation.
+      (should (equal (dsh-test-completion-items collection)
+                     '("Shared" "Wide" "Loose" "Shared [2]")))
+      (should (null (all-completions "WS1" collection)))
+      (should (null (all-completions "Ungrouped" collection)))
+      (let* ((raw (all-completions "" collection))
+             (rows (funcall (plist-get extra :affixation-function) raw))
+             (annotation (plist-get extra :annotation-function)))
+        (should (equal (mapcar (lambda (row)
+                                 (substring-no-properties (nth 0 row)))
+                               rows)
+                       '("Shared" "Wide" "Loose" "Shared [2]")))
+        ;; Workspace tags are display-only affixation after each title, never
+        ;; a prefix before the session title.
+        (should (equal (mapcar (lambda (row)
+                                 (substring-no-properties (nth 1 row)))
+                               rows)
+                       (make-list 4 "")))
+        (should (equal (mapcar (lambda (row)
+                                 (substring-no-properties (nth 2 row)))
+                               rows)
+                       (list " [WS1] 1m"
+                             (concat " [" long-workspace "] 2m")
+                             " [Ungrouped] 1h"
+                             " [WS2] 2h")))
+        (should (equal (get-text-property 0 'display (nth 2 (car rows)))
+                       '(space :align-to 52)))
+        (should (eq (get-text-property 1 'face (nth 2 (car rows)))
+                    'dsh-emacs-muted-face))
+        (should (equal (get-text-property 6 'display (nth 3 raw)) ""))
+        ;; Titles fill the default 52-column field (the widest title here is
+        ;; only 6 columns).  Workspace tags start in one column at 52; the
+        ;; widest is the 50-column workspace's 52-column "[...]" tag, so the
+        ;; time column starts two columns later at 106.  Every row shares
+        ;; both fixed columns.
+        (dolist (pair `(("Shared" "[WS1]" "1m")
+                        ("Wide" ,(concat "[" long-workspace "]") "2m")
+                        ("Loose" "[Ungrouped]" "1h")
+                        ("Shared [2]" "[WS2]" "2h")))
+          (let* ((label (car pair))
+                 (tag (cadr pair))
+                 (tag-len (length tag))
+                 (suffix (funcall annotation label)))
+            (should (equal (substring-no-properties suffix)
+                           (concat " " tag " " (nth 2 pair))))
+            (should (equal (get-text-property 0 'display suffix)
+                           '(space :align-to 52)))
+            (should (eq (get-text-property 1 'face suffix)
+                        'dsh-emacs-muted-face))
+            (should (equal (get-text-property (1+ tag-len) 'display suffix)
+                           '(space :align-to 106)))
+            (should (eq (get-text-property (+ tag-len 2) 'face suffix)
+                        'dsh-emacs-muted-face))))
+        (should (equal (mapcar (lambda (row)
+                                 (substring-no-properties (nth 2 row)))
+                               rows)
+                       (list " [WS1] 1m"
+                             (concat " [" long-workspace "] 2m")
+                             " [Ungrouped] 1h"
+                             " [WS2] 2h")))))))
+
+;; --- Test 117c: colliding switch rows hide ids and generated suffixes ---
+(ert-deftest dsh-emacs-test-workspace-switch-hides-ids-and-collision-suffixes ()
+  :tags '(dsh-unit)
+  (let* ((now 1800000000.0)
+         (base "Review changes")
+         (base-len (length base))
+         (dsh-emacs--sessions nil)
+         (dsh-emacs--archived-sessions nil)
+         (dsh-emacs--current-session "s-cur")
+         (w1 (dsh-protocol-workspace--from-alist
+              (list (cons 'workspaceId "w1") (cons 'title "dsh-emacs")
+                    (cons 'path "/tmp/dsh-emacs")
+                    (cons 'sessionIds ["s-newest" "s-middle" "s-oldest"])
+                    (cons 'createdAt "x") (cons 'updatedAt "x"))))
+         (s-newest (dsh-protocol-session--from-alist
+                    (list (cons 'sessionId "s-newest")
+                          (cons 'projections
+                                (list (cons 'values
+                                            (list (cons 'title "Review changes")))))
+                          (cons 'updatedAt (round (* (- now 60) 1000)))
+                          (cons 'blank :json-false))))
+         (s-middle (dsh-protocol-session--from-alist
+                    (list (cons 'sessionId "s-middle")
+                          (cons 'projections
+                                (list (cons 'values
+                                            (list (cons 'title "Review changes")))))
+                          (cons 'updatedAt (round (* (- now 120) 1000)))
+                          (cons 'blank :json-false))))
+         (s-oldest (dsh-protocol-session--from-alist
+                    (list (cons 'sessionId "s-oldest")
+                          (cons 'projections
+                                (list (cons 'values
+                                            (list (cons 'title "Review changes")))))
+                          (cons 'updatedAt (round (* (- now 180) 1000)))
+                          (cons 'blank :json-false))))
+         (extra 'unset)
+         (collection nil)
+         (opened nil)
+         (visible (lambda (string)
+                    (cl-loop for i below (length string)
+                             unless (equal (get-text-property i 'display string)
+                                           "")
+                             concat (char-to-string (aref string i))))))
+    (setq dsh-emacs--workspaces (list w1)
+          dsh-emacs--sessions (list s-oldest s-middle s-newest))
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt coll &rest _)
+                 (setq collection coll
+                       extra completion-extra-properties)
+                 ;; A frontend may return the raw candidate without its
+                 ;; display properties: the hidden suffix still maps to ID.
+                 (substring-no-properties
+                  (car (last (all-completions "" coll))))))
+              ((symbol-function 'float-time) (lambda (&optional _) now))
+              ((symbol-function 'dsh-emacs-open-session)
+               (lambda (id) (setq opened id))))
+      (dsh-emacs-switch-session))
+    (ert-info ((format "%s" "switch-hides-ids-and-collision-suffixes"))
+      (let ((raw (all-completions "" collection))
+            (expected (list base
+                            (concat base " [2]")
+                            (concat base " [3]"))))
+        (should (equal (mapcar (lambda (string) (funcall visible string))
+                               raw)
+                       (make-list 3 base)))
+        (should (equal (mapcar #'substring-no-properties raw) expected))
+        (should (equal (mapcar #'dsh-emacs--switch-label-width raw)
+                       (make-list 3 (string-width base))))
+        (dolist (string raw)
+          (should-not (string-search "s-newest" string))
+          (should-not (string-search "s-middle" string))
+          (should-not (string-search "s-oldest" string))
+          (should-not (string-search "session-" string)))
+        ;; Only the generated numeric suffix is display-invisible.
+        (should-not (get-text-property (1- base-len) 'display (nth 1 raw)))
+        (should (equal (get-text-property base-len 'display (nth 1 raw)) ""))
+        (should (equal (get-text-property base-len 'display (nth 2 raw)) ""))
+        (let ((id-table
+               (dsh-emacs--switch-id-table
+                (vconcat (cl-mapcar #'cons raw
+                                    '("s-newest" "s-middle" "s-oldest"))))))
+          (should (equal (mapcar (lambda (string) (gethash string id-table))
+                                 raw)
+                         '("s-newest" "s-middle" "s-oldest"))))
+        ;; Duplicate rows still get their own annotation, with the muted
+        ;; workspace tag in a fixed column after the title and the time in a
+        ;; second fixed column after the widest workspace tag.  "Review
+        ;; changes" fits the default title column 52; "[dsh-emacs]" is 11
+        ;; columns wide, so the time column is 52 + 11 + 2 = 65.
+        (let* ((annotation (plist-get extra :annotation-function))
+               (tag "[dsh-emacs]")
+               (tag-len (length tag))
+               (suffix (funcall annotation (nth 1 raw))))
+          (should (equal (substring-no-properties suffix)
+                         (concat " " tag " 2m")))
+          (should (equal (get-text-property 0 'display suffix)
+                         '(space :align-to 52)))
+          (should (eq (get-text-property 1 'face suffix)
+                      'dsh-emacs-muted-face))
+          (should (equal (get-text-property (1+ tag-len) 'display suffix)
+                         '(space :align-to 65)))
+          (should (eq (get-text-property (+ tag-len 2) 'face suffix)
+                      'dsh-emacs-muted-face)))
+        (let ((rows (funcall (plist-get extra :affixation-function) raw)))
+          (should (equal (mapcar (lambda (row)
+                                   (substring-no-properties (nth 1 row)))
+                                 rows)
+                         (make-list 3 "")))
+          (should (equal (mapcar (lambda (row)
+                                   (substring-no-properties (nth 2 row)))
+                                 rows)
+                         '(" [dsh-emacs] 1m"
+                           " [dsh-emacs] 2m"
+                           " [dsh-emacs] 3m")))
+          (should (equal (get-text-property 0 'display (nth 2 (car rows)))
+                         '(space :align-to 52)))
+          (should (eq (get-text-property 1 'face (nth 2 (car rows)))
+                      'dsh-emacs-muted-face))
+          (should (equal (get-text-property 12 'display (nth 2 (car rows)))
+                         '(space :align-to 65)))))
+      ;; Selecting the third raw candidate opens the oldest duplicate.
+      (should (equal opened "s-oldest")))))
 
 ;; --- Test 118: workspace does not participate in filtering, only
 ;; duplicate titles use workspace for disambiguation ---
