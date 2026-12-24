@@ -277,6 +277,132 @@
           (set-marker boundary nil)
           (set-marker inside nil))))))
 
+(defun dsh-emacs-gui-test--line-move-chat (transcript input)
+  "Build a visible chat buffer with TRANSCRIPT above INPUT.
+Return the position where the editable input starts.  The real
+end-of-buffer overlay is installed by `dsh-emacs-modeline-setup', so the
+phantom line and bottom clamping match an opened chat."
+  (switch-to-buffer (get-buffer-create "*dsh-gui-line-move*"))
+  (let ((inhibit-read-only t))
+    (dsh-emacs-mode)
+    (erase-buffer)
+    (setq-local dsh-emacs--buffer-session "gui-line-move")
+    (insert transcript)
+    (insert (propertize "❯ " 'face 'dsh-emacs-input-prompt-face 'read-only t))
+    (setq-local dsh-emacs--input-marker (point-marker))
+    (insert input))
+  (set-buffer-modified-p nil)
+  (dsh-emacs-modeline-setup)
+  (redisplay t)
+  (marker-position dsh-emacs--input-marker))
+
+(ert-deftest dsh-emacs-gui-chat-line-move-to-line-start ()
+  "Display rows wrap with word-wrap; up/down land on each row's start."
+  (skip-unless (display-graphic-p))
+  (let* ((frame (selected-frame))
+         (width (frame-width frame))
+         (height (frame-height frame)))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (set-frame-size frame 80 30)
+          (with-temp-buffer
+            ;; Build the first logical line from short words that exactly fill
+            ;; the row up to a space, followed by a word that cannot fit; the
+            ;; continuation row therefore starts at a display-derived point.
+            (let* ((w (window-body-width))
+                   (n (max 4 (/ (- w 1) 5)))
+                   (row-text (mapconcat #'identity (make-list n "word") " "))
+                   (continuation "ABCDEFGHIJKLMNOPQRST")
+                   (row-length (length row-text))
+                   (continuation-start (+ (point-min) row-length 1))
+                   (blank-start (+ continuation-start (length continuation) 1))
+                   (short-start (1+ blank-start))
+                   (input-start
+                    (dsh-emacs-gui-test--line-move-chat
+                     (concat row-text " " continuation "\n\nSECOND LINE\n")
+                     "draft here"))
+                   (input-end (dsh-emacs--input-end)))
+              (ert-info ((format "w=%s row-text=%s continuation-start=%s blank=%s short=%s input=%s..%s"
+                                 w row-length continuation-start blank-start
+                                 short-start input-start input-end))
+                ;; Up from the end of the draft lands at the short line's
+                ;; start, not at the line end where goal-column motion lands.
+                (goto-char input-end)
+                (execute-kbd-macro (kbd "C-p"))
+                (should (= (point) short-start))
+                (should (zerop (current-column)))
+                (execute-kbd-macro (kbd "C-p"))
+                (should (= (point) blank-start))
+                ;; The continuation row of the wrapped paragraph is its own
+                ;; stop, at its visual row start.
+                (execute-kbd-macro (kbd "C-p"))
+                (should (= (point) continuation-start))
+                (execute-kbd-macro (kbd "C-p"))
+                (should (= (point) (point-min)))
+                ;; Down from the middle of the first row lands at the start of
+                ;; the continuation row, then on the blank and short lines.
+                (goto-char (+ (point-min) 3))
+                (execute-kbd-macro (kbd "<down>"))
+                (should (= (point) continuation-start))
+                (execute-kbd-macro (kbd "C-n"))
+                (should (= (point) blank-start))
+                (execute-kbd-macro (kbd "C-n"))
+                (should (= (point) short-start))
+                (execute-kbd-macro (kbd "C-n"))
+                (should (= (point) input-start))
+                (execute-kbd-macro (kbd "C-n"))
+                (should (= (point) input-end))
+                ;; With the option off, stock column-preserving motion keeps
+                ;; the visual column across the wrap instead of landing at the
+                ;; continuation row's start.
+                (let ((dsh-emacs-line-move-to-line-start nil))
+                  (goto-char (+ (point-min) 5))
+                  (execute-kbd-macro (kbd "C-n"))
+                  (should (= (point) (+ continuation-start 5)))
+                  (should (> (current-column) 0))))))
+          ;; Composer editing keeps column-preserving motion in the real
+          ;; display path; leaving the input lands at the transcript start.
+          (with-temp-buffer
+            (let* ((input-start
+                    (dsh-emacs-gui-test--line-move-chat
+                     "FIRST LINE\n"
+                     "first input line\nsecond longer input line"))
+                   (second-line (+ input-start (length "first input line") 1)))
+              (goto-char second-line)
+              (execute-kbd-macro (kbd "C-p"))
+              (should (= (point) input-start))
+              (should (= (current-column) 2))
+              (execute-kbd-macro (kbd "C-p"))
+              (should (= (point) (point-min)))))
+          ;; Stock editing goal memory survives a short middle line and a
+          ;; bottom clamp across the wrapper commands.
+          (with-temp-buffer
+            (let* ((input-start
+                    (dsh-emacs-gui-test--line-move-chat
+                     "" "abcdefghij\nxy\nklmnopqrst"))
+                   (row1col8 (+ input-start 6)))
+              (goto-char row1col8)
+              (execute-kbd-macro (kbd "<down> <up>"))
+              (should (= (point) row1col8))
+              (should (= (current-column) 8))
+              (goto-char row1col8)
+              (let ((dsh-emacs-line-move-to-line-start nil))
+                (execute-kbd-macro (kbd "<down> <up>"))
+                (should (= (point) row1col8))
+                (should (= (current-column) 8)))))
+          (with-temp-buffer
+            (let* ((input-start
+                    (dsh-emacs-gui-test--line-move-chat
+                     "" "abcdefghij\nklmnopqrst"))
+                   (row2 (+ input-start (length "abcdefghij") 1))
+                   (row2-end (+ row2 (length "klmnopqrst"))))
+              (goto-char row2-end)
+              (execute-kbd-macro (kbd "<down> <down> <up>"))
+              (should (= (current-column) 10))
+              (should (= (point) (+ input-start 8))))))
+      (set-frame-size frame width height))))
+
 (defun dsh-emacs-gui-test-run-and-exit ()
   "Run GUI display tests, write their log, then exit this Emacs process."
   (let ((log (or (getenv "DSH_GUI_TEST_LOG")

@@ -114,6 +114,20 @@ snappier keys."
   :type 'string
   :group 'dsh-emacs)
 
+(defcustom dsh-emacs-line-move-to-line-start t
+  "Whether up/down movement in a chat buffer lands at the start of a line.
+Non-nil (the default) makes `dsh-emacs-next-line' and
+`dsh-emacs-previous-line' -- what Up/Down and `C-p' / `C-n' run -- move
+point to the beginning of the target visual line in the read-only
+transcript, so wrapped replies are read row by row from the line start.
+Inside the editable input, Up/Down keep normal column-preserving editing
+motion; only a move that leaves the input for the transcript lands at the
+transcript line's start.  Set this to nil for stock Emacs vertical motion
+throughout the chat buffer.  A non-nil `goal-column' also keeps stock
+motion."
+  :type 'boolean
+  :group 'dsh-emacs)
+
 (defcustom dsh-emacs-default-cwd default-directory
   "Fallback working directory for new sessions.
 Interactive new sessions take the current buffer's `default-directory'
@@ -1869,6 +1883,134 @@ action return to the draft.  Text in the composer keeps its completion."
   "Expose COMMAND only while this chat has an actionable approval card."
   (when (dsh-emacs--chat-has-actionable-approvals-p) command))
 
+(defun dsh-emacs--in-editable-input-p ()
+  "Return non-nil when point is in the editable input area."
+  (and (markerp dsh-emacs--input-marker)
+       (eq (marker-buffer dsh-emacs--input-marker) (current-buffer))
+       (<= (marker-position dsh-emacs--input-marker)
+           (point)
+           (dsh-emacs--input-end))))
+
+(defvar-local dsh-emacs--line-move-stock-p nil
+  "Non-nil when this buffer's previous line move used stock editing motion.
+Line-start transcript moves clear it, so stock goal-column memory starts a
+fresh chain when a later move enters the editable input.")
+
+(defun dsh-emacs--call-stock-line-move (stock arg try-vscroll)
+  "Call stock STOCK line command with ARG and TRY-VSCROLL in a chat buffer.
+When the previous command was a stock-compatible editing move in this
+buffer, map the previous wrapper symbol to its stock counterpart in
+`last-command', so stock goal-column memory sees a normal
+`next-line'/`previous-line' chain across directions, option values and
+`line-move-visual' settings.  Record that the stock chain is active."
+  (let ((last-command
+         (if (and dsh-emacs--line-move-stock-p
+                  (memq last-command '(dsh-emacs-next-line
+                                       dsh-emacs-previous-line)))
+             (if (eq last-command 'dsh-emacs-next-line)
+                 'next-line
+               'previous-line)
+           last-command)))
+    (setq dsh-emacs--line-move-stock-p t)
+    (funcall stock arg try-vscroll)))
+
+(defun dsh-emacs--normalize-line-move-point ()
+  "Keep point on a valid line after line-start motion succeeds or fails.
+Pull a position below the editable input back to its end and a position
+left of the prompt on the input line to the edit start.  A failed move can
+stop on the structural phantom line or mid-row; post-command hooks do not
+run after the error, so the motion commands normalize before signaling."
+  (let ((end (dsh-emacs--input-end))
+        (marker (and (markerp dsh-emacs--input-marker)
+                     (eq (marker-buffer dsh-emacs--input-marker)
+                         (current-buffer))
+                     (marker-position dsh-emacs--input-marker))))
+    (cond
+     ((> (point) end) (goto-char end))
+     ;; On the prompt line, left of the prompt icon: the marker is on the
+     ;; same line, so this row's end reaches at least the marker.  Transcript
+     ;; rows above end before the prompt line and are left untouched.
+     ((and marker (< (point) marker) (>= (line-end-position) marker))
+      (goto-char marker)))))
+
+(defun dsh-emacs--line-start-move (arg)
+  "Move ARG visual lines, landing at the start of the target line.
+ARG must be nonzero.  Return non-nil when all ARG lines were crossed;
+otherwise leave point at the farthest reachable line start and return nil."
+  (let ((moved (vertical-motion (cons 0 arg))))
+    (if (> arg 0)
+        (>= moved arg)
+      (<= moved arg))))
+
+(defun dsh-emacs--vertical-move (arg stock try-vscroll)
+  "Move ARG visual lines in a chat buffer, using STOCK for editing motion.
+STOCK is `next-line' or `previous-line' and TRY-VSCROLL is passed through
+to it for the composer's stock movement.  Outside the editable input,
+when `dsh-emacs-line-move-to-line-start' is non-nil and no explicit
+`goal-column' is set, move by visual lines and land at each target line's
+start.  Inside the composer, keep stock column-preserving motion when the
+probed target row is editable or below the input; a move targeting a
+transcript row above the prompt lands at that row's start without invoking
+the column-preserving motion."
+  (let ((stock-arg (if (eq stock #'previous-line) (- arg) arg)))
+    (cond
+     ((or (not dsh-emacs-line-move-to-line-start) goal-column (zerop arg))
+      (dsh-emacs--call-stock-line-move stock stock-arg try-vscroll))
+     ((dsh-emacs--in-editable-input-p)
+      (let* ((start (point))
+             (marker (marker-position dsh-emacs--input-marker))
+             (input-line-start (save-excursion
+                                 (goto-char marker)
+                                 (line-beginning-position)))
+             (moved (vertical-motion (cons 0 arg)))
+             (target (point))
+             (complete (if (> arg 0) (>= moved arg) (<= moved arg))))
+        (if (< target input-line-start)
+            ;; The target row is in the transcript above: go straight to its
+            ;; start; the column-preserving motion never runs for this move.
+            (progn
+              (setq temporary-goal-column nil
+                    dsh-emacs--line-move-stock-p nil)
+              (dsh-emacs--normalize-line-move-point)
+              (unless complete
+                (signal (if (< arg 0) 'beginning-of-buffer 'end-of-buffer)
+                        nil)))
+          ;; The target row is inside the composer or below it: keep stock
+          ;; column-preserving editing motion, including its goal-column
+          ;; memory around short rows and bottom clamping.
+          (goto-char start)
+          (condition-case err
+              (progn
+                (dsh-emacs--call-stock-line-move stock stock-arg try-vscroll)
+                (dsh-emacs--normalize-line-move-point))
+            ((beginning-of-buffer end-of-buffer)
+             (dsh-emacs--normalize-line-move-point)
+             (signal (car err) (cdr err)))))))
+     (t
+      (setq temporary-goal-column nil
+            dsh-emacs--line-move-stock-p nil)
+      (let ((complete (dsh-emacs--line-start-move arg)))
+        (dsh-emacs--normalize-line-move-point)
+        (unless complete
+          (signal (if (< arg 0) 'beginning-of-buffer 'end-of-buffer)
+                  nil)))))))
+
+(defun dsh-emacs-next-line (&optional arg try-vscroll)
+  "Move point down ARG visual lines, landing at each line's start by default.
+In the read-only transcript this replaces stock column-preserving
+`next-line' (Up/Down and `C-p' / `C-n' in a chat buffer).  Editing inside
+the composer keeps stock motion except when the move leaves the input
+for the transcript.  See `dsh-emacs-line-move-to-line-start'."
+  (interactive "^p\np")
+  (dsh-emacs--vertical-move (or arg 1) #'next-line try-vscroll))
+
+(defun dsh-emacs-previous-line (&optional arg try-vscroll)
+  "Move point up ARG visual lines, landing at each line's start by default.
+The upward counterpart of `dsh-emacs-next-line'; see
+`dsh-emacs-line-move-to-line-start'."
+  (interactive "^p\np")
+  (dsh-emacs--vertical-move (- (or arg 1)) #'previous-line try-vscroll))
+
 (defvar dsh-emacs-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-c C-c") #'dsh-emacs-send-or-stop)
@@ -1904,6 +2046,10 @@ action return to the draft.  Text in the composer keeps its completion."
     (define-key map (kbd "M-p") #'dsh-emacs-input-history-back)
     (define-key map (kbd "M-n") #'dsh-emacs-input-history-forward)
     (define-key map (kbd "TAB") #'dsh-emacs-chat-tab)
+    ;; Up/Down, C-p and C-n land at the start of the target line in the
+    ;; transcript; the commands keep stock editing motion in the composer.
+    (define-key map [remap next-line] #'dsh-emacs-next-line)
+    (define-key map [remap previous-line] #'dsh-emacs-previous-line)
     (define-key map [drag-n-drop] #'dsh-emacs--dnd-attach)
     map)
   "Keymap for chat mode.")

@@ -584,7 +584,7 @@ the erase discards any history an earlier layout left behind."
      ;; a cursor parked there back onto the input line — the "cursor stuck
      ;; under the input line until reopen" symptom.  Mirror the separator
      ;; case instead so below-positions still clamp onto the input line.
-     ((and (not (bobp))
+     ((and (> (point-max) (point-min))
            (eq (char-before (point-max)) ?\n))
       (1- (point-max)))
      (t (point-max)))))

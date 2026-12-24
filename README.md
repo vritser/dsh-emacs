@@ -122,6 +122,7 @@ to [toggle its reading reminder](docs/customization.md#reading-reminders).
 | `C-c C-l` | Locate this session in the list ([jump preference](docs/customization.md#renaming-and-grouping)) |
 | `C-c C-s` / `C-c M-s` (or `C-c M-l`) | [Switch sessions](docs/customization.md#switching-sessions) in this workspace / across all workspaces; the all-workspaces picker shows each row's workspace after its title |
 | `C-c C-r` | Refresh the chat |
+| `Up` / `Down` (`C-p` / `C-n`) | [Move to the start of the previous / next transcript line](docs/customization.md#moving-through-the-transcript); composer editing keeps stock motion |
 | `M-p` / `M-n` | Recall previous / next input |
 | `TAB` | Visit pending approval buttons from an empty composer or the transcript. In a draft, complete commands, skills, references, local paths, or words |
 

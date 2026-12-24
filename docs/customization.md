@@ -563,6 +563,43 @@ Set `dsh-emacs-modeline-permission-style` to `text` to show the full preset
 name instead, or remove `permission` from `dsh-emacs-modeline-format-spec`
 like any other segment (see [Mode-line Status](modeline.md)).
 
+## Moving through the transcript
+
+`Up` and `Down`, and their `C-p` / `C-n` bindings, move by visual rows:
+wrapped long lines count as several rows. By default every move in the
+read-only transcript lands at the beginning of the target row instead of
+preserving the column. "Beginning" means the row's first displayed
+character: on a wrapped continuation row that point is not buffer column
+zero and `current-column` can be large. Without this, a cursor left at the
+right edge of a long draft lands at the end of each earlier line; the
+transcript commands move with a zero goal column directly, so they do not
+preserve or recompute that right-edge column.
+
+The behavior comes from `dsh-emacs-next-line` and
+`dsh-emacs-previous-line`, which `dsh-emacs-mode-map` remaps over
+`next-line` and `previous-line` (the same remapping seam Magit uses for its
+line commands). A move that leaves the editable input for the transcript
+goes straight to the target row's start; it does not run the
+column-preserving motion first. Prefix arguments move several rows, a
+negative argument reverses direction, and zero does nothing. At a
+boundary, point is normalized before any error is signaled, so
+`beginning-of-buffer` / `end-of-buffer` never leaves it on the structural
+phantom line below the input or on the prompt icon; depending on the
+distance and the end overlay, a move may instead clamp at the input end
+without an error.
+
+Inside the editable input, up and down still use stock column-preserving
+editing motion, including its goal-column memory across short lines and
+bottom clamping, so a multi-line draft is edited as usual. Only the move
+that leaves the draft for the transcript lands at the transcript row's
+start and skips the column-preserving path.
+
+Set `dsh-emacs-line-move-to-line-start` to `nil` to restore stock Emacs
+vertical motion throughout the chat buffer. Setting `goal-column` (for
+example with `C-x C-n`) also keeps stock motion. `M-x next-line` and
+`M-x previous-line` invoke the stock commands directly and are not
+remapped, as with any command invoked by name.
+
 ## Typing from the transcript
 
 The transcript is read-only; typing or editing from it moves point to the

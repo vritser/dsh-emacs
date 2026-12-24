@@ -167,6 +167,16 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Move up and down from the start of each transcript line.** `Up` /
+  `Down` and `C-p` / `C-n` in a chat buffer now land at the beginning of
+  the target visual row instead of preserving a column at the line end,
+  so moving up from a draft at the right edge walks wrapped lines from
+  their start; the transcript path uses a zero goal column rather than
+  stock column-preserving motion. Editing inside a multi-line draft keeps
+  its normal column and goal memory. Set `dsh-emacs-line-move-to-line-start`
+  to `nil` for stock Emacs motion.
+  (rationale: [postmortem/219](postmortem/219-transcript-line-start-motion.md))
+
 - **Keep session ids out of the session switcher.** Rows no longer append
   `· session-...` when titles and workspaces collide. Duplicate rows keep
   the same clean visible title and stay separately selectable in recency

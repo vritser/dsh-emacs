@@ -612,6 +612,49 @@ avoids rewriting unchanged rows; resize reflows Next Message even without a
 goal. The input prompt remains a plain `❯ ` run, with no queue-prefix scanning
 or text matching needed to remove stale previews.
 
+## Chat line movement (`dsh-emacs.el`)
+
+`dsh-emacs-mode-map` remaps `next-line` and `previous-line` to
+`dsh-emacs-next-line` and `dsh-emacs-previous-line`, so arrow keys and
+`C-p` / `C-n` inherit the behavior without new bindings. In the transcript
+the commands call `vertical-motion` with goal column 0 and land at the
+target visual row's start; they do not call stock column-preserving
+`line-move-visual`, so reading from a draft at the right edge never
+recomputes or preserves a right-edge column. Wrapped rows remain separate
+stops, and folded invisible text is crossed by the same display motion.
+
+A move that starts in the editable input first probes its target row with
+the same zero-column `vertical-motion`. If the target row is a transcript
+row above the prompt line, the command goes straight to that row's start;
+composer-to-transcript moves never run the column-preserving path. If the
+target row is inside the composer or below it, point is restored and stock
+`next-line` / `previous-line` runs, keeping normal column-preserving
+editing motion, goal-column memory across short lines and stock bottom
+clamping for multi-line drafts.
+
+`dsh-emacs--line-move-stock-p` (buffer-local) records whether the previous
+move used that stock path. When it is set, `dsh-emacs--call-stock-line-move`
+maps the previous wrapper symbol to `next-line` or `previous-line` in
+`last-command` before calling stock, so stock goal memory sees a normal
+line-motion chain across directions and `line-move-visual` values. A
+transcript line-start move clears the flag and `temporary-goal-column`, so a
+later move into the draft starts a fresh column chain from the actual point.
+Delegated stock calls catch `beginning-of-buffer` / `end-of-buffer` only to
+normalize point and re-signal.
+
+Boundary points are normalized both after line-start moves and before an
+error is signaled: a phantom-line position below the input is pulled back to
+the input end, and a position left of the prompt on the input line is
+pulled to the edit start. `dsh-emacs--input-end`'s fallback now checks
+`(> (point-max) (point-min))` rather than `(not (bobp))`, so this
+normalization can query it with point on the top row.
+
+`dsh-emacs-line-move-to-line-start` (default `t`) disables the line-start
+behavior; an explicit `goal-column` also delegates to stock motion. The
+commands read the input marker and boundary owned by
+`dsh-emacs-input.el`; that module's other editing hooks, clamps and text
+operations are unchanged.
+
 ## Undo (`dsh-emacs.el`)
 
 Undo/redo covers the editable input area only; the transcript is never
