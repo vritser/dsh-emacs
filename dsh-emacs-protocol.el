@@ -78,37 +78,82 @@
 (require 'cl-lib)
 (require 'json)
 
+(defconst dsh-protocol--native-json-p
+  (and (fboundp 'json-available-p) (json-available-p) t)
+  "Non-nil when native JSON parsing and serialization are available.")
+
+(defconst dsh-protocol--native-json-accepts-unibyte-utf8-p
+  (and dsh-protocol--native-json-p
+       (condition-case nil
+           (equal (cdr (assq 'text
+                             (json-parse-string
+                              (string-as-unibyte
+                               (encode-coding-string "{\"text\":\"你好😊\"}"
+                                                     'utf-8))
+                              :object-type 'alist :array-type 'array)))
+                  "你好😊")
+         (error nil)))
+  "Non-nil when native JSON parses raw unibyte UTF-8 strings correctly.
+Newer Emacs builds hand the bytes to the native parser without an
+intermediate decode copy; older native builds need UTF-8 decoded first.")
+
 (defun dsh-protocol-read-json (&optional string)
   "Decode wire JSON from STRING, or the current buffer at point.
 Objects use symbol-keyed alists, arrays use vectors, null is nil and
 false is `:json-false'.  Use native JSON support when available, with
 the Lisp reader as a fallback for builds without it.  Errors propagate
-to the transport boundary.  Input must already be decoded from UTF-8."
-  (if (and (fboundp 'json-available-p) (json-available-p))
-      (if string
-          (json-parse-string string :object-type 'alist :array-type 'array
-                             :null-object nil :false-object :json-false)
+to the transport boundary.  STRING may be a unibyte UTF-8 byte string
+from the wire; it is parsed without an intermediate decode copy when
+native JSON accepts those bytes, and decoded as UTF-8 otherwise."
+  (if string
+      (let ((raw (not (multibyte-string-p string))))
+        (cond
+         ((not dsh-protocol--native-json-p)
+          (let ((json-object-type 'alist)
+                (json-key-type 'symbol)
+                (json-array-type 'vector)
+                (json-null nil)
+                (json-false :json-false))
+            (json-read-from-string
+             (if raw (decode-coding-string string 'utf-8) string))))
+         ((and raw dsh-protocol--native-json-accepts-unibyte-utf8-p)
+          (condition-case nil
+              (json-parse-string string :object-type 'alist :array-type 'array
+                                 :null-object nil :false-object :json-false)
+            ;; Keep the historical error shape for malformed UTF-8.
+            (json-utf8-decode-error
+             (json-parse-string (decode-coding-string string 'utf-8)
+                                :object-type 'alist :array-type 'array
+                                :null-object nil :false-object :json-false))))
+         (t
+          (json-parse-string (if raw (decode-coding-string string 'utf-8) string)
+                             :object-type 'alist :array-type 'array
+                             :null-object nil :false-object :json-false))))
+    (if dsh-protocol--native-json-p
         (json-parse-buffer :object-type 'alist :array-type 'array
-                           :null-object nil :false-object :json-false))
-    (let ((json-object-type 'alist)
-          (json-key-type 'symbol)
-          (json-array-type 'vector)
-          (json-null nil)
-          (json-false :json-false))
-      (if string (json-read-from-string string) (json-read)))))
+                           :null-object nil :false-object :json-false)
+      (let ((json-object-type 'alist)
+            (json-key-type 'symbol)
+            (json-array-type 'vector)
+            (json-null nil)
+            (json-false :json-false))
+        (json-read)))))
 
 (defun dsh-protocol-write-json (value)
   "Encode wire VALUE independently of user json.el settings.
 Use nil for null, `:json-false' for false, t for true, alists or hash
-tables for objects and vectors for arrays.  Retain json.el's list-array
-support for opaque payloads such as question answers; native serialization
-is not a drop-in replacement for those lists.  Errors propagate to callers."
-  (let ((json-null nil)
-        (json-false :json-false)
-        (json-encoding-pretty-print nil)
-        (json-encoding-separator ",")
-        (json-encoding-object-sort-predicate nil))
-    (json-encode value)))
+tables for objects and vectors for arrays.  Use native `json-serialize'
+when available, with json.el's encoder as fallback for builds without
+native JSON.  Native output is unibyte UTF-8 JSON text.  Errors propagate
+to callers."
+  (if (and dsh-protocol--native-json-p (fboundp 'json-serialize))
+      (json-serialize value :null-object nil :false-object :json-false)
+    (let ((json-null nil)
+          (json-false :json-false)
+          (json-encoding-pretty-print nil)
+          (json-encoding-separator ",")
+          (json-encoding-object-sort-predicate nil))
+      (json-encode value))))
 
 (defun dsh-protocol--list (value)
   "JSON VALUE (list or vector) as a proper list."
@@ -127,28 +172,46 @@ must decline rather than break the caller."
 
 (defun dsh-protocol--field (key alist)
   "Return KEY's value from ALIST (a list or vector of (KEY . VALUE) cells).
-Accept both string and symbol keys because `json-read' normally produces
-symbol-keyed alists while renderer call sites use JSON field names.  A
-non-sequence ALIST (a number, symbol, or string where the wire promised an
-object) yields nil rather than signalling: this accessor is the protocol's
-wire boundary, and a malformed field must select a fallback, not break the
-event stream."
-  (when (or (listp alist) (vectorp alist))
-    (let* ((alternate-key (cond
-                           ((stringp key) (intern key))
-                           ((symbolp key) (symbol-name key))
-                           (t key)))
-           (entry (if (listp alist)
-                      (or (assoc key alist)
-                          (assoc alternate-key alist))
-                    (catch 'found
-                      (dotimes (i (length alist))
-                        (let ((pair (aref alist i)))
-                          (when (and (consp pair)
-                                     (or (equal (car pair) key)
-                                         (equal (car pair) alternate-key)))
-                            (throw 'found pair))))))))
-      (and (consp entry) (cdr entry)))))
+Wire objects decoded by this module use symbol keys, so a symbol KEY is one
+`assq' with no interning or string-key pass.  String keys from legacy callers
+are interned once and share that path.  Legacy wire fixtures whose object
+keys are strings are still decoded with one `assoc' scan when the object is
+string-keyed.  A non-sequence ALIST (a number, symbol, or string where the
+wire promised an object) yields nil rather than signalling: this accessor is
+the protocol's wire boundary, and a malformed field must select a fallback,
+not break the event stream."
+  (cond
+   ((listp alist)
+    (let* ((symbol (cond ((symbolp key) key)
+                         ((stringp key) (intern key))))
+           (entry (and symbol (assq symbol alist))))
+      (cond
+       (entry (cdr entry))
+       ;; A real wire object is uniformly symbol-keyed; only legacy fixtures
+       ;; are string-keyed.  Checking the first key avoids a second scan on
+       ;; every missing field while still decoding those fixtures.
+       ((and symbol (symbolp (car-safe (car alist)))) nil)
+       (t
+        (let ((entry
+               (assoc (cond ((stringp key) key)
+                            (symbol (symbol-name symbol))
+                            (t key))
+                      alist)))
+          (and (consp entry) (cdr entry)))))))
+   ((vectorp alist)
+    (let* ((symbol (cond ((symbolp key) key)
+                         ((stringp key) (intern key))))
+           (string (cond ((stringp key) key)
+                         ((symbolp key) (symbol-name key)))))
+      (catch 'found
+        (dotimes (i (length alist))
+          (let ((pair (aref alist i)))
+            (when (and (consp pair)
+                       (or (and symbol (eq (car pair) symbol))
+                           (and string (equal (car pair) string))
+                           (equal (car pair) key)))
+              (throw 'found (cdr pair))))))))
+   (t nil)))
 
 (defun dsh-protocol--boolean (value)
   "Only JSON true enables a wire flag.
@@ -315,7 +378,7 @@ FILES may be empty; the renderer hides a summary without listed files."
                                            ((node (value)
                                               (if (numberp value)
                                                   (dsh-protocol--field
-                                                   (number-to-string value) refs)
+                                                   (intern (number-to-string value)) refs)
                                                 value)))
                                          (let* ((root (if refs
                                                           (node (dsh-protocol--field
@@ -616,10 +679,10 @@ only; CREATED is nil there)."
                (:constructor dsh-protocol-model-selection--from-alist
                              (alist
                               &aux
-                              (provider (dsh-protocol--field "provider" alist))
-                              (model (dsh-protocol--field "model" alist))
+                              (provider (dsh-protocol--field 'provider alist))
+                              (model (dsh-protocol--field 'model alist))
                               (reasoning-effort
-                               (dsh-protocol--field "reasoningEffort" alist)))))
+                               (dsh-protocol--field 'reasoningEffort alist)))))
   "The session's live model selection (`current' / `selected')."
   provider
   model
@@ -979,7 +1042,7 @@ in contribution order.  The derived `custom' state is not an option."
 (cl-defstruct (dsh-protocol-tool-call
                (:constructor dsh-protocol-tool-call--from-alist
                              (data &key event-p &aux
-                                   (data (if event-p (dsh-protocol--field "data" data) data))
+                                   (data (if event-p (dsh-protocol--field 'data data) data))
                                    (name (dsh-protocol--field 'name data))
                                    (call-id (dsh-protocol--field 'callId data))
                                    (arguments (dsh-protocol--field 'arguments data)))))
@@ -993,7 +1056,7 @@ interpretation.  Sequence and time stay in the surrounding event envelope."
                (:constructor dsh-protocol-tool-result--from-alist
                              (alist &key event-p
                                     &aux
-                                    (alist (if event-p (dsh-protocol--field "data" alist) alist))
+                                    (alist (if event-p (dsh-protocol--field 'data alist) alist))
                                     (message (dsh-protocol--field 'message alist))
                                     (content (dsh-protocol--objects
                                               (dsh-protocol--field 'content message)))
@@ -1213,15 +1276,17 @@ ANSWERS is a list of `dsh-protocol-question-answer' structs.  The result is
 the same `{\"answers\": [...]}' text a settled `ask_user_question' result
 carries, so a caller can replay a late answer through the ordinary result
 renderer; the wire field names stay in this module."
-  (json-encode
+  (dsh-protocol-write-json
    `((answers
-      . ,(mapcar (lambda (answer)
-                   (let ((custom (dsh-protocol-question-answer-custom answer)))
-                     `((id . ,(dsh-protocol-question-answer-id answer))
-                       (selected
-                        . ,(vconcat (dsh-protocol-question-answer-selected answer)))
-                       ,@(and custom `((custom . ,custom))))))
-                 answers)))))
+      . ,(and answers
+              (vconcat
+               (mapcar (lambda (answer)
+                         (let ((custom (dsh-protocol-question-answer-custom answer)))
+                           `((id . ,(dsh-protocol-question-answer-id answer))
+                             (selected
+                              . ,(vconcat (dsh-protocol-question-answer-selected answer)))
+                             ,@(and custom `((custom . ,custom))))))
+                       answers)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; inbox projection items (the pending-input queue since dsh 0.1.7)
@@ -1975,16 +2040,13 @@ must surface after history and the assistant prefix have been applied."
          (apply-values (listp values))
          (raw-goal (dsh-protocol--field 'goal values))
          (goal-update-p (and apply-values (listp raw-goal)))
-         (agent-team-entry (and apply-values
-                                (or (assoc 'agentTeam values)
-                                    (assoc "agentTeam" values))))
-         (agent-team-raw (and agent-team-entry (cdr agent-team-entry)))
-         (agent-team (and agent-team-entry
+         (agent-team-raw (and apply-values
+                              (dsh-protocol--field 'agentTeam values)))
+         (agent-team (and agent-team-raw
                           (dsh-protocol-team-projection--from-alist
                            agent-team-raw)))
          (agent-team-update-p (and apply-values
-                                   (or (null agent-team-entry)
-                                       (null agent-team-raw)
+                                   (or (null agent-team-raw)
                                        agent-team))))
     (dsh-protocol--make-follow-projections
      :subagents subagents
@@ -2391,10 +2453,14 @@ Only the receipt ID travels; display metadata and local paths do not."
 
 (defun dsh-protocol-session-prompt-request (session id mode content zone)
   "Encode SESSION's prompt with request ID, MODE, CONTENT and time ZONE.
-The symbol `continue' requests a new turn with no content blocks."
-  `((request . ((requestId . ,id) (sessionId . ,session) (mode . ,mode)
-                (content . ,(if (eq content 'continue) [] content))
-                (clientTimeZone . ,zone)))))
+The symbol `continue' requests a new turn with no content blocks.  List
+CONTENT blocks are copied into the JSON array shape."
+  (let ((content (cond ((eq content 'continue) [])
+                       ((consp content) (vconcat content))
+                       (t content))))
+    `((request . ((requestId . ,id) (sessionId . ,session) (mode . ,mode)
+                  (content . ,content)
+                  (clientTimeZone . ,zone))))))
 
 (defun dsh-protocol-queue-remove-action ()
   "Encode removal of a confirmed queue item."
@@ -2534,15 +2600,43 @@ PROVIDER entry.  MODELS contains model IDs.  Nil keyword values omit fields."
   "Encode OUTCOME for EVENT-ID on the CLIENT-ID waterfall generation."
   `((clientId . ,client-id) (eventId . ,event-id) (outcome . ,outcome)))
 
+(defun dsh-protocol--question-answers-array (answers)
+  "Normalize an ANSWERS batch into JSON-array shape for serialization.
+Nil stays nil (JSON null) and non-sequences pass through unchanged.  A list
+or vector batch becomes a vector of answer alists, and each answer's list of
+`selected' labels becomes a vector.  Answers and labels are copied, not
+mutated."
+  (if (not (or (null answers) (listp answers) (vectorp answers)))
+      answers
+    (and answers
+         (vconcat
+          (mapcar
+           (lambda (answer)
+             (if (not (listp answer))
+                 answer
+               (mapcar
+                (lambda (field)
+                  (if (and (consp field)
+                           (eq (car field) 'selected)
+                           (consp (cdr field)))
+                      (cons (car field) (vconcat (cdr field)))
+                    field))
+                answer)))
+           (append answers nil))))))
+
 (defun dsh-protocol-question-answer-request (id selected &optional custom)
   "Encode an answer for question ID with SELECTED labels and optional CUSTOM.
-Keep SELECTED's list or vector representation; nil CUSTOM omits the field."
-  `((id . ,id) (selected . ,selected)
-    ,@(when custom `((custom . ,custom)))))
+A non-empty SELECTED list becomes a vector for JSON serialization; nil stays
+null and vectors pass through.  nil CUSTOM omits the field."
+  (let ((selected (if (consp selected) (vconcat selected) selected)))
+    `((id . ,id) (selected . ,selected)
+      ,@(when custom `((custom . ,custom))))))
 
 (defun dsh-protocol-question-result-outcome (answers)
-  "Encode the successful question waterfall's ANSWERS, preserving their shape."
-  `((kind . "result") (value . ((answers . ,answers)))))
+  "Encode the successful question waterfall's ANSWERS.
+The batch and each answer's `selected' labels are normalized to JSON arrays."
+  `((kind . "result")
+    (value . ((answers . ,(dsh-protocol--question-answers-array answers))))))
 
 (defun dsh-protocol-approval-outcome (allow)
   "Encode an approval decision: allow once when ALLOW, otherwise reject.
@@ -2566,9 +2660,10 @@ Both decisions are result values, not rejected waterfall errors."
   `((agentId . ,session) (callId . ,call-id)))
 
 (defun dsh-protocol-question-late-answer-request (session call-id answers)
-  "Encode a late ANSWERS batch for CALL-ID in SESSION without array coercion."
+  "Encode a late ANSWERS batch for CALL-ID in SESSION.
+The batch and each answer's `selected' labels are normalized to JSON arrays."
   `((agentId . ,session) (callId . ,call-id)
-    (answer . ((answers . ,answers)))))
+    (answer . ((answers . ,(dsh-protocol--question-answers-array answers))))))
 
 (defun dsh-protocol-session-address-json (session-id &optional address)
   "Serialize SESSION-ID or its durable subagent ADDRESS."
@@ -2651,7 +2746,7 @@ LIMIT bounds messages in one response; ROUNDS is the remaining round target."
 
 (defun dsh-protocol-event-sequence--from-alist (event)
   "Return the event seq."
-  (dsh-protocol--field "seq" event))
+  (dsh-protocol--field 'seq event))
 
 (defun dsh-protocol-event-kind--from-alist (event)
   "Return the wire EVENT kind without interpreting its payload."
@@ -2678,14 +2773,14 @@ replacement shares its `callId' with the record it shadows and has no
 source filter, so without this check the same tool card is painted twice."
   (equal "replace"
          (dsh-protocol--field
-          "op" (dsh-protocol--field "surfaceOp" event))))
+          'op (dsh-protocol--field 'surfaceOp event))))
 
 (defun dsh-protocol-stream-key--from-alist (event)
   "Return the logical assistant stream key for EVENT."
   (let ((data (dsh-protocol--field 'data event)))
     (format "%s/%s"
-            (or (dsh-protocol--field "turn" data) "?")
-            (or (dsh-protocol--field "step" data) "?"))))
+            (or (dsh-protocol--field 'turn data) "?")
+            (or (dsh-protocol--field 'step data) "?"))))
 
 (cl-defstruct (dsh-protocol-chunk
                (:constructor dsh-protocol-chunk--from-alist
@@ -2831,10 +2926,10 @@ Only author text without attachments belongs in input history."
 (cl-defun dsh-protocol-request-model--from-alist (event &key header-p)
   "Decode EVENT's model selection, or nil when its config is absent.
 HEADER-P selects the request/header envelope instead of request/context."
-  (let* ((data (dsh-protocol--field "data" event))
+  (let* ((data (dsh-protocol--field 'data event))
          (config (if header-p
                      (dsh-protocol--field
-                      "config" (dsh-protocol--field "header" data))
+                      'config (dsh-protocol--field 'header data))
                    data)))
     (when config
       (dsh-protocol-model-selection--from-alist config))))
@@ -2850,18 +2945,18 @@ A string is parsed with `string-to-number', so nonnumeric text becomes 0."
 EVENT-P selects an event envelope rather than a raw usage object."
   (let ((usage (if event-p
                    (dsh-protocol--field
-                    "usage" (dsh-protocol--field "data" value))
+                    'usage (dsh-protocol--field 'data value))
                  value)))
     (list
-     (or (dsh-protocol--usage-number (dsh-protocol--field "inputTokens" usage))
-         (dsh-protocol--usage-number (dsh-protocol--field "input" usage)) 0)
-     (or (dsh-protocol--usage-number (dsh-protocol--field "outputTokens" usage))
-         (dsh-protocol--usage-number (dsh-protocol--field "output" usage)) 0)
-     (or (dsh-protocol--usage-number (dsh-protocol--field "cacheReadTokens" usage))
-         (dsh-protocol--usage-number (dsh-protocol--field "cacheRead" usage)) 0)
-     (or (dsh-protocol--usage-number (dsh-protocol--field "cacheWriteTokens" usage))
-         (dsh-protocol--usage-number (dsh-protocol--field "cacheWrite" usage)) 0)
-     (or (dsh-protocol--usage-number (dsh-protocol--field "cost" usage)) 0.0))))
+     (or (dsh-protocol--usage-number (dsh-protocol--field 'inputTokens usage))
+         (dsh-protocol--usage-number (dsh-protocol--field 'input usage)) 0)
+     (or (dsh-protocol--usage-number (dsh-protocol--field 'outputTokens usage))
+         (dsh-protocol--usage-number (dsh-protocol--field 'output usage)) 0)
+     (or (dsh-protocol--usage-number (dsh-protocol--field 'cacheReadTokens usage))
+         (dsh-protocol--usage-number (dsh-protocol--field 'cacheRead usage)) 0)
+     (or (dsh-protocol--usage-number (dsh-protocol--field 'cacheWriteTokens usage))
+         (dsh-protocol--usage-number (dsh-protocol--field 'cacheWrite usage)) 0)
+     (or (dsh-protocol--usage-number (dsh-protocol--field 'cost usage)) 0.0))))
 
 (defun dsh-protocol-todos--from-alist (args-raw)
   "Parse a `todo_write' ARGS-RAW JSON string into an ordered list of
@@ -2870,11 +2965,11 @@ missing or unknown status defaults to \"pending\".  Returns nil on any error."
   (let (result)
     (when (and args-raw (stringp args-raw) (not (string-empty-p args-raw)))
       (let ((todos (dsh-protocol--field
-                    "todos" (dsh-protocol--tool-json args-raw))))
+                    'todos (dsh-protocol--tool-json args-raw))))
         (dolist (cell (append todos nil))
           (when (consp cell)
-            (let ((content (dsh-protocol--field "content" cell))
-                  (status (dsh-protocol--field "status" cell)))
+            (let ((content (dsh-protocol--field 'content cell))
+                  (status (dsh-protocol--field 'status cell)))
               (when (and (stringp content) (not (string-empty-p content)))
                 (push (cons content
                             (if (member status '("pending" "in_progress" "completed"))
@@ -2890,8 +2985,8 @@ card instead of printing a half-read file: `lines' must be an array whose
 NUMBERs are strictly increasing from the 1-based OFFSET through
 `totalLines', each with a string TEXT."
   (when (listp meta)
-    (let ((raw (dsh-protocol--field "lines" meta))
-          (total (dsh-protocol--field "totalLines" meta)))
+    (let ((raw (dsh-protocol--field 'lines meta))
+          (total (dsh-protocol--field 'totalLines meta)))
       (when (and (vectorp raw) (integerp total) (>= total 0)
                  (integerp offset) (>= offset 1))
         (catch 'bad
@@ -2899,8 +2994,8 @@ NUMBERs are strictly increasing from the 1-based OFFSET through
             (dotimes (i (length raw))
               (let ((cell (aref raw i)))
                 (unless (listp cell) (throw 'bad nil))
-                (let ((number (dsh-protocol--field "number" cell))
-                      (text (dsh-protocol--field "text" cell)))
+                (let ((number (dsh-protocol--field 'number cell))
+                      (text (dsh-protocol--field 'text cell)))
                   (unless (and (integerp number) (>= number 1)
                                (> number previous) (<= number total)
                                (stringp text))
@@ -2917,15 +3012,15 @@ replacement (an empty old string means insertion, so OLD-TEXT is nil).
 Returns nil when the arguments are not a usable file mutation."
   (let ((args (dsh-protocol--tool-json args-raw)))
     (when args
-      (let ((path (dsh-protocol--field "file_path" args)))
+      (let ((path (dsh-protocol--field 'file_path args)))
         (when (and (stringp path) (not (string-empty-p (string-trim path))))
           (pcase name
             ("write"
-             (let ((content (dsh-protocol--field "content" args)))
+             (let ((content (dsh-protocol--field 'content args)))
                (when (stringp content) (list path nil content))))
             ("edit"
-             (let ((old (dsh-protocol--field "old_string" args))
-                   (new (dsh-protocol--field "new_string" args)))
+             (let ((old (dsh-protocol--field 'old_string args))
+                   (new (dsh-protocol--field 'new_string args)))
                (when (and (stringp old) (stringp new))
                  (list path (unless (string-empty-p old) old) new))))))))))
 
@@ -2934,16 +3029,16 @@ Returns nil when the arguments are not a usable file mutation."
 Mirrors dsh web's `narrowDiffs': any malformed hunk invalidates the whole
 payload, and an empty array is no hunk list (the caller then keeps the
 argument-derived diff for a `write' and the generic ioCard for an `edit')."
-  (let ((raw (and (listp meta) (dsh-protocol--field "diffs" meta))))
+  (let ((raw (and (listp meta) (dsh-protocol--field 'diffs meta))))
     (when (and (vectorp raw) (> (length raw) 0))
       (catch 'bad
         (let (out)
           (dotimes (i (length raw))
             (let ((hunk (aref raw i)))
               (unless (listp hunk) (throw 'bad nil))
-              (let ((path (dsh-protocol--field "path" hunk))
-                    (old (dsh-protocol--field "oldText" hunk))
-                    (new (dsh-protocol--field "newText" hunk)))
+              (let ((path (dsh-protocol--field 'path hunk))
+                    (old (dsh-protocol--field 'oldText hunk))
+                    (new (dsh-protocol--field 'newText hunk)))
                 (unless (and (stringp path)
                              (or (null old) (stringp old))
                              (stringp new))
@@ -2975,7 +3070,7 @@ instead of signalling."
                                        (not (string-empty-p text))))))
                    question)))
              (dsh-protocol--objects
-              (dsh-protocol--field "questions" parsed)))))))
+              (dsh-protocol--field 'questions parsed)))))))
 
 (defun dsh-protocol-ask-answers--from-alist (text)
   "Decode an `ask_user_question' result TEXT into (ID SELECTED CUSTOM) cells.
@@ -2985,16 +3080,16 @@ document — an error message or an empty result — so the card renders its
 questions unanswered."
   (let* ((parsed (dsh-protocol--tool-json text))
          (answers (and parsed (dsh-protocol--objects
-                               (dsh-protocol--field "answers" parsed)))))
+                               (dsh-protocol--field 'answers parsed)))))
     (when answers
       (mapcar
        (lambda (answer)
-         (list (dsh-protocol--field "id" answer)
+         (list (dsh-protocol--field 'id answer)
                (delq nil
                      (mapcar (lambda (label) (and (stringp label) label))
                              (dsh-protocol--list
-                              (dsh-protocol--field "selected" answer))))
-               (let ((custom (dsh-protocol--field "custom" answer)))
+                              (dsh-protocol--field 'selected answer))))
+               (let ((custom (dsh-protocol--field 'custom answer)))
                  (and (stringp custom)
                       (not (string-empty-p custom))
                       custom))))
@@ -3009,7 +3104,7 @@ must say so.  Mirrors the host's own `isPendingResult'."
   (let ((parsed (and (stringp text) (dsh-protocol--tool-json text))))
     (and (listp parsed)
          (eq t (dsh-protocol--boolean
-                (dsh-protocol--field "pending" parsed))))))
+                (dsh-protocol--field 'pending parsed))))))
 
 (defun dsh-protocol-goal-result--from-alist (text)
   "Decode goal tool result TEXT into (GOAL . CLEARED-P), or nil.
@@ -3020,7 +3115,7 @@ the empty answer, and an unrecognized document yields nil so the caller keeps
 the generic ioCard."
   (when (and (stringp text) (not (string-empty-p (string-trim text))))
     (let ((parsed (dsh-protocol--tool-json text)))
-      (when-let* ((cell (and parsed (assoc 'goal parsed))))
+      (when-let* ((cell (and parsed (assq 'goal parsed))))
         (if (null (cdr cell))
             (cons nil t)
           (when-let* ((goal (dsh-protocol-goal-tool--from-alist parsed)))
@@ -3030,10 +3125,10 @@ the generic ioCard."
                (:constructor dsh-protocol-read-file--from-alist
                              (args-raw meta &aux
                                        (args (dsh-protocol--tool-json args-raw))
-                                       (path (dsh-protocol--field "file_path" args))
-                                       (offset (dsh-protocol--field "offset" meta))
-                                       (total (dsh-protocol--field "totalLines" meta))
-                                       (language (dsh-protocol--field "lang" meta))
+                                       (path (dsh-protocol--field 'file_path args))
+                                       (offset (dsh-protocol--field 'offset meta))
+                                       (total (dsh-protocol--field 'totalLines meta))
+                                       (language (dsh-protocol--field 'lang meta))
                                        (lines (dsh-protocol-read-lines--from-alist
                                                meta offset)))))
   "Decoded read arguments and numbered result lines."
@@ -3048,14 +3143,14 @@ RAW is the original argument text, for cards that fall back to it."
 (defun dsh-protocol-tool-arguments--from-alist (text &optional name variant)
   "Decode tool argument TEXT, selecting summary fields for NAME and VARIANT."
   (let* ((object (dsh-protocol--tool-json text))
-         (priorities '(("bash" . ("description" "command"))
-                       ("read" . ("path" "file_path" "url"))
-                       ("search" . ("query" "pattern" "url"))
-                       ("write" . ("path" "file_path"))
-                       ("edit" . ("path" "file_path"))
-                       ("code" . ("description"))
-                       ("job_output" . ("job_id"))
-                       ("job_kill" . ("job_id"))
+         (priorities '(("bash" description command)
+                       ("read" path file_path url)
+                       ("search" query pattern url)
+                       ("write" path file_path)
+                       ("edit" path file_path)
+                       ("code" description)
+                       ("job_output" job_id)
+                       ("job_kill" job_id)
                        ("others")))
          (keys (cdr (or (assoc name priorities) (assoc variant priorities))))
          (summary
@@ -3070,16 +3165,16 @@ RAW is the original argument text, for cards that fall back to it."
     (dsh-protocol--make-tool-arguments
      :object object
      :raw text
-     :command (or (dsh-protocol--field "command" object)
-                  (dsh-protocol--field "code" object))
+     :command (or (dsh-protocol--field 'command object)
+                  (dsh-protocol--field 'code object))
      :summary summary
      :paths (cl-loop for file in (dsh-protocol--list
-                                  (dsh-protocol--field "files" object))
-                     for path = (dsh-protocol--field "path" file)
+                                  (dsh-protocol--field 'files object))
+                     for path = (dsh-protocol--field 'path file)
                      when (and (stringp path) (not (string-empty-p path)))
                      collect path)
-     :objective (dsh-protocol--field "objective" object)
-     :action (dsh-protocol--field "action" object))))
+     :objective (dsh-protocol--field 'objective object)
+     :action (dsh-protocol--field 'action object))))
 
 (cl-defun dsh-protocol-rpc-result--from-alist (response &key direct-p)
   "Decode RESPONSE into (OK-P . VALUE-OR-ERROR).

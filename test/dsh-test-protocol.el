@@ -1198,7 +1198,19 @@
                          `((request . ((requestId . "request-2") (sessionId . "s")
                                        (mode . ,mode) (content . ,expected-content)
                                        (clientTimeZone . "UTC"))))))
-          (should (equal (dsh-protocol-write-json args) json)))))))
+          (should (equal (dsh-protocol-write-json args) json))))))
+  ;; Raw list content from an older caller is normalized to an array too.
+  (let* ((content '(((type . "text") (text . "caption"))))
+         (request (cdr (assq 'request
+                             (dsh-protocol-session-prompt-request
+                              "s" "request-3" "queue" content "UTC"))))
+         (wire (cdr (assq 'content request))))
+    (should (equal wire [((type . "text") (text . "caption"))]))
+    (should-not (eq wire content))
+    (should (equal (dsh-protocol-write-json request)
+                   (concat "{\"requestId\":\"request-3\",\"sessionId\":\"s\","
+                           "\"mode\":\"queue\",\"content\":[{\"type\":\"text\","
+                           "\"text\":\"caption\"}],\"clientTimeZone\":\"UTC\"}")))))
 
 (ert-deftest dsh-emacs-test-protocol-outbound-queue-action-contracts ()
   :tags '(dsh-unit)
@@ -1390,8 +1402,14 @@
                   ([] "" "{\"id\":\"q\",\"selected\":[],\"custom\":\"\"}")
                   ([] "Other" "{\"id\":\"q\",\"selected\":[],\"custom\":\"Other\"}")))
     (pcase-let* ((`(,selected ,custom ,json) case)
-                 (answer (dsh-protocol-question-answer-request "q" selected custom)))
-      (should (eq (cdr (assq 'selected answer)) selected))
+                 (answer (dsh-protocol-question-answer-request "q" selected custom))
+                 (wire (cdr (assq 'selected answer))))
+      ;; Non-empty list labels are copied into a JSON array; nil stays null
+      ;; and vectors pass through unchanged.
+      (should (equal wire (cond ((vectorp selected) selected)
+                                ((consp selected) (vconcat selected))
+                                (t selected))))
+      (should-not (and (consp selected) (eq wire selected)))
       (should (equal (dsh-protocol-write-json answer) json)))))
 
 (ert-deftest dsh-emacs-test-protocol-outbound-interaction-outcomes ()
@@ -1418,16 +1436,22 @@
                  ((id . "q2") (selected . []) (custom . "Other"))))
          (json (concat "[{\"id\":\"q1\",\"selected\":[\"B\",\"A\"]},"
                        "{\"id\":\"q2\",\"selected\":[],\"custom\":\"Other\"}]")))
-    (dolist (answers (list rows (vconcat rows)))
-      (let ((outcome (dsh-protocol-question-result-outcome answers))
-            (late (dsh-protocol-question-late-answer-request "s" "call" answers)))
-        (should (eq (cdr (assq 'answers (cdr (assq 'value outcome)))) answers))
-        (should (eq (cdr (assq 'answers (cdr (assq 'answer late)))) answers))
-        (should (equal (dsh-protocol-write-json outcome)
-                       (concat "{\"kind\":\"result\",\"value\":{\"answers\":" json "}}")))
-        (should (equal (dsh-protocol-write-json late)
-                       (concat "{\"agentId\":\"s\",\"callId\":\"call\","
-                               "\"answer\":{\"answers\":" json "}}")))))))
+    (let ((batch (vconcat
+                  '(((id . "q1") (selected . ["B" "A"]))
+                    ((id . "q2") (selected . []) (custom . "Other"))))))
+      (dolist (answers (list rows (vconcat rows)))
+        (let ((outcome (dsh-protocol-question-result-outcome answers))
+              (late (dsh-protocol-question-late-answer-request "s" "call" answers)))
+          ;; Both the batch and each answer's labels are new JSON-array
+          ;; vectors; the caller's alist or vector shape is left untouched.
+          (should (equal (cdr (assq 'answers (cdr (assq 'value outcome)))) batch))
+          (should (equal (cdr (assq 'answers (cdr (assq 'answer late)))) batch))
+          (should-not (eq (cdr (assq 'answers (cdr (assq 'value outcome)))) answers))
+          (should (equal (dsh-protocol-write-json outcome)
+                         (concat "{\"kind\":\"result\",\"value\":{\"answers\":" json "}}")))
+          (should (equal (dsh-protocol-write-json late)
+                         (concat "{\"agentId\":\"s\",\"callId\":\"call\","
+                                 "\"answer\":{\"answers\":" json "}}"))))))))
 
 (ert-deftest dsh-emacs-test-protocol-outbound-image-descriptor ()
   :tags '(dsh-unit)
@@ -1584,6 +1608,165 @@
     (should summary)
     (should-not (dsh-protocol-changed-file-binary
                  (car (dsh-protocol-workspace-changes-summary-files summary))))))
+
+(ert-deftest dsh-emacs-test-protocol-field-symbol-key-fast-path ()
+  :tags '(dsh-unit)
+  (let* ((wire (dsh-protocol-read-json
+                (concat "{\"type\":\"event\",\"seq\":7,\"value\":null,"
+                        "\"nested\":{\"ok\":true}}")))
+         (orig-assoc (symbol-function 'assoc))
+         (orig-intern (symbol-function 'intern))
+         (assoc-calls 0)
+         (intern-calls 0))
+    (cl-letf (((symbol-function 'assoc)
+               (lambda (&rest args)
+                 (setq assoc-calls (1+ assoc-calls))
+                 (apply orig-assoc args)))
+              ((symbol-function 'intern)
+               (lambda (&rest args)
+                 (setq intern-calls (1+ intern-calls))
+                 (apply orig-intern args))))
+      ;; Decoded wire keys are symbols: hits and misses are one assq each,
+      ;; with no interning and no string-key assoc pass.
+      (should (equal "event" (dsh-protocol--field 'type wire)))
+      (should (= 7 (dsh-protocol--field 'seq wire)))
+      (should (eq t (dsh-protocol--field 'ok
+                                         (dsh-protocol--field 'nested wire))))
+      (should-not (dsh-protocol--field 'missing wire))
+      ;; A present null is indistinguishable from absence here.
+      (should-not (dsh-protocol--field 'value wire))
+      ;; String-key callers intern once and share the assq path.
+      (should (equal "event" (dsh-protocol--field "type" wire)))
+      (should-not (dsh-protocol--field "missing" wire))
+      (should (= 2 intern-calls))
+      (should (zerop assoc-calls))
+      (should-not (dsh-protocol--field 'type nil)))))
+
+(ert-deftest dsh-emacs-test-protocol-field-legacy-string-key-alist ()
+  :tags '(dsh-unit)
+  (let ((orig-assoc (symbol-function 'assoc))
+        (assoc-calls 0))
+    (cl-letf (((symbol-function 'assoc)
+               (lambda (&rest args)
+                 (setq assoc-calls (1+ assoc-calls))
+                 (apply orig-assoc args))))
+      (let ((legacy '(("type" . "event") ("seq" . 7)
+                      ("nested" . (("ok" . t))))))
+        ;; Symbol keys still decode a legacy string-keyed object in one scan.
+        (should (equal "event" (dsh-protocol--field 'type legacy)))
+        (should (= 1 assoc-calls))
+        (setq assoc-calls 0)
+        (should (= 7 (dsh-protocol--field "seq" legacy)))
+        (should (= 1 assoc-calls))
+        (setq assoc-calls 0)
+        (should (eq t (dsh-protocol--field
+                       'ok (dsh-protocol--field 'nested legacy))))
+        (should (= 2 assoc-calls))
+        (setq assoc-calls 0)
+        (should-not (dsh-protocol--field 'missing legacy))
+        (should (= 1 assoc-calls)))
+      ;; Vector-of-cells alists keep matching both key spellings.
+      (should (equal "vector"
+                     (dsh-protocol--field 'type (vector '(type . "vector")))))
+      (should (equal "strings"
+                     (dsh-protocol--field "type"
+                                          (vector '("type" . "strings")))))
+      (should-not (dsh-protocol--field
+                   'missing (vector '(type . "vector"))))
+      (should-not (dsh-protocol--field 'type '((other . "x"))))
+      (should-not (dsh-protocol--field 'type 7))
+      (should-not (dsh-protocol--field 'type "not-an-object")))))
+
+(ert-deftest dsh-emacs-test-protocol-write-json-native-path ()
+  :tags '(dsh-unit)
+  (let ((value '((type . "client-request") (rpcId . "r1")
+                 (flag . :json-false) (ok . t) (nothing . nil)
+                 (numbers . [0 1 -2 3.5])
+                 (strings . ["a\"b" "line\nbreak"])
+                 (nested . ((empty . []) (args . ((x . "plain")))))))
+        (expected (concat "{\"type\":\"client-request\",\"rpcId\":\"r1\","
+                          "\"flag\":false,\"ok\":true,\"nothing\":null,"
+                          "\"numbers\":[0,1,-2,3.5],"
+                          "\"strings\":[\"a\\\"b\",\"line\\nbreak\"],"
+                          "\"nested\":{\"empty\":[],\"args\":{\"x\":\"plain\"}}}")))
+    (should (equal (dsh-protocol-write-json value) expected))
+    (should (equal (dsh-protocol-write-json (make-hash-table)) "{}"))
+    (should (equal (dsh-protocol-write-json nil) "null"))
+    (should (equal (dsh-protocol-write-json []) "[]"))
+    (skip-unless (and (fboundp 'json-serialize)
+                      (fboundp 'json-available-p)
+                      (json-available-p)))
+    (cl-letf (((symbol-function 'json-encode)
+               (lambda (&rest _)
+                 (error "write-json used the json-encode fallback"))))
+      (should (equal (dsh-protocol-write-json value) expected))
+      (should (equal (decode-coding-string
+                      (dsh-protocol-write-json '((text . "中文")))
+                      'utf-8)
+                     "{\"text\":\"中文\"}")))))
+
+(ert-deftest dsh-emacs-test-protocol-question-encoders-native-json ()
+  :tags '(dsh-unit)
+  (skip-unless (and (fboundp 'json-serialize)
+                    (fboundp 'json-available-p)
+                    (json-available-p)))
+  (cl-letf (((symbol-function 'json-encode)
+             (lambda (&rest _)
+               (error "question encoder used the json-encode fallback"))))
+    (let* ((answer (dsh-protocol-question-answer-request "q1" '("B" "A")))
+           (answers '(((id . "q1") (selected . ("B" "A")))
+                      ((id . "q2") (selected . []) (custom . "Other"))))
+           (outcome (dsh-protocol-question-result-outcome answers))
+           (late (dsh-protocol-question-late-answer-request
+                  "sess" "call" answers))
+           (batch-json (concat "[{\"id\":\"q1\",\"selected\":[\"B\",\"A\"]},"
+                               "{\"id\":\"q2\",\"selected\":[],"
+                               "\"custom\":\"Other\"}]")))
+      (should (equal (cdr (assq 'selected answer)) ["B" "A"]))
+      (should (equal (dsh-protocol-write-json answer)
+                     "{\"id\":\"q1\",\"selected\":[\"B\",\"A\"]}"))
+      (should (vectorp (cdr (assq 'answers (cdr (assq 'value outcome))))))
+      (should (vectorp (cdr (assq 'answers (cdr (assq 'answer late))))))
+      (should (equal (dsh-protocol-write-json outcome)
+                     (concat "{\"kind\":\"result\",\"value\":{\"answers\":"
+                             batch-json "}}")))
+      (should (equal (dsh-protocol-write-json late)
+                     (concat "{\"agentId\":\"sess\",\"callId\":\"call\","
+                             "\"answer\":{\"answers\":" batch-json "}}")))
+      ;; Nested list labels in a raw batch are normalized too.
+      (should (equal (dsh-protocol-write-json
+                      (dsh-protocol-question-result-outcome
+                       '(((id . "q") (selected . ("X"))))))
+                     (concat "{\"kind\":\"result\",\"value\":{\"answers\":["
+                             "{\"id\":\"q\",\"selected\":[\"X\"]}]}}")))
+      ;; Null is still null; absent answer arrays do not become [].
+      (should (equal (dsh-protocol-question-answers-json nil)
+                     "{\"answers\":null}"))
+      (should (equal (dsh-protocol-write-json
+                      (dsh-protocol-question-answer-request "q" nil))
+                     "{\"id\":\"q\",\"selected\":null}"))
+      (let* ((struct (dsh-protocol-question-answer--from-alist
+                      '((id . "q1") (selected . ["B" "A"]))))
+             (json (dsh-protocol-question-answers-json (list struct))))
+        (should (equal json
+                       (concat "{\"answers\":[{\"id\":\"q1\","
+                               "\"selected\":[\"B\",\"A\"]}]}")))))))
+
+(ert-deftest dsh-emacs-test-protocol-read-json-raw-unibyte-utf8 ()
+  :tags '(dsh-unit)
+  (let* ((json "{\"text\":\"你好😊\",\"nested\":[\"中文\"]}")
+         (raw (string-as-unibyte (encode-coding-string json 'utf-8)))
+         (expected '((text . "你好😊") (nested . ["中文"]))))
+    (ert-info ((format "%s" "raw-unibyte-utf8-decodes-correctly"))
+      (should-not (multibyte-string-p raw))
+      (should (equal (dsh-protocol-read-json raw) expected)))
+    ;; When native JSON accepts raw bytes, no intermediate UTF-8 decode copy
+    ;; may run on the hot path.
+    (when dsh-protocol--native-json-accepts-unibyte-utf8-p
+      (cl-letf (((symbol-function 'decode-coding-string)
+                 (lambda (&rest _)
+                   (error "raw JSON payload was decoded before parsing"))))
+        (should (equal (dsh-protocol-read-json raw) expected))))))
 
 (provide 'dsh-test-protocol)
 ;;; dsh-test-protocol.el ends here

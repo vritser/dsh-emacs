@@ -167,6 +167,18 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Handle large snapshots, bursts and uploads with less copying.** WebSocket
+  frame input accumulates chunks and joins them only when a frame is complete,
+  pending message dispatch appends in constant time, and HTTP responses are
+  parsed without deleting headers or rewriting the response buffer. Protocol
+  field lookups use decoded symbol keys directly, question answers normalize
+  to JSON arrays, and JSON serialization uses native `json-serialize` when
+  Emacs provides it. Unibyte WebSocket payloads and HTTP bodies go to the
+  native JSON reader as raw UTF-8 when it accepts them, skipping an
+  intermediate decode copy. Large `session/follow` / `session/control`
+  frames, backpressured event bursts and multi-megabyte base64 uploads spend
+  substantially less time copying, decoding and encoding data.
+
 - **Move up and down from the start of each transcript line.** `Up` /
   `Down` and `C-p` / `C-n` in a chat buffer now land at the beginning of
   the target visual row instead of preserving a column at the line end,

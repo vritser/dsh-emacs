@@ -1842,5 +1842,107 @@ received, RESULT is FN's return value."
   (should (equal "no response" (dsh-emacs-rpc-error-text nil)))
   (should (equal "42" (dsh-emacs-rpc-error-text 42))))
 
+(ert-deftest dsh-emacs-test-server-response-decode-skips-headers-in-place ()
+  :tags '(dsh-unit)
+  (dolist (newline '("\n" "\r\n"))
+    (dolist (multibyte '(nil t))
+      (dolist (case '(("{\"value\":\"中文 😊\"}" . "中文 😊")
+                      ("{\"value\":\"line1\\nline2\\t\\\"quoted\\\" 中文 😊\"}"
+                       . "line1\nline2\t\"quoted\" 中文 😊")
+                      ("{\"value\":\"  spaced  \"}" . "  spaced  ")
+                      ("{\"value\":\"\"}" . "")))
+        (let* ((body (car case))
+               (expected (cdr case))
+               (response (concat "HTTP/1.1 200 OK" newline
+                                 "Content-Type: application/json" newline
+                                 "X-Trace: abc123" newline newline body))
+               (original (if multibyte response
+                           (encode-coding-string response 'utf-8)))
+               (buf (generate-new-buffer " *dsh-decode-in-place-test*")))
+          (unwind-protect
+              (with-current-buffer buf
+                (unless multibyte (set-buffer-multibyte nil))
+                (insert original)
+                (dsh-emacs--goto-response-body)
+                (let ((decoded (dsh-emacs--decode-response-body)))
+                  (should (equal (cdr (assq 'value decoded)) expected))
+                  (should (= (length decoded) 1))
+                  (should (equal (buffer-string) original))
+                  (should (eq enable-multibyte-characters multibyte))
+                  (should-not (buffer-narrowed-p))))
+            (kill-buffer buf)))))))
+
+(ert-deftest dsh-emacs-test-server-rpc-response-preserves-large-body ()
+  :tags '(dsh-unit)
+  (let ((payload (concat (make-string (* 128 1024) ?x) " 中文 😊 tail")))
+    (dolist (newline '("\n" "\r\n"))
+      (dolist (multibyte '(nil t))
+        (let* ((body (concat "{\"result\":{\"ok\":true,\"value\":\""
+                             payload "\"}}"))
+               (response (concat "HTTP/1.1 200 OK" newline
+                                 "Content-Type: application/json" newline
+                                 "Content-Length: " (number-to-string (length body))
+                                 newline newline body))
+               (dsh-emacs-base-url "http://rpc.example:3080")
+               (response-buffer nil))
+          (unwind-protect
+              (cl-letf (((symbol-function 'dsh-emacs--server-auth-header) #'ignore)
+                        ((symbol-function 'url-retrieve-synchronously)
+                         (lambda (&rest _)
+                           (setq response-buffer
+                                 (generate-new-buffer " *dsh-large-response-test*"))
+                           (with-current-buffer response-buffer
+                             (unless multibyte (set-buffer-multibyte nil))
+                             (insert (if multibyte response
+                                       (encode-coding-string response 'utf-8))))
+                           response-buffer)))
+                (let ((result (dsh-emacs--rpc-request "test/read" nil)))
+                  (should (eq (car result) t))
+                  (should (equal (cdr result) payload))))
+            (when (buffer-live-p response-buffer)
+              (kill-buffer response-buffer))))))))
+
+(ert-deftest dsh-emacs-test-server-response-decode-reports-malformed-body ()
+  :tags '(dsh-unit)
+  (dolist (multibyte '(nil t))
+    (dolist (body '("" "{broken" "{\"value\":"))
+      (let* ((response (concat "HTTP/1.1 200 OK\nContent-Type: application/json\n\n"
+                               body))
+             (buf (generate-new-buffer " *dsh-decode-error-test*")))
+        (unwind-protect
+            (with-current-buffer buf
+              (unless multibyte (set-buffer-multibyte nil))
+              (insert (if multibyte response
+                        (encode-coding-string response 'utf-8)))
+              (let ((original (buffer-string))
+                    (expected (should-error (dsh-protocol-read-json body))))
+                (dsh-emacs--goto-response-body)
+                (should (equal (should-error (dsh-emacs--decode-response-body))
+                               expected))
+                (should (equal (buffer-string) original))
+                (should (eq enable-multibyte-characters multibyte))))
+          (kill-buffer buf))))))
+
+(ert-deftest dsh-emacs-test-server-response-decode-preserves-invalid-utf8 ()
+  :tags '(dsh-unit)
+  (let* ((body (unibyte-string 123 34 118 34 58 34 255 254 34 125))
+         (response (concat "HTTP/1.1 200 OK\nContent-Type: application/json\n\n"
+                           body))
+         (decoded (decode-coding-string body 'utf-8))
+         (expected (condition-case err
+                       (list 'ok (dsh-protocol-read-json decoded))
+                     (error (list 'error err)))))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert response)
+      (let ((original (buffer-string)))
+        (dsh-emacs--goto-response-body)
+        (let ((actual (condition-case err
+                          (list 'ok (dsh-emacs--decode-response-body))
+                        (error (list 'error err)))))
+          (should (equal actual expected)))
+        (should (equal (buffer-string) original))
+        (should-not enable-multibyte-characters)))))
+
 (provide 'dsh-test-server)
 ;;; dsh-test-server.el ends here

@@ -149,7 +149,7 @@
                                        (dsh-protocol-session-list-request))))
       (let* ((args '((request . ((enabled . t) (disabled . :json-false)
                                 (missing . nil) (empty . [])
-                                (labels . ("first" "second"))))))
+                                (labels . ["first" "second"])))))
              (json (funcall encode args))
              (wire (dsh-protocol-read-json json)))
         (should-not (string-match-p "\n" json))
@@ -157,8 +157,8 @@
                        '((request . ((enabled . t) (disabled . :json-false)
                                      (missing . nil) (empty . [])
                                      (labels . ["first" "second"])))))))
-      (let* ((answers '(((id . "q1") (selected . ("A" "B")))
-                        ((id . "q2") (selected . []) (custom . "Other"))))
+      (let* ((answers '[((id . "q1") (selected . ["A" "B"]))
+                        ((id . "q2") (selected . []) (custom . "Other"))])
              (wire (dsh-protocol-read-json
                     (funcall encode `((answer . ((answers . ,answers))))))))
         (should (equal (cdr (assq 'args (cdr (assq 'payload wire))))
@@ -308,7 +308,7 @@
     (insert (encode-coding-string "\"你好 😊\"" 'utf-8))
     (goto-char (point-min))
     (should (equal (dsh-emacs--decode-response-body) "你好 😊"))
-    (should enable-multibyte-characters)))
+    (should-not enable-multibyte-characters)))
 
 ;; --- Test 93f: http-error-hint gives auth guidance for 401 ---
 (ert-deftest dsh-emacs-test-rpc-http-error-hint-401-mentions-auth ()

@@ -501,7 +501,7 @@
     (cl-letf (((symbol-function 'completing-read-multiple)
                (lambda (&rest _) (or (pop reads) (error "Unexpected read")))))
       (ert-info ((format "%s" "question-choice-single-label"))
-        (should (equal '((id . "q1") (selected "Yes"))
+        (should (equal '((id . "q1") (selected . ["Yes"]))
                        (dsh-emacs--question-choice
                         '((id . "q1") (question . "Proceed?")
                           (options . (((label . "Yes")) ((label . "No"))))))))))))
@@ -513,11 +513,11 @@
     (cl-letf (((symbol-function 'completing-read-multiple)
                (lambda (&rest _) (or (pop reads) (error "Unexpected read")))))
       (ert-info ((format "%s" "question-choice-bare-number"))
-        (should (equal '((id . "q-number") (selected "Yes"))
+        (should (equal '((id . "q-number") (selected . ["Yes"]))
                        (dsh-emacs--question-choice
                         '((id . "q-number") (question . "Proceed?")
                           (options . (((label . "Yes")) ((label . "No"))))))))
-        (should (equal '((id . "q-number") (selected "No"))
+        (should (equal '((id . "q-number") (selected . ["No"]))
                        (dsh-emacs--question-choice
                         '((id . "q-number") (question . "Proceed?")
                           (options . (((label . "Yes")) ((label . "No"))))))))))))
@@ -532,7 +532,7 @@
     (cl-letf (((symbol-function 'completing-read-multiple)
                (lambda (&rest _) (or (pop reads) (error "Unexpected read")))))
       (ert-info ((format "%s" "question-choice-multi-follows-option-order"))
-        (should (equal '((id . "q2") (selected "Alpha" "Gamma"))
+        (should (equal '((id . "q2") (selected . ["Alpha" "Gamma"]))
                        (dsh-emacs--question-choice
                         '((id . "q2") (question . "Pick?") (multiSelect . t)
                           (options . (((label . "Alpha")) ((label . "Beta"))
@@ -819,10 +819,10 @@
         (should (= 2 option-reads))
         (should (equal '("preview-1" "preview-2" "preview-3")
                        (mapcar (lambda (answer) (cdr (assq 'id answer))) echoed)))
-        (should (equal '("UI")
+        (should (equal ["UI"]
                        (cdr (assq 'selected (nth 0 echoed)))))
-        (should (equal "Run scripts/verify.sh"
-                       (cadr (assq 'selected (nth 1 echoed)))))
+        (should (equal ["Run scripts/verify.sh"]
+                       (cdr (assq 'selected (nth 1 echoed)))))
         (should (equal "my own addition" (cdr (assq 'custom (nth 2 echoed)))))))))
 
 ;; Frame level: one question answered + one skipped -> answers cover the frame
@@ -833,7 +833,7 @@
     (cl-letf (((symbol-function 'completing-read-multiple)
                (lambda (&rest _) (pop picks))))
       (ert-info ((format "%s" "question-skip-covers-frame-with-empty-selected"))
-        (should (equal '(((id . "qa") (selected "Yes"))
+        (should (equal '(((id . "qa") (selected . ["Yes"]))
                          ((id . "qb") (selected . [])))
                        (dsh-emacs--collect-question-answers
                         '(((id . "qa") (question . "A?") (multiSelect . t)
@@ -881,8 +881,8 @@
                              (equal "rpc-q" (nth 1 r))
                              (equal '((kind . "result")
                                       (value . ((answers .
-                                                         (((id . "q1")
-                                                           (selected "Yes")))))))
+                                                         [((id . "q1")
+                                                           (selected . ["Yes"]))]))))
                                     (nth 2 r))))))
             ;; No tab is inserted any more: after the answer the buffer has no question card
             (let ((text (with-current-buffer chat (buffer-string))))
@@ -931,8 +931,8 @@
                 (should (equal "rpc-m" (nth 1 r)))
                 (should (equal '((kind . "result")
                                  (value . ((answers .
-                                                    (((id . "q1") (selected "Yes"))
-                                                     ((id . "q2") (selected "X")))))))
+                                                    [((id . "q1") (selected . ["Yes"]))
+                                                     ((id . "q2") (selected . ["X"]))]))))
                                (nth 2 r)))))
             ;; Still no card is inserted (pure minibuffer answering)
             (let ((text (with-current-buffer chat (buffer-string))))
@@ -1129,15 +1129,15 @@
                 (should (equal (list "rpc-a"
                                      '((kind . "result")
                                        (value . ((answers .
-                                                          (((id . "qa")
-                                                            (selected "Yes"))))))))
+                                                          [((id . "qa")
+                                                            (selected . ["Yes"]))])))))
                                r1)))
               (ert-info ((format "%s" "question-queue-serial-second"))
                 (should (equal (list "rpc-b"
                                      '((kind . "result")
                                        (value . ((answers .
-                                                          (((id . "qb")
-                                                            (selected "Only"))))))))
+                                                          [((id . "qb")
+                                                            (selected . ["Only"]))])))))
                                r2))))
             ;; Every prompt in the serial queue carries the Question N/M frame and its
             ;; question text
@@ -2607,10 +2607,10 @@
                 '(("userQuestions/answer"
                    (agentId . "sess-uq")
                    (callId . "c1")
-                   (answer . ((answers . (((id . "q1") (selected . ("A" "B")))
+                   (answer . ((answers . [((id . "q1") (selected . ["A" "B"]))
                                           ((id . "q2") (selected . [])
                                            (custom . "my note"))
-                                          ((id . "q3") (selected . []))))))))))))))
+                                          ((id . "q3") (selected . []))])))))))))))
 
 (ert-deftest dsh-emacs-test-questions-answer-question-reports-without-continued-call ()
   :tags '(dsh-unit)

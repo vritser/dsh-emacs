@@ -912,21 +912,27 @@ to prompt again."
   "Generate a unique RPC request id."
   (format "emacs-%d-%d" (random 999999) (truncate (float-time))))
 
-(defun dsh-emacs--decode-response-body ()
-  "Read the current HTTP JSON body after the caller has removed its headers.
-Normalize a unibyte body to UTF-8 before passing it to the protocol reader.
-`url-retrieve' may leave JSON unibyte when the server omits a charset;
-parsing those bytes directly corrupts non-ASCII text.  Return raw decoded
-JSON; the caller chooses the RPC or upload envelope interpretation."
-  (unless enable-multibyte-characters
-    (let ((body (decode-coding-string
-                 (buffer-substring (point) (point-max)) 'utf-8)))
-      (delete-region (point) (point-max))
-      ;; Switch the response buffer before inserting decoded multibyte text.
-      (set-buffer-multibyte t)
-      (insert body)))
+(defun dsh-emacs--goto-response-body ()
+  "Move point to the JSON body after the HTTP response headers.
+Accept LF and CRLF header lines without modifying the response buffer."
   (goto-char (point-min))
-  (dsh-protocol-read-json))
+  (while (and (not (eobp))
+              (progn (skip-chars-forward "^\r\n")
+                     (not (looking-at "\r?\n\r?\n"))))
+    (forward-line 1))
+  (skip-chars-forward "\r\n"))
+
+(defun dsh-emacs--decode-response-body ()
+  "Read the current HTTP JSON body from point without modifying the buffer.
+A unibyte body is handed to the protocol reader as raw UTF-8 bytes; the
+reader decodes them only when native JSON cannot parse raw bytes directly.
+`url-retrieve' may leave JSON unibyte when the server omits a charset, so
+those bytes must never go to the Lisp reader undecoded.  Return raw JSON;
+the caller chooses the RPC or upload envelope interpretation."
+  (if enable-multibyte-characters
+      (dsh-protocol-read-json)
+    (dsh-protocol-read-json
+     (buffer-substring-no-properties (point) (point-max)))))
 
 (defvar url-http-response-status)
 
@@ -965,9 +971,7 @@ an expired caller is rejected before authentication or sending."
                        (when-let* ((status (bound-and-true-p url-http-response-status))
                                    ((>= status 400)))
                          (signal 'error (list 'http status)))
-                       (goto-char (point-min))
-                       (re-search-forward "^$")
-                       (delete-region (point) (point-min))
+                       (dsh-emacs--goto-response-body)
                        (dsh-protocol-rpc-result--from-alist
                         (dsh-emacs--decode-response-body)))
                    (kill-buffer buf))))
@@ -1081,9 +1085,7 @@ pending writes block disconnect.  Stop alone still settles expired responses."
                     (t
                      (condition-case problem
                          (progn
-                           (goto-char (point-min))
-                           (re-search-forward "^$")
-                           (delete-region (point) (point-min))
+                           (dsh-emacs--goto-response-body)
                            (setq value (dsh-emacs--decode-response-body)))
                        (error (message "HTTP POST response error: %s"
                                        (error-message-string problem))))))
@@ -1146,9 +1148,7 @@ response is dropped when the connection changed."
                     (t
                      (condition-case problem
                          (progn
-                           (goto-char (point-min))
-                           (re-search-forward "^$")
-                           (delete-region (point) (point-min))
+                           (dsh-emacs--goto-response-body)
                            (setq value (dsh-emacs--decode-response-body)))
                        (error
                         (message "HTTP GET response error: %s"

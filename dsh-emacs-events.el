@@ -589,7 +589,10 @@ handlers on the process so the owner can retry cleanup."
         (progn
           (dsh-emacs-events--cancel-read-timer process)
           (dsh-emacs-events--cancel-dispatch process)
-          (dolist (property '(dsh-emacs-event-input dsh-emacs-event-fragment
+          (dolist (property '(dsh-emacs-event-input dsh-emacs-event-input-head
+                                                    dsh-emacs-event-input-tail
+                                                    dsh-emacs-event-input-size
+                                                    dsh-emacs-event-fragment
                                                     dsh-emacs-event-ready dsh-emacs-follow-stream-id
                                                     dsh-emacs-host-ws-stream-id dsh-emacs-inboxes))
             (process-put process property nil))
@@ -927,13 +930,31 @@ Waterfall prompts check this so they open outside the dispatcher: a reader
 started here would keep the dispatcher from consuming the host's `cancel'
 frame (sent when another client answers) until the local user acted.")
 
+(defun dsh-emacs-events--enqueue-messages (process messages)
+  "Append MESSAGES to PROCESS's pending dispatch queue in O(1) per append.
+The queue head stays in `dsh-emacs-event-messages' and the last cons is
+cached in `dsh-emacs-event-messages-tail' so bursty backpressure never
+rescans or copies the pending list."
+  (when messages
+    (let* ((head (process-get process 'dsh-emacs-event-messages))
+           (tail (process-get process 'dsh-emacs-event-messages-tail)))
+      (unless head
+        (setq tail nil))
+      (when (and head (not (and (consp tail) (null (cdr tail)))))
+        (setq tail (last head)))
+      (if tail
+          (setcdr tail messages)
+        (process-put process 'dsh-emacs-event-messages messages))
+      (process-put process 'dsh-emacs-event-messages-tail (last messages)))))
+
 (defun dsh-emacs-events--cancel-dispatch (process)
   "Cancel queued business messages and continuation for PROCESS."
   (when (processp process)
     (when-let* ((timer (process-get process 'dsh-emacs-event-dispatch-timer)))
       (cancel-timer timer))
     (process-put process 'dsh-emacs-event-dispatch-timer nil)
-    (process-put process 'dsh-emacs-event-messages nil)))
+    (process-put process 'dsh-emacs-event-messages nil)
+    (process-put process 'dsh-emacs-event-messages-tail nil)))
 
 (defun dsh-emacs-events--resume-dispatch (process)
   "Resume queued business messages for a still-live PROCESS."
@@ -968,6 +989,8 @@ deadline when more input arrives."
                                                'dsh-emacs-event-messages)))
                   ;; Remove the message before dispatch can reenter the filter.
                   (process-put process 'dsh-emacs-event-messages (cdr queue))
+                  (when (null (cdr queue))
+                    (process-put process 'dsh-emacs-event-messages-tail nil))
                   (if (= (caar queue) 8)
                       (progn
                         (dsh-emacs-events--cancel-dispatch process)
@@ -986,6 +1009,125 @@ deadline when more input arrives."
                        (run-at-time 0.001 nil
                                     #'dsh-emacs-events--resume-dispatch
                                     process)))))))
+
+(defun dsh-emacs-events--queue-input-chunk (process chunk)
+  "Append unibyte CHUNK to PROCESS's pending frame-input queue in O(1)."
+  (when (> (length chunk) 0)
+    (let ((cell (list chunk))
+          (tail (process-get process 'dsh-emacs-event-input-tail)))
+      (if tail
+          (setcdr tail cell)
+        (process-put process 'dsh-emacs-event-input-head cell))
+      (process-put process 'dsh-emacs-event-input-tail cell)
+      (process-put process 'dsh-emacs-event-input-size
+                   (+ (or (process-get process 'dsh-emacs-event-input-size) 0)
+                      (length chunk))))))
+
+(defun dsh-emacs-events--harvest-event-input (process)
+  "Move PROCESS's legacy `dsh-emacs-event-input' string into its chunk queue."
+  (let ((legacy (process-get process 'dsh-emacs-event-input)))
+    (when (stringp legacy)
+      (when (> (length legacy) 0)
+        (dsh-emacs-events--queue-input-chunk process legacy))
+      (process-put process 'dsh-emacs-event-input nil))))
+
+(defun dsh-emacs-events--input-prefix (process limit)
+  "Return up to LIMIT leading bytes of PROCESS's queued input as a string."
+  (let ((parts (process-get process 'dsh-emacs-event-input-head))
+        (remaining limit)
+        out)
+    (while (and parts (> remaining 0))
+      (let* ((chunk (car parts))
+             (take (min remaining (length chunk))))
+        (push (if (= take (length chunk))
+                  chunk
+                (substring chunk 0 take))
+              out)
+        (setq remaining (- remaining take)
+              parts (cdr parts))))
+    (apply #'concat (nreverse out))))
+
+(defun dsh-emacs-events--frame-total-length (prefix)
+  "Return the total byte length of the WebSocket frame header in PREFIX.
+Return nil while the header itself is incomplete."
+  (let ((length (length prefix)))
+    (when (>= length 2)
+      (let* ((second (aref prefix 1))
+             (masked (/= 0 (logand second 128)))
+             (size (logand second 127))
+             (offset 2)
+             (header-end nil))
+        (cond
+         ((< size 126)
+          (setq header-end offset))
+         ((= size 126)
+          (when (>= length (+ offset 2))
+            (setq size (+ (ash (aref prefix offset) 8)
+                          (aref prefix (1+ offset)))
+                  header-end (+ offset 2))))
+         ((and (= size 127) (>= length (+ offset 8)))
+          (setq size 0)
+          (dotimes (i 8)
+            (setq size (+ (ash size 8) (aref prefix (+ offset i)))))
+          (setq header-end (+ offset 8))))
+        (when header-end
+          (when masked (setq header-end (+ header-end 4)))
+          (when (>= length header-end)
+            (+ header-end size)))))))
+
+(defun dsh-emacs-events--complete-frame-available-p (process)
+  "Whether PROCESS's queued input contains at least one complete frame."
+  (let ((size (or (process-get process 'dsh-emacs-event-input-size) 0)))
+    (and (>= size 2)
+         (let ((needed (dsh-emacs-events--frame-total-length
+                        (dsh-emacs-events--input-prefix process 14))))
+           (and needed (>= size needed))))))
+
+(defun dsh-emacs-events--pending-input (process)
+  "Return all unparsed input bytes of PROCESS without consuming them."
+  (let ((legacy (process-get process 'dsh-emacs-event-input))
+        (chunks (process-get process 'dsh-emacs-event-input-head)))
+    (cond (chunks (if (null (cdr chunks))
+                      (car chunks)
+                    (apply #'concat chunks)))
+          ((stringp legacy) legacy)
+          (t ""))))
+
+(defun dsh-emacs-events--take-input (process)
+  "Remove and concatenate PROCESS's queued input chunks exactly once."
+  (let ((chunks (process-get process 'dsh-emacs-event-input-head)))
+    (process-put process 'dsh-emacs-event-input-head nil)
+    (process-put process 'dsh-emacs-event-input-tail nil)
+    (process-put process 'dsh-emacs-event-input-size 0)
+    (cond ((null chunks) "")
+          ((null (cdr chunks)) (car chunks))
+          (t (apply #'concat chunks)))))
+
+(defun dsh-emacs-events--reset-frame-input (process)
+  "Reset PROCESS's raw frame-input accumulator."
+  (process-put process 'dsh-emacs-event-input "")
+  (process-put process 'dsh-emacs-event-input-head nil)
+  (process-put process 'dsh-emacs-event-input-tail nil)
+  (process-put process 'dsh-emacs-event-input-size 0))
+
+(defun dsh-emacs-events--feed-frame-input (process chunk)
+  "Queue unibyte CHUNK for PROCESS and parse only once a frame is complete.
+A fresh CHUNK that already contains a complete first frame goes straight to
+the frame reader without allocating a chunk cell; only fragmented or
+backlogged input is accumulated in the chunk queue."
+  (dsh-emacs-events--harvest-event-input process)
+  (let ((needed (and (> (length chunk) 0)
+                     (null (process-get process 'dsh-emacs-event-input-head))
+                     (dsh-emacs-events--frame-total-length chunk))))
+    (if (and needed (>= (length chunk) needed))
+        (progn
+          (process-put process 'dsh-emacs-event-input chunk)
+          (dsh-emacs-events--consume-frames process))
+      (dsh-emacs-events--queue-input-chunk process chunk)
+      (when (dsh-emacs-events--complete-frame-available-p process)
+        (process-put process 'dsh-emacs-event-input
+                     (dsh-emacs-events--take-input process))
+        (dsh-emacs-events--consume-frames process)))))
 
 (defun dsh-emacs-events--consume-frames (process)
   "Decode buffered WebSocket frames, then dispatch a bounded message batch.
@@ -1025,8 +1167,7 @@ cannot hold its own connection's heartbeat behind a rendering backlog."
                         (if fin
                             (progn
                               (process-put process 'dsh-emacs-event-fragment nil)
-                              (push (cons 1 (decode-coding-string
-                                             (apply #'concat (nreverse fragment)) 'utf-8))
+                              (push (cons 1 (apply #'concat (nreverse fragment)))
                                     messages))
                           (process-put process 'dsh-emacs-event-fragment fragment))))))))
             (error
@@ -1036,12 +1177,13 @@ cannot hold its own connection's heartbeat behind a rendering backlog."
         ;; Teardown can run while replying to a control frame.  Its cleared
         ;; input and queues must stay cleared when this parser unwinds.
         (when (dsh-emacs-events--process-current-p process)
-          (process-put process 'dsh-emacs-event-input
-                       (substring (or (process-get process 'dsh-emacs-event-input) "")
-                                  offset))
-          (process-put process 'dsh-emacs-event-messages
-                       (nconc (process-get process 'dsh-emacs-event-messages)
-                              (nreverse messages))))
+          (let ((input (or (process-get process 'dsh-emacs-event-input) "")))
+            (process-put process 'dsh-emacs-event-input
+                         (cond ((zerop offset) input)
+                               ((>= offset (length input)) "")
+                               (t (substring input offset)))))
+          (when messages
+            (dsh-emacs-events--enqueue-messages process (nreverse messages))))
         (process-put process 'dsh-emacs-event-parsing nil)))
     (dsh-emacs-events--dispatch-pending process)))
 
@@ -1091,16 +1233,13 @@ No repeating timer is needed: a quiet socket stays normally readable."
                          (process-filter process))
             (set-process-filter process t))
           (with-current-buffer (process-buffer process)
-            (let ((input (concat (or (process-get process 'dsh-emacs-event-input) "")
-                                 (string-to-unibyte string))))
-              (if (process-get process 'dsh-emacs-event-ready)
-                  ;; Data is already past the handshake: buffer the raw bytes
-                  ;; and parse complete frames immediately so the live stream is
-                  ;; actually consumed.  (Frames must be parsed on EVERY chunk,
-                  ;; not just the one that happened to carry the handshake.)
-                  (progn
-                    (process-put process 'dsh-emacs-event-input input)
-                    (dsh-emacs-events--consume-frames process))
+            (if (process-get process 'dsh-emacs-event-ready)
+                ;; Data is already past the handshake: accumulate chunks without
+                ;; copying the pending tail and only join once a frame is whole.
+                (dsh-emacs-events--feed-frame-input
+                 process (string-to-unibyte string))
+              (let ((input (concat (or (process-get process 'dsh-emacs-event-input) "")
+                                   (string-to-unibyte string))))
                 (let ((header-end (string-match "\r\n\r\n" input)))
                   (when header-end
                     (if (string-match-p "\\`HTTP/[0-9.]+ 101" input)
@@ -1405,7 +1544,7 @@ reconnect is re-armed and another connect scheduled."
                            (buffer-local-value 'dsh-emacs--buffer-session chat))
               (process-put process 'dsh-emacs-follow-address
                            dsh-emacs--buffer-subagent)
-              (process-put process 'dsh-emacs-event-input "")
+              (dsh-emacs-events--reset-frame-input process)
               (process-put process 'dsh-emacs-event-ready nil)
               ;; Install the bytecode delegates, not the native subrs directly:
               ;; `:nowait' sockets whose filter is a native-compiled subr stop
@@ -2248,7 +2387,7 @@ contract as `dsh-emacs-events-connect'."
                   (set-process-coding-system process 'no-conversion
                                              'no-conversion)
                   (process-put process 'dsh-emacs-host-stream t)
-                  (process-put process 'dsh-emacs-event-input "")
+                  (dsh-emacs-events--reset-frame-input process)
                   (process-put process 'dsh-emacs-event-ready nil)
                   ;; Reuse the mux sentinel: it routes by the host-stream
                   ;; property to `dsh-emacs-events--host-lost', and the
