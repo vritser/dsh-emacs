@@ -58,8 +58,8 @@
         (should (equal replies
                        '(("owner" "event"
                           ((kind . "result")
-                           (value (answers ((id . "q") (selected . [])
-                                            (custom . "answer")))))))))
+                           (value (answers . [((id . "q") (selected . [])
+                                               (custom . "answer"))])))))))
         (should-not dsh-emacs--question-queue)
         (should-not (memq #'dsh-emacs--interaction-minibuffer-exit
                           minibuffer-exit-hook))))))

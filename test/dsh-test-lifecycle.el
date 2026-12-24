@@ -1281,6 +1281,7 @@
           ;; Set the list buffer to the session list and render once (freeze
           ;; the old state).
           (with-current-buffer list-buf
+            (setq major-mode 'dsh-emacs-session-mode)
             (let ((dsh-emacs--sessions dsh-emacs--sessions)
                   (dsh-emacs--workspaces nil)
                   (dsh-emacs--archived-sessions nil)

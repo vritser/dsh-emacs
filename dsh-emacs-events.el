@@ -26,6 +26,7 @@
 (require 'url-parse)
 (require 'xref)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
 (require 'dsh-emacs-subagent)
 (require 'dsh-emacs-interaction)
@@ -139,28 +140,14 @@ this window collapse into one trailing timer repaint.")
     (dsh-emacs-events--sentinel process event))
   "Bytecode alias of `dsh-emacs-events--sentinel', for `set-process-sentinel'.")
 
-;; Cross-file caches owned by dsh-emacs.el / dsh-emacs-session.el; declared
-;; here (not loaded values) so native-comp does not flag free variables while
-;; compiling this module ahead of the owner.  The bare `(defvar X)' form
-;; asserts existence without binding a default, so the owner's own defvar
-;; (e.g. `dsh-emacs--chat-buffers' as a hash table) is not shadowed by nil.
-(defvar dsh-emacs--sessions)
 (defvar dsh-emacs--chat-buffers)
-(defvar dsh-emacs--current-session)
 (defvar dsh-emacs--sessions-buffer)
-(defvar dsh-emacs--workspaces)
-(defvar dsh-emacs--archived-sessions)
-(defvar dsh-emacs--pinned-sessions)
+(defvar dsh-emacs--input-history-by-session)
 ;; Owned by dsh-emacs-render.el (`defvar-local', default 0); the dispatch
 ;; seq gate reads it without loading order guarantees.
 (defvar dsh-emacs--anchor-seq)
 (defvar dsh-emacs--history-earliest-seq)
-;; Cross-file free variables read under boundp guards: `dsh-emacs-base-url'
-;; is a defcustom in dsh-emacs.el, `dsh-emacs--buffer-session' its
-;; buffer-local session state.  Declare-only forms — the real definitions
-;; own the values.
 (defvar dsh-emacs-base-url)
-(defvar dsh-emacs--buffer-session)
 (defvar dsh-emacs--buffer-subagent)
 (defvar dsh-emacs--subagent-departure)
 ;; Owned by dsh-emacs-interaction.el (`defvar-local'); projection consumers
@@ -170,10 +157,6 @@ this window collapse into one trailing timer repaint.")
 (defvar dsh-emacs-history-window)
 (declare-function dsh-emacs-history--start-load "dsh-emacs-history"
                   (count &optional visit))
-(declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
-(declare-function dsh-emacs--sessions-add "dsh-emacs" (session))
-(declare-function dsh-emacs--sessions-remove "dsh-emacs" (session-id))
-(declare-function dsh-emacs--sessions-promote "dsh-emacs" (session))
 (declare-function dsh-emacs--approval-find "dsh-emacs-interaction" (event-id))
 (declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--seed-input-history "dsh-emacs-input" (events session-id &optional older))
@@ -181,7 +164,6 @@ this window collapse into one trailing timer repaint.")
 (declare-function dsh-emacs--chat-buffer-model-sync "dsh-emacs"
                   (session-id buf &optional selection))
 (declare-function dsh-emacs-session--render "dsh-emacs-session" ())
-(declare-function dsh-emacs--normalize-archived "dsh-emacs" (archived))
 (declare-function dsh-emacs-modeline-set-context-snapshot "dsh-emacs-modeline" (pressure window))
 (declare-function dsh-emacs-modeline-set-permission "dsh-emacs-modeline" (permission))
 (declare-function dsh-emacs-queue-apply "dsh-emacs-queue" (chat process items))
@@ -591,8 +573,8 @@ cannot prevent transport recovery.  Ignore reentrant close-all requests."
 (defun dsh-emacs-events--retire-process (process)
   "Invalidate PROCESS and release its transport resources.
 Mark it retired before callbacks or deletion can reenter the event layer.
-Delete the socket even if a feature's close handler fails; retain unfinished
-handlers on the process so the owner can retry cleanup."
+Release the socket and its private buffer even if a feature's close handler
+fails.  Retain unfinished handlers on the process for a cleanup retry."
   (when (processp process)
     (when (process-get process 'dsh-emacs-event-retiring)
       (error "dsh event stream cleanup is already in progress"))
@@ -611,7 +593,13 @@ handlers on the process so the owner can retry cleanup."
             (process-put process property nil))
           (dsh-emacs-events--close-streams process))
       (process-put process 'dsh-emacs-event-retiring nil)
-      (when (process-live-p process) (delete-process process)))))
+      (when (process-live-p process) (delete-process process))
+      ;; Only chat sockets own private transport buffers.  Neither the
+      ;; shared core nor an arbitrary process buffer belongs to this socket.
+      (when-let* ((buffer (process-get process 'dsh-emacs-event-buffer))
+                  ((buffer-live-p buffer)))
+        (unless (kill-buffer buffer)
+          (error "Event buffer refused cleanup: %s" (buffer-name buffer)))))))
 
 (defun dsh-emacs-events--follow-open (process)
   "Send the `session/follow' open frame for PROCESS's chat stream.
@@ -1494,7 +1482,7 @@ reconnect is re-armed and another connect scheduled."
                                 session
                                 (dsh-protocol-session-running session))))
              (run-start (and was-busy dsh-emacs--modeline-run-start))
-             (process nil))
+             buffer process)
         (dsh-emacs-events-disconnect chat)
         ;; The core stream can outlive this chat.  Reopening does not send
         ;; another control baseline, so seed from its latest inbox cell.
@@ -1522,34 +1510,27 @@ reconnect is re-armed and another connect scheduled."
             (let* ((url (url-generic-parse-url dsh-emacs-base-url))
                    (host (url-host url))
                    (port (or (url-port url)
-                             (if (equal (url-type url) "https") 443 80)))
-                   (buffer (get-buffer-create
+                             (if (equal (url-type url) "https") 443 80))))
+              ;; A session id is not a socket identity.  Retiring a previous
+              ;; socket must never kill a replacement's buffer.
+              (setq buffer (generate-new-buffer
                             (format " *dsh-events:%s*"
                                     (or dsh-emacs--buffer-session
-                                        dsh-emacs--current-session)))))
+                                        dsh-emacs--current-session))))
               (setq process (let ((url-proxy-services nil))
                               (open-network-stream
                                (buffer-name buffer) buffer host port
                                :type (if (equal (url-type url) "https")
                                          'tls 'plain)
                                :nowait t)))
-              (with-current-buffer buffer
-                (set-buffer-multibyte nil))
+              (process-put process 'dsh-emacs-event-buffer buffer)
               (process-put process 'dsh-server-owner owner)
-              (with-current-buffer (process-buffer process)
+              (with-current-buffer buffer
+                (set-buffer-multibyte nil)
                 (setq-local dsh-emacs--server-buffer-owner owner))
               (set-process-query-on-exit-flag process nil)
-              ;; Keep CRLF handshake bytes untouched.  On a REUSED events
-              ;; buffer (the reconnect case: this buffer already served a
-              ;; mux process), the process coding system is re-inferred with
-              ;; a decoder that folds the 101 response's `\r\n\r\n' to
-              ;; `\n\n', so the handshake never matches, the health check
-              ;; keeps killing the socket in a reconnect loop, and the
-              ;; session silently stops rendering replies while other
-              ;; sessions' sockets keep working.  `no-conversion' preserves
-              ;; the exact bytes (frames are decoded to UTF-8 explicitly in
-              ;; `dsh-emacs-events--consume-frames'); same fix and rationale
-              ;; as the host stream.
+              ;; Preserve CRLF in the HTTP 101 response on every connect.
+              ;; WebSocket text frames are decoded explicitly.
               (set-process-coding-system process 'no-conversion
                                          'no-conversion)
               (process-put process 'dsh-emacs-chat-buffer chat)
@@ -1577,9 +1558,13 @@ reconnect is re-armed and another connect scheduled."
               ;; socket is killed so `dsh-emacs-events--lost' schedules a
               ;; fresh connect and retries.
               (dsh-emacs-events--health-start))
-          (error
-           (when (and (processp process) (process-live-p process))
-             (delete-process process))
+          ((error quit)
+           (dsh-emacs-events--retire-process process)
+           ;; Opening the socket can fail before it takes ownership.
+           (when (buffer-live-p buffer) (kill-buffer buffer))
+           (when (eq process dsh-emacs--event-process)
+             (setq dsh-emacs--event-process nil))
+           (when (eq (car err) 'quit) (signal (car err) (cdr err)))
            (message "dsh: event stream connect failed for %s: %S"
                     (buffer-name chat) err)
            ;; A synchronous connect failure ran inside this timer (or inside
@@ -1629,12 +1614,13 @@ If a close handler fails, keep the retired process handle for a retry."
   "Return non-nil when the current session-list buffer should be painted.
 Wait for the first directory before painting workspace-only frames.
 A loaded directory can be empty, including after its last removal."
-  (or dsh-emacs--sessions
-      (memq dsh-emacs--connection-session-status '(ready stale))
-      ;; A refresh can fail or still be pending while the stream removes the
-      ;; last previously displayed row.
-      (text-property-not-all (point-min) (point-max)
-                             'dsh-emacs-row-id nil)))
+  (and (derived-mode-p 'dsh-emacs-session-mode)
+       (or dsh-emacs--sessions
+           (memq dsh-emacs--connection-session-status '(ready stale))
+           ;; A refresh can fail or still be pending while the stream
+           ;; removes the last previously displayed row.
+           (text-property-not-all (point-min) (point-max)
+                                  'dsh-emacs-row-id nil))))
 
 (defun dsh-emacs-events--host-repaint-cancel ()
   "Cancel a pending coalesced session-list repaint and reset its timing."
@@ -1668,8 +1654,9 @@ within `dsh-emacs-events--host-repaint-interval' collapse into one trailing
 timer repaint.  Without COALESCE the buffer repaints immediately and any
 pending coalesced repaint is superseded."
   (when-let* (((not dsh-emacs-events--defer-host-repaint))
-              (name dsh-emacs--sessions-buffer)
-              (buffer (get-buffer name)))
+              (name (bound-and-true-p dsh-emacs--sessions-buffer))
+              (buffer (get-buffer name))
+              ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (when (dsh-emacs-events--host-repaint-eligible-p)
         (if (and coalesce
@@ -1796,25 +1783,9 @@ the cached workspace (including its `session-ids') is replaced wholesale."
   (dsh-emacs-events--host-repaint))
 
 (defun dsh-emacs-events--host-reorder-workspaces (workspace-ids)
-  "Reorder the cached workspaces to match the server order WORKSPACE-IDS.
-Unknown trailing ids (a workspace appearing in the payload before its
-`workspace/follow' `order' frame settles) are appended in cache order."
-  (let ((rest nil))
-    (dolist (ws dsh-emacs--workspaces)
-      (unless (member (dsh-protocol-workspace-workspace-id ws)
-                      workspace-ids)
-        (push ws rest)))
-    (setq dsh-emacs--workspaces
-          (append (delq nil
-                        (mapcar
-                         (lambda (id)
-                           (cl-find-if
-                            (lambda (ws)
-                              (equal id (dsh-protocol-workspace-workspace-id ws)))
-                            dsh-emacs--workspaces))
-                         workspace-ids))
-                  (nreverse rest)))
-    (dsh-emacs-events--host-repaint)))
+  "Apply WORKSPACE-IDS from the host and repaint the directory."
+  (dsh-emacs--reorder-workspaces workspace-ids)
+  (dsh-emacs-events--host-repaint))
 
 (defun dsh-emacs-events--host-set-archived (archived-ids)
   "Replace the archived-session set with ARCHIVED-IDS."
@@ -1855,6 +1826,7 @@ With COALESCE non-nil the list repaint may fold into a pending burst."
               (inboxes (process-get core 'dsh-emacs-inboxes)))
     (remhash session-id inboxes))
   (dsh-emacs--sessions-remove session-id)
+  (remhash session-id dsh-emacs--input-history-by-session)
   (dsh-emacs-events--host-summary-changed session-id 'removed))
 
 (defun dsh-emacs-events--host-session-status (session-id running)
@@ -2130,8 +2102,8 @@ after every session has been applied."
           (dsh-emacs-events--host-apply-projection process projection))
         ;; A replacement baseline omits a projection that is no longer
         ;; registered or supported; clear any chat-local Agent Team mirror.
-        (unless (cl-find "agentTeam" projections
-                         :key #'dsh-protocol-projection-key :test #'equal)
+        (unless (cl-find 'agent-team projections
+                         :key #'dsh-protocol-projection-key)
           (dsh-emacs-events--apply-agent-team session-id nil)))))
   (dsh-emacs-events--host-repaint))
 
@@ -2145,20 +2117,20 @@ only reach their session's live chat; other cells update the shared caches."
                 #'dsh-protocol-projection--from-alist projection)))
     (when session-id
       (pcase key
-        ((or "subagentCatalog" "subagent" "subagentTiming" "tokenUsage")
+        ('subagent-cell
          (dsh-emacs-subagent-apply session-id (list value)))
-        ("contextPressure"
+        ('context-pressure
          (dsh-emacs--events-apply-context-projection session-id value))
-        ("permissions"
+        ('permissions
          (dsh-emacs--events-apply-permission-projection session-id value))
-        ("modelSelection"
+        ('model-selection
          (dsh-emacs-events--apply-model-projection session-id value)
          (when value
            (dolist (slot dsh-emacs-events--snapshot-model-slots)
              (when (equal session-id (car slot)) (setcdr slot value)))))
-        ("goal"
+        ('goal
          (dsh-emacs-events--apply-goal-projection session-id value))
-        ("agentTeam"
+        ('agent-team
          (when update-p
            (dsh-emacs-events--apply-agent-team session-id value)))
         ('continuation
@@ -2166,12 +2138,12 @@ only reach their session's live chat; other cells update the shared caches."
                      ((buffer-live-p chat)))
            (with-current-buffer chat
              (dsh-emacs--refresh-continuation value))))
-        ("plan"
+        ('plan
          (let ((chat (dsh-emacs-events--chat-buffer session-id)))
            (when (buffer-live-p chat)
              (with-current-buffer chat
                (dsh-emacs-modeline-set-plan value)))))
-        ("inbox"
+        ('inbox
          ;; Keep closed sessions current too.  Process ownership prevents a
          ;; replacement connection from seeding chats with an old snapshot.
          (when (processp process)
@@ -2184,12 +2156,12 @@ only reach their session's live chat; other cells update the shared caches."
          (let ((chat (dsh-emacs-events--chat-buffer session-id)))
            (when (buffer-live-p chat)
              (dsh-emacs-queue-apply chat process value))))
-        ("userQuestions"
+        ('user-questions
          (let ((chat (dsh-emacs-events--chat-buffer session-id)))
            (when (buffer-live-p chat)
              (with-current-buffer chat
                (dsh-emacs--session-questions-apply value)))))
-        ("title"
+        ('title
          (when (and value (not (string-empty-p value)))
            (dsh-emacs-events--apply-title nil session-id value)
            (dsh-emacs-events--host-frame-record
@@ -2323,15 +2295,15 @@ work already done instead of starting the connect over."
 
 (defun dsh-emacs-events--host-needed-p (&optional except)
   "Return non-nil while a connection, UI or live approval needs the core stream.
-EXCEPT is a buffer to ignore, for a kill hook deciding whether its dying
-buffer was the last owner."
+EXCEPT is a buffer releasing ownership on death or a major mode change."
   (or dsh-emacs--connection-attempt
       (eq dsh-emacs--connection-status 'connected)
       dsh-emacs--approval-queue
-      (let ((list (and (boundp 'dsh-emacs--sessions-buffer)
-                       dsh-emacs--sessions-buffer
-                       (get-buffer dsh-emacs--sessions-buffer))))
-        (and (buffer-live-p list) (not (eq list except))))
+      (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
+                  (buffer (get-buffer name))
+                  ((buffer-live-p buffer))
+                  ((not (eq buffer except))))
+        (with-current-buffer buffer (derived-mode-p 'dsh-emacs-session-mode)))
       (and (boundp 'dsh-emacs--chat-buffers)
            (hash-table-p dsh-emacs--chat-buffers)
            (catch 'found
@@ -2343,7 +2315,7 @@ buffer was the last owner."
              nil))))
 
 (defun dsh-emacs-events--host-maybe-disconnect ()
-  "Close the core stream when the dying buffer is its last owner.
+  "Close the core stream if this buffer was its last owner.
 Pending approvals retain the stream even when their chat is closed."
   (unless (dsh-emacs-events--host-needed-p (current-buffer))
     (dsh-emacs-events-host-disconnect)))

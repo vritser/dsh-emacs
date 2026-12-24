@@ -66,7 +66,9 @@
                                       address "req" "steer" "hello" "UTC")))))
     (ert-info ((format "%s" "subagent-cumulative-token-contract"))
       (should (= (dsh-protocol-token-usage-input usage) 13))
-      (should (= (dsh-emacs-subagent-token-total usage) 124)))
+      (should (= (dsh-protocol-token-usage-output usage) 7))
+      (should (= (dsh-protocol-token-usage-cache-read usage) 101))
+      (should (= (dsh-protocol-token-usage-cache-write usage) 3)))
     (ert-info ((format "%s" "subagent-direct-parent-address"))
       (should (equal (cdr (assq 'parentSessionId follow)) "direct"))
       (should (equal (cdr (assq 'childSessionId follow)) "grandchild"))
@@ -98,8 +100,9 @@
        "child" (dsh-protocol-subagent-baseline--from-alist
                 '((asOfSeq . 7) (values (tokenUsage (uncachedInputTokens . 999))))))
       (ert-info ((format "%s" "subagent-cells-ignore-stale-cold-read-without-chat"))
-        (should (= (dsh-emacs-subagent-token-total
-                    (dsh-emacs-subagent--value "child" 'tokenUsage)) 24))
+        (let ((usage (dsh-emacs-subagent--value "child" 'token-usage)))
+          (should (= (dsh-protocol-token-usage-input usage) 20))
+          (should (= (dsh-protocol-token-usage-output usage) 4)))
         (should (eq 'ready (plist-get (gethash "child" dsh-emacs--subagent-catalogs) :state))))
       (let (callbacks (requests 0))
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
@@ -122,7 +125,7 @@
             (should (= requests 2))
             (should (eq 'ready (plist-get (gethash "cold" dsh-emacs--subagent-catalogs) :state)))
             (should (dsh-protocol-subagent-cell-present
-                     (dsh-emacs-subagent--cell "cold" 'subagentCatalog)))))))))
+                     (dsh-emacs-subagent--cell "cold" 'catalog)))))))))
 
 (ert-deftest dsh-emacs-test-subagent-projection-notifies-only-on-change ()
   :tags '(dsh-unit)
@@ -141,8 +144,8 @@
                   `((asOfSeq . ,seq) (values (subagentCatalog . [])
                                              (tokenUsage (outputTokens . 999)))))))
       (should (= changes 1))
-      (should (= 12 (dsh-emacs-subagent-token-total
-                     (dsh-emacs-subagent--value "child" 'tokenUsage))))
+      (should (= 12 (dsh-protocol-token-usage-output
+                     (dsh-emacs-subagent--value "child" 'token-usage))))
       ;; A newer watermark matters even when the value is unchanged.
       (dsh-emacs-subagent-apply
        "child" (list (dsh-protocol-subagent-cell--from-alist
@@ -150,14 +153,14 @@
                         (value (outputTokens . 12))))))
       (should (= changes 2))
       (should (= 9 (dsh-protocol-subagent-cell-seq
-                    (dsh-emacs-subagent--cell "child" 'tokenUsage))))
+                    (dsh-emacs-subagent--cell "child" 'token-usage))))
       (dsh-emacs-subagent-apply
        "child" (list (dsh-protocol-subagent-cell--from-alist
                       '((key . "tokenUsage") (seq . 8)
                         (value (outputTokens . 999))))))
       (should (= changes 2))
-      (should (= 12 (dsh-emacs-subagent-token-total
-                     (dsh-emacs-subagent--value "child" 'tokenUsage))))
+      (should (= 12 (dsh-protocol-token-usage-output
+                     (dsh-emacs-subagent--value "child" 'token-usage))))
       (puthash "child" (plist-put (gethash "child" dsh-emacs--subagent-catalogs)
                                   :state 'error)
                dsh-emacs--subagent-catalogs)
@@ -193,9 +196,9 @@
                                                   (tokenUsage (outputTokens . 999)))))
       (should (equal states '(ready loading loading)))
       (should (= 9 (dsh-protocol-subagent-cell-seq
-                    (dsh-emacs-subagent--cell "child" 'tokenUsage))))
-      (should (= 12 (dsh-emacs-subagent-token-total
-                     (dsh-emacs-subagent--value "child" 'tokenUsage))))
+                    (dsh-emacs-subagent--cell "child" 'token-usage))))
+      (should (= 12 (dsh-protocol-token-usage-output
+                     (dsh-emacs-subagent--value "child" 'token-usage))))
       (should-not (plist-get (gethash "child" dsh-emacs--subagent-catalogs)
                              :request))
       (setq states nil)
@@ -210,8 +213,8 @@
       (funcall callback t '((asOfSeq . 10) (values (subagentCatalog . [])
                                                    (tokenUsage (outputTokens . 24)))))
       (should (equal states '(ready loading)))
-      (should (= 24 (dsh-emacs-subagent-token-total
-                     (dsh-emacs-subagent--value "child" 'tokenUsage)))))))
+      (should (= 24 (dsh-protocol-token-usage-output
+                     (dsh-emacs-subagent--value "child" 'token-usage)))))))
 
 (ert-deftest dsh-emacs-test-subagent-migration-hints-never-become-cells ()
   :tags '(dsh-unit)
@@ -240,9 +243,9 @@
                  (values (subagentCatalog . []) (tokenUsage (outputTokens . 12))))))
       (funcall callback t hints)
       (should (= 8 (dsh-protocol-subagent-cell-seq
-                    (dsh-emacs-subagent--cell "cold" 'tokenUsage))))
-      (should (= 12 (dsh-emacs-subagent-token-total
-                     (dsh-emacs-subagent--value "cold" 'tokenUsage))))
+                    (dsh-emacs-subagent--cell "cold" 'token-usage))))
+      (should (= 12 (dsh-protocol-token-usage-output
+                     (dsh-emacs-subagent--value "cold" 'token-usage))))
       (dsh-emacs-subagent-refresh "cold")
       (funcall callback t '((kind . "sequenced") (asOfSeq . 9)
                            (values (subagentCatalog . []))))
@@ -588,7 +591,7 @@
                    '((key . subagentCatalog) (seq . 1)
                      (value . [((id . "child") (label . "Child")
                                 (mode . "one-shot"))])))))
-        (puthash "row-0" (list :cells (list (cons 'subagentCatalog cell)))
+        (puthash "row-0" (list :cells (list (cons 'catalog cell)))
                  dsh-emacs--subagent-catalogs)
         (dsh-emacs-session--render)
         (goto-char (dsh-emacs-session--row-pos 'dsh-emacs-row-id "row-0"))
@@ -912,7 +915,7 @@
       (dsh-emacs-subagent-host-reset)
       (funcall callback t '((asOfSeq . 100) (values (subagentCatalog . []))))
       (ert-info ((format "%s" "subagent-old-generation-response-ignored"))
-        (should (null (dsh-emacs-subagent--cell "stale-generation" 'subagentCatalog)))))))
+        (should (null (dsh-emacs-subagent--cell "stale-generation" 'catalog)))))))
 
 (ert-deftest dsh-emacs-test-subagent-subagent-duration-adds-settled-and-live-segments ()
   :tags '(dsh-unit)
@@ -929,8 +932,8 @@
                 '((asOfSeq . 1) (values (subagentCatalog . [])
                                         (subagentTiming (settledMs . 10000)
                                                         (active (since . 20000) (through . 22000))))))))
-    (let ((entry (car (dsh-emacs-subagent--value "root" 'subagentCatalog)))
-          (entries (dsh-emacs-subagent--value "root" 'subagentCatalog)))
+    (let ((entry (car (dsh-emacs-subagent--value "root" 'catalog)))
+          (entries (dsh-emacs-subagent--value "root" 'catalog)))
       (should (equal "Subagent (1 running): "
                      (dsh-emacs-subagent--picker-prompt entries)))
       (let ((status (dsh-emacs-subagent--status "running")))
@@ -963,7 +966,7 @@
         (dsh-emacs--sessions
          (list (dsh-protocol-session--from-alist '((sessionId . "a") (running . t))))))
     (puthash "indicator-parent"
-             (list :cells (list (cons 'subagentCatalog
+             (list :cells (list (cons 'catalog
                                       (dsh-protocol-subagent-cell--from-alist
                                        '((key . "subagentCatalog") (seq . 1)
                                          (value . [((id . "a")) ((id . "b")) ((id . "c"))]))))))
@@ -1014,7 +1017,7 @@
         (played-slot nil)
         (renderer nil))
     (puthash "anim-parent"
-             (list :cells (list (cons 'subagentCatalog
+             (list :cells (list (cons 'catalog
                                       (dsh-protocol-subagent-cell--from-alist
                                        '((key . "subagentCatalog") (seq . 1)
                                          (value . [((id . "a")) ((id . "b"))]))))))
@@ -1127,7 +1130,7 @@
         (activity 'unset))
     (puthash "activity-parent"
              (list :cells
-                   (list (cons 'subagentCatalog
+                   (list (cons 'catalog
                                (dsh-protocol-subagent-cell--from-alist
                                 '((key . "subagentCatalog") (seq . 1)
                                   (value . [((id . "activity-child"))]))))))
@@ -1217,7 +1220,7 @@
         (create-count 0)
         (svg nil))
     (puthash "cache-parent"
-             (list :cells (list (cons 'subagentCatalog
+             (list :cells (list (cons 'catalog
                                       (dsh-protocol-subagent-cell--from-alist
                                        '((key . "subagentCatalog") (seq . 1)
                                          (value . [((id . "a"))]))))))

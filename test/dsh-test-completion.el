@@ -7,6 +7,10 @@
 (defvar corfu-auto)
 (defvar corfu-auto-trigger)
 
+(defun dsh-test-completion--seed (kind session-id items)
+  "Seed the KIND catalog of SESSION-ID with decoded ITEMS."
+  (push (cons (cons kind session-id) items) dsh-emacs-catalog--items))
+
 ;; --- Test 99b: one slash menu lists commands and skills ---
 ;; A skill pick inserts the /name gesture (the host expands it from the prompt
 ;; text); the command and skill catalogs share the candidate list, commands
@@ -14,19 +18,18 @@
 (ert-deftest dsh-emacs-test-completion-slash-menu-lists-commands-and-skills ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-slash-menu*"))
-        (old-commands dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs)
+        (dsh-emacs-catalog--items nil)
         (rows nil)
         (dsh-emacs--current-session "sess-slash-menu"))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog
-           "sess-slash-menu"
+          (dsh-test-completion--seed
+           'commands "sess-slash-menu"
            (list (dsh-protocol-command--from-alist
                   '((name . "compact") (description . "Compact history")))))
-          (dsh-emacs-skill--cache-catalog
-           "sess-slash-menu"
+          (dsh-test-completion--seed
+           'skills "sess-slash-menu"
            (list (dsh-protocol-skill--from-alist
                   '((name . "review") (description . "Review a diff")
                     (modelInvocable . t)))
@@ -51,8 +54,6 @@
                                (buffer-substring-no-properties
                                 dsh-emacs--input-marker (point-max))))
               (should (= (point) (point-max))))))
-      (setq dsh-emacs--command-catalogs old-commands
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; A command pick still runs through commands/execute, with the prefix
@@ -60,18 +61,17 @@
 (ert-deftest dsh-emacs-test-completion-slash-menu-prefix-ignored-for-command ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-slash-menu-cmd*"))
-        (old-commands dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs)
+        (dsh-emacs-catalog--items nil)
         (calls nil)
         (dsh-emacs--current-session "sess-slash-menu-cmd"))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog
-           "sess-slash-menu-cmd"
+          (dsh-test-completion--seed
+           'commands "sess-slash-menu-cmd"
            (list (dsh-protocol-command--from-alist
                   '((name . "compact") (description . "Compact history")))))
-          (dsh-emacs-skill--cache-catalog "sess-slash-menu-cmd" nil)
+          (dsh-test-completion--seed 'skills "sess-slash-menu-cmd" nil)
           (cl-letf (((symbol-function 'completing-read)
                      (lambda (&rest _) "/compact"))
                     ((symbol-function 'dsh-emacs--rpc-async)
@@ -84,8 +84,6 @@
             (ert-info ((format "%s" "slash-menu-prefix-ignored-for-command"))
               (should (string= "commands/execute" (car (car calls))))
               (should (string= "/compact" (cdr (assq 'line (cadr (car calls)))))))))
-      (setq dsh-emacs--command-catalogs old-commands
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; With a prefix argument a picked skill opens its SKILL.md instead of
@@ -93,17 +91,16 @@
 (ert-deftest dsh-emacs-test-completion-slash-menu-prefix-opens-skill-file ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-slash-menu-open*"))
-        (dsh-emacs--command-catalogs nil)
-        (dsh-emacs--skill-catalogs nil)
+        (dsh-emacs-catalog--items nil)
         (requests nil)
         (opened nil)
         (dsh-emacs--current-session "sess-slash-menu-open"))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog "sess-slash-menu-open" nil)
-          (dsh-emacs-skill--cache-catalog
-           "sess-slash-menu-open"
+          (dsh-test-completion--seed 'commands "sess-slash-menu-open" nil)
+          (dsh-test-completion--seed
+           'skills "sess-slash-menu-open"
            (list (dsh-protocol-skill--from-alist
                   '((name . "review") (description . "R")
                     (modelInvocable . t)
@@ -186,15 +183,16 @@
 ;; prose stay plain — the host's own gesture scan would not match them either.
 (ert-deftest dsh-emacs-test-completion-slash-gesture-chips-catalog-confirmed ()
   :tags '(dsh-unit)
-  (let ((old-commands dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs)
+  (let ((old dsh-emacs-catalog--items)
         (sid "sess-gesture"))
     (unwind-protect
         (progn
-          (dsh-emacs-command--cache-catalog
+          (dsh-test-completion--seed
+           'commands
            sid (list (dsh-protocol-command--from-alist
                       '((name . "goal") (description . "goal ops")))))
-          (dsh-emacs-skill--cache-catalog
+          (dsh-test-completion--seed
+           'skills
            sid (list (dsh-protocol-skill--from-alist
                       '((name . "review") (description . "Review it")
                         (modelInvocable . t)))
@@ -245,8 +243,7 @@
                   (should (null calls))
                   (should (null (get-text-property (string-match "/review" out)
                                                    'dsh-emacs-slash-gesture out))))))))
-      (setq dsh-emacs--command-catalogs old-commands
-            dsh-emacs--skill-catalogs old-skills))))
+      (setq dsh-emacs-catalog--items old))))
 
 ;; The renderer chips the gesture of a user message, and the hidden
 ;; `skill-invocation' copy the host appends for a scanned gesture chips it
@@ -256,15 +253,14 @@
 (ert-deftest dsh-emacs-test-completion-render-chips-catalog-confirmed-gesture ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-gesture-render*"))
-        (old-commands dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs))
+        (dsh-emacs-catalog--items nil))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
           (dsh-emacs-modeline-setup)
           (setq-local dsh-emacs--buffer-session "sess-gesture-render")
-          (dsh-emacs-skill--cache-catalog
-           "sess-gesture-render"
+          (dsh-test-completion--seed
+           'skills "sess-gesture-render"
            (list (dsh-protocol-skill--from-alist
                   '((name . "probe") (description . "Probe it")
                     (modelInvocable . t)))))
@@ -310,8 +306,6 @@
             (ert-info ((format "%s" "skill-invocation-keeps-catalog-tooltip"))
               (should (string= "Skill /probe — Probe it"
                                (get-text-property probe-pos 'help-echo))))))
-      (setq dsh-emacs--command-catalogs old-commands
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; Host skill evidence wins over a same-named command, with or without a
@@ -320,18 +314,19 @@
   :tags '(dsh-unit)
   (dolist (name '("plan" "3d-review"))
     (dolist (cached '(nil t))
-      (let ((dsh-emacs--command-catalogs nil)
-            (dsh-emacs--skill-catalogs nil)
+      (let ((dsh-emacs-catalog--items nil)
             (sid "sess-gesture-evidence"))
         (with-temp-buffer
           (dsh-emacs-mode)
           (setq-local dsh-emacs--buffer-session sid)
-          (dsh-emacs-command--cache-catalog
+          (dsh-test-completion--seed
+           'commands
            sid (mapcar #'dsh-protocol-command--from-alist
                        '(((name . "plan") (description . "Plan command"))
                          ((name . "goal") (description . "Goal command")))))
           (when cached
-            (dsh-emacs-skill--cache-catalog
+            (dsh-test-completion--seed
+             'skills
              sid (list (dsh-protocol-skill--from-alist
                         `((name . ,name) (description . "Review skill")
                           (modelInvocable . t))))))
@@ -376,25 +371,24 @@
                                    dsh-emacs-user-block-face)))))
               ;; A repeated injection must keep the tooltip even if the
               ;; catalog has since been invalidated.
-              (setq dsh-emacs--skill-catalogs nil))))))))
+              (dsh-emacs-skill-catalog-invalidate sid))))))))
 
 ;; --- Test 100: input area /name completion (commands + skills) ---
 (ert-deftest dsh-emacs-test-completion-command-capf-bare-slash-lists-commands-and-skills ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-capf*"))
-        (old dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs))
+        (dsh-emacs-catalog--items nil))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog
-           "sess-cap"
+          (dsh-test-completion--seed
+           'commands "sess-cap"
            (list (dsh-protocol-command--from-alist
                   '((name . "goal") (description . "d")))
                  (dsh-protocol-command--from-alist
                   '((name . "compact") (description . "d")))))
-          (dsh-emacs-skill--cache-catalog
-           "sess-cap"
+          (dsh-test-completion--seed
+           'skills "sess-cap"
            (list (dsh-protocol-skill--from-alist
                   '((name . "review") (description . "Review a diff")
                     (modelInvocable . t)))
@@ -437,8 +431,6 @@
           (goto-char (point-min))
           (ert-info ((format "%s" "command-capf-off-in-transcript"))
             (should (null (dsh-emacs-command-completion-at-point)))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; --- Test 100b: the /name token completes mid-sentence too ---
@@ -450,17 +442,16 @@
 (ert-deftest dsh-emacs-test-completion-command-capf-completes-mid-sentence-token ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-capf-mid*"))
-        (old dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs))
+        (dsh-emacs-catalog--items nil))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog
-           "sess-mid"
+          (dsh-test-completion--seed
+           'commands "sess-mid"
            (list (dsh-protocol-command--from-alist
                   '((name . "goal") (description . "Set and track goals.")))))
-          (dsh-emacs-skill--cache-catalog
-           "sess-mid"
+          (dsh-test-completion--seed
+           'skills "sess-mid"
            (list (dsh-protocol-skill--from-alist
                   '((name . "review") (description . "Review a diff")
                     (modelInvocable . t)))))
@@ -495,8 +486,6 @@
           (insert "and/or")
           (ert-info ((format "%s" "command-capf-declines-slash-inside-a-word"))
             (should (null (dsh-emacs-command-completion-at-point)))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; --- Test 100c: the "/" catalog matches with the flex style by category ---
@@ -509,21 +498,20 @@
 (ert-deftest dsh-emacs-test-completion-command-capf-flex-matches-inside-a-name ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-capf-flex*"))
-        (old dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs))
+        (dsh-emacs-catalog--items nil))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog
-           "sess-flex"
+          (dsh-test-completion--seed
+           'commands "sess-flex"
            (list (dsh-protocol-command--from-alist
                   '((name . "goal") (description . "Set and track goals.")))
                  (dsh-protocol-command--from-alist
                   '((name . "plan") (description . "Plan it.")))
                  (dsh-protocol-command--from-alist
                   '((name . "permission") (description . "Set a preset.")))))
-          (dsh-emacs-skill--cache-catalog
-           "sess-flex"
+          (dsh-test-completion--seed
+           'skills "sess-flex"
            (list (dsh-protocol-skill--from-alist
                   '((name . "dsh-emacs-skill-probe") (description . "Probe it")
                     (modelInvocable . t)))
@@ -591,8 +579,6 @@
             (should (equal "/probe"
                            (buffer-substring-no-properties
                             dsh-emacs--input-marker (point-max))))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; An ambiguous infix must stay a token until a complete name is chosen.
@@ -603,14 +589,13 @@
   (with-temp-buffer
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "sess-flex-ambiguous")
-    (let ((dsh-emacs--command-catalogs nil)
-          (dsh-emacs--skill-catalogs nil)
+    (let ((dsh-emacs-catalog--items nil)
           (completion-styles '(basic)))
-      (dsh-emacs-command--cache-catalog
-       "sess-flex-ambiguous"
+      (dsh-test-completion--seed
+       'commands "sess-flex-ambiguous"
        (list (dsh-protocol-command--from-alist '((name . "goal")))))
-      (dsh-emacs-skill--cache-catalog
-       "sess-flex-ambiguous"
+      (dsh-test-completion--seed
+       'skills "sess-flex-ambiguous"
        (mapcar #'dsh-protocol-skill--from-alist
                '(((name . "code-review")) ((name . "design-review")))))
       (goto-char dsh-emacs--input-marker)
@@ -674,13 +659,12 @@
 (ert-deftest dsh-emacs-test-completion-command-capf-metadata-annotation-kind ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-capf-meta*"))
-        (old dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs))
+        (dsh-emacs-catalog--items nil))
     (unwind-protect
         (with-current-buffer buf
           (dsh-emacs-mode)
-          (dsh-emacs-command--cache-catalog
-           "sess-cap-meta"
+          (dsh-test-completion--seed
+           'commands "sess-cap-meta"
            (list (dsh-protocol-command--from-alist
                   '((name . "goal") (description . "Set and track goals.")))
                  (dsh-protocol-command--from-alist
@@ -688,7 +672,7 @@
                  (dsh-protocol-command--from-alist
                   '((name . "export") (description . "Export this session.")))))
           ;; fetched-but-empty skills: the capf must not fall back to a sync fetch
-          (dsh-emacs-skill--cache-catalog "sess-cap-meta" nil)
+          (dsh-test-completion--seed 'skills "sess-cap-meta" nil)
           (setq dsh-emacs--current-session "sess-cap-meta")
           (goto-char dsh-emacs--input-marker)
           (insert "/")
@@ -711,8 +695,6 @@
                            (let ((kindf (plist-get meta :company-kind)))
                              (and (functionp kindf)
                                   (eq 'command (funcall kindf "/goal")))))))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 ;; When a catalog has not been fetched, the first trigger also fills it
@@ -721,8 +703,7 @@
 (ert-deftest dsh-emacs-test-completion-command-capf-sync-fetches-uncached-catalog ()
   :tags '(dsh-unit)
   (let ((buf (generate-new-buffer " *dsh-capf-sync*"))
-        (old dsh-emacs--command-catalogs)
-        (old-skills dsh-emacs--skill-catalogs)
+        (dsh-emacs-catalog--items nil)
         (rpc-calls nil))
     (unwind-protect
         (with-current-buffer buf
@@ -754,8 +735,6 @@
                                     (cdr (assoc "skills/list" rpc-calls)))
                              (equal '((agentId . "sess-sync"))
                                     (cdr (assoc "commands/list" rpc-calls)))))))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--skill-catalogs old-skills)
       (kill-buffer buf))))
 
 (ert-deftest dsh-emacs-test-completion-chat-tab-keeps-draft-completion ()
@@ -979,7 +958,7 @@
       (setq-local dsh-emacs--input-marker (point-marker)
                   dsh-emacs--buffer-session "word-capf-empty-catalog")
       (insert draft)
-      (let ((dsh-emacs--command-catalogs nil))
+      (let ((dsh-emacs-catalog--items nil))
         (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                    (lambda (_method _params) (cons t []))))
           (completion-at-point)))
@@ -1163,7 +1142,7 @@
         (setq-local dsh-emacs--input-marker (point-marker)
                     dsh-emacs--buffer-session "path-capf-empty-catalog")
         (insert draft)
-        (let ((dsh-emacs--command-catalogs nil)
+        (let ((dsh-emacs-catalog--items nil)
               (completion-styles '(basic)))
           (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                      (lambda (_method _params) (cons rpc-ok [])))

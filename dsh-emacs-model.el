@@ -16,13 +16,12 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
 (require 'dsh-emacs-ui)
 (require 'dsh-emacs-modeline)
 (require 'dsh-emacs-subagent)
 
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
-(declare-function dsh-emacs--session-model-selection "dsh-emacs" (session-id))
 (declare-function dsh-emacs-list-sessions--fetch "dsh-emacs" ())
 (declare-function dsh-emacs--chat-buffer-model-sync "dsh-emacs"
                   (session-id buf &optional selection))

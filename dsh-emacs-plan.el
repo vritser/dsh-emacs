@@ -20,13 +20,12 @@
 (require 'dsh-emacs-faces)
 (require 'dsh-emacs-protocol)
 (require 'dsh-emacs-markdown)
+(require 'dsh-emacs-notify)
 (require 'dsh-emacs-ui)
 
 (declare-function dsh-emacs--question-stop-watch "dsh-emacs-interaction" (event-id))
 (declare-function dsh-emacs--events-result-async "dsh-emacs-interaction"
                   (client-id event-id outcome callback))
-(declare-function dsh-emacs-notify--post "dsh-emacs-render"
-                  (session-id body &optional buffer))
 (defvar dsh-emacs-events--client-id)
 
 (defvar-local dsh-emacs-plan--pending nil

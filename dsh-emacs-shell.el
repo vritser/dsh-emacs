@@ -192,16 +192,19 @@ command (rendered as failed)."
          (proc nil))
     (with-current-buffer buffer
       (condition-case err
-          (progn
-            (setq proc
-                  (make-process
-                   :name (format "dsh-shell-%s" id)
-                   :buffer (generate-new-buffer (format " *dsh-shell-%s*" id))
-                   :connection-type 'pipe
-                   :command (list shell-file-name "-c" command)
-                   :noquery t
-                   :sentinel (lambda (p _event)
-                               (dsh-emacs-shell--on-exit p id buffer))))
+          (let ((output (generate-new-buffer (format " *dsh-shell-%s*" id))))
+            ;; The sentinel owns OUTPUT only after a successful spawn.
+            (unwind-protect
+                (setq proc
+                      (make-process
+                       :name (format "dsh-shell-%s" id)
+                       :buffer output
+                       :connection-type 'pipe
+                       :command (list shell-file-name "-c" command)
+                       :noquery t
+                       :sentinel (lambda (p _event)
+                                   (dsh-emacs-shell--on-exit p id buffer))))
+              (unless proc (kill-buffer output)))
             (when dsh-emacs-shell-timeout
               (process-put proc 'dsh-emacs-shell-timeout-secs
                            dsh-emacs-shell-timeout)

@@ -258,6 +258,33 @@
                                (string-match-p "truncated" (nth 4 done)))))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest dsh-emacs-test-shell-spawn-failure-releases-output-buffer ()
+  :tags '(dsh-unit)
+  (dolist (failure '(error quit))
+    (with-temp-buffer
+      (let (output result)
+        (cl-letf (((symbol-function 'dsh-emacs-render-shell-start)
+                   (lambda (_command) "row"))
+                  ((symbol-function 'make-process)
+                   (lambda (&rest args)
+                     (setq output (plist-get args :buffer))
+                     (if (eq failure 'quit) (signal 'quit nil)
+                       (error "spawn error"))))
+                  ((symbol-function 'dsh-emacs-render-shell-done)
+                   (lambda (&rest args) (setq result args))))
+          (unwind-protect
+              (progn
+                (should-not (dsh-emacs-shell-run "echo hello"))
+                (should (bufferp output))
+                (should-not (buffer-live-p output))
+                (should-not dsh-emacs--shell-procs)
+                (should (equal result
+                               (list "row" nil nil nil
+                                     (if (eq failure 'quit)
+                                         "failed to start: interrupted"
+                                       "failed to start: spawn error")))))
+            (when (buffer-live-p output) (kill-buffer output))))))))
+
 ;; stop/continue notifications do not mean exit: output, timeout, and tracking
 ;; are kept until it actually finishes.
 (ert-deftest dsh-emacs-test-shell-shell-stopped-process-retains-resources ()

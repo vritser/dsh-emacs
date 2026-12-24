@@ -12,8 +12,8 @@
           (dsh-emacs--server-generation 0)
           (dsh-emacs--server-process nil)
           (dsh-emacs--server-alive-check nil)
-          (dsh-emacs--skill-catalogs nil)
-          (dsh-emacs--skill-fetch-inflight nil)
+          (dsh-emacs-catalog--items nil)
+          (dsh-emacs-catalog--requests nil)
           (dsh-emacs-skill-prefetch t)
           (calls 0) timer)
       (unwind-protect
@@ -35,7 +35,7 @@
             (with-temp-buffer
               (apply (timer--function timer) (timer--args timer)))
             (should (= calls (if (eq change 'none) 1 0)))
-            (should-not dsh-emacs--skill-fetch-inflight))
+            (should-not dsh-emacs-catalog--requests))
         (when (timerp timer) (cancel-timer timer))
         (when (buffer-live-p origin) (kill-buffer origin))))))
 
@@ -91,7 +91,7 @@
   (let ((sid "sess-skill")
         (calls 0)
         (seen nil)
-        (old dsh-emacs--skill-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                    (lambda (method params)
@@ -109,7 +109,7 @@
               (should (equal again items))
               (should (equal '((request (sessionId . "sess-skill")))
                              (cdr (assoc "skills/list" seen)))))))
-      (setq dsh-emacs--skill-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 ;; An empty catalog is a real answer: cache it so TAB does not re-fetch a
 ;; session that has no skills
@@ -117,7 +117,7 @@
   :tags '(dsh-unit)
   (let ((sid "sess-skill-empty")
         (calls 0)
-        (old dsh-emacs--skill-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                    (lambda (_m _p)
@@ -129,13 +129,13 @@
               (should (null first))
               (should (null second))
               (should (= calls 1)))))
-      (setq dsh-emacs--skill-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 (ert-deftest dsh-emacs-test-skill-skill-catalog-fetch-async ()
   :tags '(dsh-unit)
   (let ((sid "sess-skill-async")
         (fetched 'none)
-        (old dsh-emacs--skill-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (_m _p cb)
@@ -146,14 +146,14 @@
             (should (consp fetched))
             (should (string= "audit" (dsh-protocol-skill-name (car fetched))))
             (should (equal fetched (dsh-emacs-skill-catalog sid)))))
-      (setq dsh-emacs--skill-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 ;; Several fetches for one session leave exactly one cache entry (string keys
 ;; need assoc-delete-all, same as the command catalog)
 (ert-deftest dsh-emacs-test-skill-skill-catalog-single-entry-per-session ()
   :tags '(dsh-unit)
   (let ((sid "sess-skill-dedup")
-        (old dsh-emacs--skill-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (_m _p cb)
@@ -161,16 +161,16 @@
           (dsh-emacs-skill-catalog-fetch sid)
           (dsh-emacs-skill-catalog-fetch sid)
           (let ((entries (cl-remove-if-not
-                          (lambda (e) (string= sid (car e)))
-                          dsh-emacs--skill-catalogs)))
+                          (lambda (e) (equal (cons 'skills sid) (car e)))
+                          dsh-emacs-catalog--items)))
             (ert-info ((format "%s" "skill-catalog-single-entry-per-session"))
               (should (= 1 (length entries))))))
-      (setq dsh-emacs--skill-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 (ert-deftest dsh-emacs-test-skill-skill-prefetch-schedules-timer ()
   :tags '(dsh-unit)
   (let ((sid "sess-skill-prefetch")
-        (old dsh-emacs--skill-catalogs)
+        (old dsh-emacs-catalog--items)
         (old-pref dsh-emacs-skill-prefetch)
         (old-delay dsh-emacs-skill-prefetch-delay)
         (timers nil))
@@ -182,14 +182,14 @@
             (when timer (push timer timers))
             (ert-info ((format "%s" "skill-prefetch-schedules-timer"))
               (should (timerp timer))))
-          (dsh-emacs-skill--cache-catalog
-           sid (list (dsh-protocol-skill--from-alist '((name . "x")))))
+          (dsh-emacs-catalog--store (cons 'skills sid)
+                                    '((skills . [((name . "x"))])))
           (let ((before (length timer-list)))
             (dsh-emacs-skill-prefetch sid)
             (ert-info ((format "%s" "skill-prefetch-skips-when-cached"))
               (should (= (length timer-list) before)))))
       (mapc #'cancel-timer timers)
-      (setq dsh-emacs--skill-catalogs old
+      (setq dsh-emacs-catalog--items old
             dsh-emacs-skill-prefetch old-pref
             dsh-emacs-skill-prefetch-delay old-delay))))
 
@@ -197,11 +197,11 @@
   :tags '(dsh-unit)
   (let ((sid "sess-skill-refresh")
         (calls 0)
-        (old dsh-emacs--skill-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (progn
-          (dsh-emacs-skill--cache-catalog
-           sid (list (dsh-protocol-skill--from-alist '((name . "old")))))
+          (dsh-emacs-catalog--store (cons 'skills sid)
+                                    '((skills . [((name . "old"))])))
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_m _p cb)
                        (setq calls (1+ calls))
@@ -211,7 +211,7 @@
               (ert-info ((format "%s" "skill-catalog-refresh-replaces-cache"))
                 (should (= calls 1))
                 (should (string= "new" (dsh-protocol-skill-name (car items))))))))
-      (setq dsh-emacs--skill-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 ;; A response from a fetch that a refresh superseded must not repopulate the
 ;; cache: the older request can land after the newer one (this is the race the
@@ -219,8 +219,8 @@
 (ert-deftest dsh-emacs-test-skill-skill-catalog-drops-superseded-response ()
   :tags '(dsh-unit)
   (let ((sid "sess-skill-stale")
-        (old-catalogs dsh-emacs--skill-catalogs)
-        (old-inflight dsh-emacs--skill-fetch-inflight)
+        (old-catalogs dsh-emacs-catalog--items)
+        (old-inflight dsh-emacs-catalog--requests)
         (callbacks nil))
     (unwind-protect
         (progn
@@ -236,16 +236,16 @@
             (ert-info ((format "%s" "skill-catalog-drops-superseded-response"))
               (should (consp items))
               (should (string= "fresh" (dsh-protocol-skill-name (car items)))))))
-      (setq dsh-emacs--skill-catalogs old-catalogs
-            dsh-emacs--skill-fetch-inflight old-inflight))))
+      (setq dsh-emacs-catalog--items old-catalogs
+            dsh-emacs-catalog--requests old-inflight))))
 
 ;; Synchronous completion supersedes prefetch too, including replies delivered
 ;; while the blocking RPC pumps process output, not just after it returns.
 (ert-deftest dsh-emacs-test-skill-skill-sync-supersedes-prefetch-case ()
   :tags '(dsh-unit)
   (dolist (timing '(during after))
-    (let ((dsh-emacs--skill-catalogs nil)
-          (dsh-emacs--skill-fetch-inflight nil)
+    (let ((dsh-emacs-catalog--items nil)
+          (dsh-emacs-catalog--requests nil)
           callback
           (old-callback-ran nil))
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
@@ -264,14 +264,14 @@
           (should (equal '("new") (mapcar #'dsh-protocol-skill-name
                                           (dsh-emacs-skill-catalog "sync-race"))))
           (should (not old-callback-ran))
-          (should (not (assoc "sync-race" dsh-emacs--skill-fetch-inflight))))))))
+          (should (not (assoc '(skills . "sync-race") dsh-emacs-catalog--requests))))))))
 
 ;; A refresh started during a synchronous wait owns the cache and inflight
 ;; marker; completion must not overwrite it when its older RPC returns.
 (ert-deftest dsh-emacs-test-skill-skill-sync-preserves-newer-refresh-inflight ()
   :tags '(dsh-unit)
-  (let ((dsh-emacs--skill-catalogs nil)
-        (dsh-emacs--skill-fetch-inflight nil)
+  (let ((dsh-emacs-catalog--items nil)
+        (dsh-emacs-catalog--requests nil)
         callback)
     (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                (lambda (_method _params cb) (setq callback cb)))
@@ -282,7 +282,7 @@
       (dsh-emacs-skill-catalog-sync "newer-refresh")
       (ert-info ((format "%s" "skill-sync-preserves-newer-refresh-inflight"))
         (should (null (dsh-emacs-skill-catalog "newer-refresh")))
-        (should (assoc "newer-refresh" dsh-emacs--skill-fetch-inflight)))
+        (should (assoc '(skills . "newer-refresh") dsh-emacs-catalog--requests)))
       (funcall callback t '((skills . [((name . "new"))]))))
     (ert-info ((format "%s" "skill-sync-allows-newer-refresh-result"))
       (should (equal '("new") (mapcar #'dsh-protocol-skill-name
@@ -292,15 +292,15 @@
 (ert-deftest dsh-emacs-test-skill-skill-sync-cleans-up-case ()
   :tags '(dsh-unit)
   (dolist (failure '(error quit))
-    (let ((dsh-emacs--skill-catalogs nil)
-          (dsh-emacs--skill-fetch-inflight nil))
+    (let ((dsh-emacs-catalog--items nil)
+          (dsh-emacs-catalog--requests nil))
       (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                  (lambda (&rest _) (signal failure '("test abort")))))
         (condition-case nil
             (dsh-emacs-skill-catalog-sync "sync-abort")
           ((error quit) nil)))
       (ert-info ((format "%s" (format "skill-sync-cleans-up-%s" failure)))
-        (should-not (assoc "sync-abort" dsh-emacs--skill-fetch-inflight))))))
+        (should-not (assoc '(skills . "sync-abort") dsh-emacs-catalog--requests))))))
 
 (provide 'dsh-test-skill)
 ;;; dsh-test-skill.el ends here

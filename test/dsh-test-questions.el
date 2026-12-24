@@ -2387,6 +2387,45 @@
           (dsh-emacs--question-cancelled "one")
           (dsh-emacs--question-cancelled "two"))))))
 
+(ert-deftest dsh-emacs-test-questions-chat-exit-stops-own-deadlines ()
+  :tags '(dsh-unit)
+  (dolist (leave '(kill-buffer fundamental-mode))
+    (with-temp-buffer
+      (let ((dsh-emacs--question-deadlines nil)
+            (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
+            ;; `with-temp-buffer' suppresses kill hooks on recent Emacs.
+            (chat (generate-new-buffer " *dsh-deadlines*"))
+            closed timers)
+        (puthash "s2" (current-buffer) dsh-emacs--chat-buffers)
+        (cl-letf (((symbol-function 'dsh-emacs-events-open-stream)
+                   (lambda (_proc _method args _name handler)
+                     (funcall handler '((remainingMs . 60000)))
+                     (alist-get 'id args)))
+                  ((symbol-function 'dsh-emacs-events-close-stream)
+                   (lambda (_proc id) (push id closed))))
+          (unwind-protect
+              (progn
+                (dsh-emacs--question-watch-timeout
+                 (current-buffer) "other" "s2" "unrelated")
+                (with-current-buffer chat
+                  (dsh-emacs-mode)
+                  (let ((dsh-emacs--event-process 'socket)
+                        (dsh-emacs--event-ready t))
+                    (dolist (id '("one" "two"))
+                      (dsh-emacs--question-watch-timeout
+                       (current-buffer) id "s1" id)
+                      (let ((clock (dsh-emacs--question-clock-for-event id)))
+                        (push (plist-get clock :timer) timers)
+                        (should (memq (car timers) timer-list)))))
+                  (funcall leave))
+                (dolist (timer timers) (should-not (memq timer timer-list)))
+                (should (equal (sort closed #'string<) '("one" "two")))
+                (should (= 1 (length dsh-emacs--question-deadlines)))
+                (should (dsh-emacs--question-clock-for-event "other")))
+            (when (buffer-live-p chat) (kill-buffer chat))
+            (dolist (id '("one" "two" "other"))
+              (dsh-emacs--question-stop-watch id))))))))
+
 (ert-deftest dsh-emacs-test-questions-blocking-timeout-waits-for-socket-ready ()
   :tags '(dsh-unit)
   (with-temp-buffer
@@ -2630,13 +2669,13 @@
 (ert-deftest dsh-emacs-test-questions-ask-live-wire-result-case ()
   :tags '(dsh-unit)
   (dolist (case '(("{\"answers\":[{\"id\":\"q1\",\"selected\":[\"Stacked\"]}]}"
-                   nil success "1/1 answered")
+                   nil tool-success "1/1 answered" nil)
                   ("{\"pending\":true,\"callId\":\"wire-call\"}"
-                   nil success "pending")
-                  ("The question failed" t error "The question failed")))
+                   nil tool-success "pending" continued)
+                  ("The question failed" t tool-error "The question failed" nil)))
     ;; Captured dsh 0.2.0 shape: text and isError belong to the tool message,
     ;; not to a nested content block with type=tool-result.
-    (pcase-let ((`(,text ,is-error ,state ,summary) case))
+    (pcase-let ((`(,text ,is-error ,status ,summary ,tracked) case))
       (with-temp-buffer
         (dsh-emacs-mode)
         (dsh-emacs-modeline-setup)
@@ -2650,13 +2689,14 @@
                                 (toolCallId . "wire-call")
                                 (content . [((type . "text") (text . ,text))])
                                 (isError . ,(if is-error t :json-false))))))))
-        (let ((result (dsh-emacs-render--tool-state "wire-call"))
-              (block (dsh-emacs-test--tool-block-text
-                      (dsh-emacs-render--make-namespace) "tool-wire-call")))
+        (let* ((result (dsh-emacs-render--tool-state "wire-call"))
+               (block (dsh-emacs-ui-find-block
+                       (dsh-emacs-render--make-namespace) "tool-wire-call"))
+               (card (get-text-property (car block) 'dsh-emacs-ui-state)))
           (ert-info ((format "%s" (format "ask-live-wire-result-%s" summary)))
-            (should (equal (plist-get result :result) text))
-            (should (eq (plist-get result :state) state))
-            (should (string-match-p (regexp-quote summary) block))))))))
+            (should (eq (plist-get result :state) tracked))
+            (should (eq (map-elt card :status) status))
+            (should (equal (map-elt card :label-right) summary))))))))
 
 (ert-deftest dsh-emacs-test-questions-ask-pending-result-is-summarized-and-explained ()
   :tags '(dsh-unit)
@@ -2731,9 +2771,7 @@
       (should (equal state (dsh-emacs-render--tool-state "hidden-ask")))
       (setq-local dsh-emacs-show-tool-calls t)
       (dsh-emacs-render-question-settled "hidden-ask" answers)
-      (should (equal answers
-                     (plist-get (dsh-emacs-render--tool-state "hidden-ask")
-                                :result)))
+      (should-not (dsh-emacs-render--tool-state "hidden-ask"))
       (let ((block (dsh-emacs-test--tool-block-text ns "tool-hidden-ask")))
         (should (string-match-p "Ask question · 1/1 answered" block))
         ;; Completing the row preserves the user's collapsed presentation.
@@ -2743,17 +2781,14 @@
       (should (string-match-p
                "^   1\\. ✓ Stacked$"
                (dsh-emacs-test--tool-block-text ns "tool-hidden-ask")))
-      (let ((completed (buffer-string))
-            (settled-state
-             (copy-tree (dsh-emacs-render--tool-state "hidden-ask"))))
+      (let ((completed (buffer-string)))
         (should-not
          (dsh-emacs-render-question-settled
           "hidden-ask"
           (json-encode
            '((answers . [((id . "q1") (selected . ["Compact"]))])))))
         (should (equal completed (buffer-string)))
-        (should (equal settled-state
-                       (dsh-emacs-render--tool-state "hidden-ask")))))))
+        (should-not (dsh-emacs-render--tool-state "hidden-ask"))))))
 
 (ert-deftest dsh-emacs-test-questions-ask-in-time-answer-is-not-overwritten-by-projection ()
   :tags '(dsh-unit)

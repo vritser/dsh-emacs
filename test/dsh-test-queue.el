@@ -953,6 +953,8 @@
                                            :noquery t)))
                              (push process processes)
                              process))))
+                (with-current-buffer dsh-emacs--sessions-buffer
+                  (setq major-mode 'dsh-emacs-session-mode))
                 (dsh-emacs-open-session "queue-reopen")
                 (setq chat dsh-emacs--current-buffer)
                 (dsh-emacs-events--host-control-baseline

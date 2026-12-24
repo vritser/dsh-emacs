@@ -31,8 +31,6 @@
 
 (declare-function dsh-emacs-subagent--child-p "dsh-emacs-subagent" ())
 
-(defvar dsh-emacs--buffer-session)
-
 (defvar-local dsh-emacs-team--projection nil
   "Latest decoded `agentTeam' projection for this chat, or nil when unknown.")
 

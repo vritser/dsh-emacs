@@ -51,8 +51,6 @@
                   (process stream-id))
 (declare-function dsh-emacs-events-open-stream "dsh-emacs-events"
                   (process endpoint args name handler))
-(defvar dsh-emacs--buffer-session)
-(defvar dsh-emacs--current-session)
 (defvar dsh-emacs--event-process)
 
 (defvar-local dsh-emacs-jobs--roster nil

@@ -49,12 +49,9 @@
 
 ;;; Code:
 
-(require 'cl-lib)
+(require 'dsh-emacs-catalog)
 (require 'dsh-emacs-protocol)
-(require 'dsh-emacs-server)
 (require 'dsh-emacs-ui)
-
-(declare-function dsh-emacs--active-session-id "dsh-emacs.el" ())
 
 (defgroup dsh-emacs-skill nil
   "Skill catalog (skills/list) and its /name gestures."
@@ -78,149 +75,40 @@ would be starved by the pending event-stream output."
   :type 'number
   :group 'dsh-emacs-skill)
 
-(defvar dsh-emacs--skill-catalogs nil
-  "Alist of (SESSION-ID . ITEMS) caching `skills/list' catalogs.
-ITEMS is a list of `dsh-protocol-skill' structs in the host's order.  A
-session whose catalog is genuinely empty keeps an entry with nil ITEMS,
-so a later completion does not re-fetch it.")
-
-(defvar dsh-emacs--skill-fetch-inflight nil
-  "Current (SESSION-ID . KIND) requests, compared by cell identity.
-KIND is `sync' or `async'.  Replacement invalidates every older reply.")
-
 ;; ---------------------------------------------------------------------------
 ;; Catalog (skills/list)
 ;; ---------------------------------------------------------------------------
 
-(defun dsh-emacs-skill--parse (value)
-  "Return VALUE (a `skills/list' response) as a list of `dsh-protocol-skill'."
-  (dsh-protocol-skill-list-skills
-   (dsh-protocol-skill-list--from-alist value)))
-
-(defun dsh-emacs-skill--fetched-p (session-id)
-  "Non-nil when SESSION-ID's catalog has been fetched (even when empty)."
-  (assoc session-id dsh-emacs--skill-catalogs))
-
 (defun dsh-emacs-skill-catalog (&optional session-id)
-  "Return the cached skill catalog (list of `dsh-protocol-skill') for
-SESSION-ID (default: the active session), or nil when not yet fetched."
-  (cdr (assoc (or session-id (dsh-emacs--active-session-id))
-              dsh-emacs--skill-catalogs)))
-
-(defun dsh-emacs-skill--cache-catalog (session-id items)
-  "Store ITEMS as the cached skill catalog of SESSION-ID."
-  (setq dsh-emacs--skill-catalogs
-        (cons (cons session-id items)
-              (assoc-delete-all session-id dsh-emacs--skill-catalogs))))
+  "Return cached skills for SESSION-ID, defaulting to the active session."
+  (dsh-emacs-catalog--get 'skills session-id))
 
 (defun dsh-emacs-skill-catalog-invalidate (session-id)
-  "Drop the cached catalog (and any in-flight fetch flag) of SESSION-ID.
-A later `dsh-emacs-skill-catalog' / completion trigger re-fetches from
-the server.  A response still in flight for SESSION-ID is superseded: it
-can no longer repopulate the dropped cache nor clear a newer fetch's
-flag."
-  (setq dsh-emacs--skill-catalogs
-        (assoc-delete-all session-id dsh-emacs--skill-catalogs)
-        dsh-emacs--skill-fetch-inflight
-        (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
+  "Forget SESSION-ID's skills and discard replies to outstanding reads."
+  (dsh-emacs-catalog--invalidate 'skills session-id))
 
 (defun dsh-emacs-skill-catalog-fetch (session-id &optional callback)
-  "Fetch the `skills/list' catalog of SESSION-ID asynchronously.
-Caches the result; CALLBACK (optional) receives the item list (nil on
-failure — the error is already reported).  A fetch already in flight
-for SESSION-ID is not duplicated, and a response whose fetch
-`dsh-emacs-skill-catalog-invalidate' superseded is dropped instead of
-overwriting the newer catalog."
-  (dsh-emacs--server-capture-owner)
-  (unless (assoc session-id dsh-emacs--skill-fetch-inflight)
-    (let ((request (cons session-id 'async)))
-      (setq dsh-emacs--skill-fetch-inflight
-            (cons request (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
-      (dsh-emacs--rpc-cache-read
-       "skills/list" (dsh-protocol-skills-list-request session-id)
-       (lambda (ok value abandoned)
-         (when (eq request (assoc session-id dsh-emacs--skill-fetch-inflight))
-           (setq dsh-emacs--skill-fetch-inflight
-                 (delq request dsh-emacs--skill-fetch-inflight))
-           (let ((items (and ok (dsh-emacs-skill--parse value))))
-             (when ok
-               (dsh-emacs-skill--cache-catalog session-id items))
-             (when (and (not abandoned) (functionp callback))
-               ;; The callback may run inside a process filter: swallow the C-g quit.
-               (condition-case nil
-                   (funcall callback (and ok items))
-                 (quit nil))))))))))
+  "Fetch SESSION-ID's skills asynchronously unless a read is in flight.
+CALLBACK receives the items, or nil on failure or an empty result.
+Superseded reads never update the cache or notify CALLBACK."
+  (dsh-emacs-catalog--fetch 'skills session-id 'async callback))
 
 (defun dsh-emacs-skill-catalog-sync (session-id)
-  "Fetch and cache the `skills/list' catalog of SESSION-ID synchronously.
-Returns the item list (possibly empty), or nil on failure (a message is
-emitted).  A catalog already fetched — even an empty one — is returned
-from cache without a round trip.  A new synchronous fetch supersedes older
-requests, and may itself be superseded while the RPC processes events."
-  (if (dsh-emacs-skill--fetched-p session-id)
-      (dsh-emacs-skill-catalog session-id)
-    (let ((request (cons session-id 'sync)))
-      (setq dsh-emacs--skill-fetch-inflight
-            (cons request (assoc-delete-all session-id dsh-emacs--skill-fetch-inflight)))
-      (unwind-protect
-          (let ((res (dsh-emacs--rpc-request
-                      "skills/list"
-                      (dsh-protocol-skills-list-request session-id))))
-            (cond
-             ((not (eq request (assoc session-id dsh-emacs--skill-fetch-inflight)))
-              (dsh-emacs-skill-catalog session-id))
-             ((car res)
-              (let ((items (dsh-emacs-skill--parse (cdr res))))
-                (dsh-emacs-skill--cache-catalog session-id items)
-                items))
-             (t
-              (message "Failed to list skills: %s"
-                       (dsh-emacs-rpc-error-text (cdr res)))
-              nil)))
-        (setq dsh-emacs--skill-fetch-inflight
-              (delq request dsh-emacs--skill-fetch-inflight))))))
+  "Return cached skills for SESSION-ID, reading synchronously on a miss.
+An empty result is cached.  Failure returns nil and reports a message."
+  (dsh-emacs-catalog--fetch 'skills session-id 'sync))
 
 (defun dsh-emacs-skill-prefetch (session-id)
-  "Pre-fetch the `skills/list' catalog of SESSION-ID lazily.
-Called when a chat buffer opens: the catalog is fetched on a short
-timer (see `dsh-emacs-skill-prefetch-delay') so the first \"/\"
-completion does not block on the network.  No-op unless
-`dsh-emacs-skill-prefetch' is enabled, the catalog has not been fetched
-and no fetch is already in flight.  Retain the calling buffer and server
-owner; do nothing if either expires.  Returns the timer, or nil."
-  (when (and dsh-emacs-skill-prefetch
-             session-id
-             (not (dsh-emacs-skill--fetched-p session-id))
-             (not (assoc session-id dsh-emacs--skill-fetch-inflight)))
-    (let ((origin (current-buffer))
-          (owner (dsh-emacs--server-capture-owner)))
-      (dsh-emacs--server-run-later
-       dsh-emacs-skill-prefetch-delay nil
-       (lambda ()
-         (when (and (buffer-live-p origin)
-                    (dsh-emacs--server-current-p (car owner) (cdr owner)))
-           (with-current-buffer origin
-             (let ((dsh-emacs--server-work-owner owner))
-               (dsh-emacs-skill-catalog-fetch session-id)))))))))
+  "Schedule a skills read for SESSION-ID when enabled and still needed.
+Return the timer, or nil if the catalog is cached, busy or disabled."
+  (when dsh-emacs-skill-prefetch
+    (dsh-emacs-catalog--prefetch 'skills session-id
+                                 dsh-emacs-skill-prefetch-delay)))
 
 (defun dsh-emacs-skill-catalog-refresh (&optional session-id)
-  "Re-fetch and re-cache the `skills/list' catalog, then report.
-Refreshes SESSION-ID (default: the active session), which is useful
-after the agent preset changed while a session stays open.  Runs
-asynchronously; the result is shown via message."
+  "Refresh skills for SESSION-ID or the active session after a preset change."
   (interactive)
-  (let ((sid (or session-id (dsh-emacs--active-session-id))))
-    (unless sid (user-error "Open or select a session first"))
-    (dsh-emacs-skill-catalog-invalidate sid)
-    (dsh-emacs-skill-catalog-fetch
-     sid
-     ;; The callback gets nil items both when the fetch failed and when the
-     ;; session genuinely has no skills, so the cache entry (not the item list)
-     ;; tells the two apart.
-     (lambda (items)
-       (if (dsh-emacs-skill--fetched-p sid)
-           (message "Skills refreshed: %d available" (length items))
-         (message "Skill refresh failed (see *Messages*)"))))))
+  (dsh-emacs-catalog--refresh 'skills session-id "Skill"))
 
 ;; ---------------------------------------------------------------------------
 ;; Presentation and file access
@@ -248,11 +136,6 @@ SKILL is a `dsh-protocol-skill'; its PATH comes from the host (dsh
         (dsh-emacs-ui-navigate (point-marker) #'find-file path)
       (user-error "Skill /%s has no SKILL.md path"
                   (dsh-protocol-skill-name skill)))))
-
-(defun dsh-emacs-skill--disconnect ()
-  "Clear all skill catalogs and invalidate pending fetch identities."
-  (setq dsh-emacs--skill-catalogs nil
-        dsh-emacs--skill-fetch-inflight nil))
 
 (provide 'dsh-emacs-skill)
 

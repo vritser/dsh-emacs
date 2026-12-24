@@ -511,6 +511,7 @@
           (setq dsh-emacs--workspaces nil)
           (setq dsh-emacs--archived-sessions nil)
           (with-current-buffer list-buf
+            (setq major-mode 'dsh-emacs-session-mode)
             (erase-buffer)
             (insert "placeholder"))
           (setq dsh-emacs--sessions-buffer (buffer-name list-buf))
@@ -2490,8 +2491,8 @@
             (should (equal (nreverse batches)
                            (cl-loop for i below 32 collect
                                     (list (format "batch-%d" i)
-                                          'subagentCatalog 'subagent
-                                          'subagentTiming 'tokenUsage))))
+                                          'catalog 'identity
+                                          'timing 'token-usage))))
             (ert-info ((format "%s" "session-baseline-repaints-once-after-all-caches"))
               (should (equal snapshots '((32 "Title 31")))))
             (setq snapshots nil)

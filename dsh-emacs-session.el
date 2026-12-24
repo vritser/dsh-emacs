@@ -54,6 +54,7 @@
 (require 'hl-line)
 (require 'dsh-emacs-faces)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
 
 (defvar dsh-emacs-events--readings)
@@ -65,14 +66,12 @@
 ;; compilation does not mistake the intentional load order for missing
 ;; functions.
 (declare-function dsh-emacs-list-sessions "dsh-emacs" ())
-(declare-function dsh-emacs--workspace-id-by-path "dsh-emacs" (dir workspaces))
 (declare-function dsh-emacs-new-session "dsh-emacs" (&optional cwd workspace-id preset))
 (declare-function dsh-emacs-new-session-choose-preset "dsh-emacs" ())
 (declare-function dsh-emacs-open-session "dsh-emacs"
                   (session-id &optional address other-window))
 (declare-function dsh-emacs-open-subagent "dsh-emacs"
                   (parent entry &optional other-window))
-(declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
 (declare-function dsh-emacs-subagent--cell "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--value "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--label "dsh-emacs-subagent" (entry))
@@ -82,26 +81,14 @@
 (declare-function dsh-emacs-subagent--annotation "dsh-emacs-subagent" (parent entry))
 (declare-function dsh-emacs-subagent-address "dsh-emacs-subagent" (parent entry))
 (defvar dsh-emacs--subagent-catalogs)
-(declare-function dsh-emacs-rename-session "dsh-emacs" (session-id new-title))
-(declare-function dsh-emacs-archive-session "dsh-emacs" (session-id))
-(declare-function dsh-emacs-unarchive-session "dsh-emacs" (session-id))
-(declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
-(declare-function dsh-emacs-create-workspace "dsh-emacs" (path))
-(declare-function dsh-emacs-rename-workspace "dsh-emacs" (workspace-id new-title))
-(declare-function dsh-emacs-delete-workspace "dsh-emacs" (workspace-id))
-(declare-function dsh-emacs-move-workspace "dsh-emacs" (workspace-id before-workspace-id))
+(declare-function dsh-emacs-subagent-require "dsh-emacs-subagent"
+                  (action &optional session-id))
+(declare-function dsh-emacs-events--core-workspace-rebaseline "dsh-emacs-events" ())
 (declare-function dsh-emacs-events-host-connect "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-baselines-ready-p "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-maybe-disconnect "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-repaint-cancel "dsh-emacs-events" ())
 
-;; Defvars for cross-file caches owned by dsh-emacs.el, so native
-;; compilation does not treat the reads as free-variable errors.
-(defvar dsh-emacs--sessions)
-(defvar dsh-emacs--workspaces)
-(defvar dsh-emacs--archived-sessions)
-(defvar dsh-emacs--pinned-sessions)
-(defvar dsh-emacs--current-session)
 ;; Declare-only forward forms for buffer-local filter state defined further
 ;; down (the header/render uses near the top precede their `defvar-local').
 (defvar dsh-emacs-session--filter-ws-id)
@@ -248,15 +235,13 @@ current session-list buffer; `dsh-emacs-collapse-workspaces' and
   ;; face); do not impose a custom background.
   (hl-line-mode 1)
   (add-hook 'pre-command-hook #'dsh-emacs-session--cancel-auto-jump nil t)
-  (add-hook 'kill-buffer-hook #'dsh-emacs-session--auto-refresh-stop nil t)
-  ;; A pending coalesced repaint is cancelled only by the buffer owning it.
-  (add-hook 'kill-buffer-hook #'dsh-emacs-session--cancel-pending-repaint nil t)
+  (dolist (hook '(kill-buffer-hook change-major-mode-hook))
+    (add-hook hook #'dsh-emacs-session--auto-refresh-stop nil t)
+    (add-hook hook #'dsh-emacs-session--cancel-pending-repaint nil t)
+    ;; Release the core stream only when the list was its last owner.
+    (add-hook hook #'dsh-emacs-events--host-maybe-disconnect t t))
   (dsh-emacs-session--auto-refresh-start)
   (dsh-emacs-events-host-connect)
-  ;; The core stream is client-wide: closing the list keeps it for any open
-  ;; chat; closing the last owner tears it down (appended so the list buffer
-  ;; itself is not counted as a live owner).
-  (add-hook 'kill-buffer-hook #'dsh-emacs-events--host-maybe-disconnect t t)
   (dsh-emacs-session--render))
 
 ;;; ---------------------------------------------------------------------------
@@ -415,7 +400,7 @@ instead move point to the middle of the window."
                                   dsh-emacs--subagent-catalogs
                                   when (cl-find
                                         id (dsh-emacs-subagent--value
-                                            owner 'subagentCatalog)
+                                            owner 'catalog)
                                         :key #'dsh-protocol-subagent-entry-id
                                         :test #'equal)
                                   return owner))))
@@ -912,7 +897,7 @@ Real workspaces use their server ids; synthetic groups use `:ungrouped',
 Sessions without a nonempty child catalog are left unchanged."
   (interactive)
   (if-let* ((id (dsh-emacs-session-id-at-point)))
-      (when (dsh-emacs-subagent--value id 'subagentCatalog)
+      (when (dsh-emacs-subagent--value id 'catalog)
         ;; A user fold takes precedence over an unfinished open-time jump.
         (dsh-emacs-session--cancel-auto-jump)
         (if (member id dsh-emacs-session--expanded-subagents)
@@ -1004,6 +989,227 @@ answer clears the filter.  `g' refreshes while keeping the filter."
     (cancel-timer dsh-emacs-session--auto-refresh-timer))
   (setq dsh-emacs-session--auto-refresh-timer nil))
 
+;; Public entry commands load the coordinator so navigation and the
+;; workspace stream are available even when autoloaded in a fresh Emacs.
+;;;###autoload (autoload 'dsh-emacs-fork-session "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-list-workspaces "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-create-workspace "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-rename-workspace "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-delete-workspace "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-move-workspace "dsh-emacs" nil t)
+
+(defun dsh-emacs--completing-session-id (prompt &optional filter empty-message)
+  "Read a session id with completion against the cached session list.
+Choices show the display title (like the list); the returned value is
+always the session id.  FILTER, when given, restricts the candidates to
+the sessions it accepts (unarchive offers only the archived rows); when
+that leaves nothing to choose, signal EMPTY-MESSAGE instead of letting
+`completing-read' fail on an empty collection."
+  (let ((entries
+         (cl-loop for session in dsh-emacs--sessions
+                  for id = (dsh-protocol-session-session-id session)
+                  when (or (null filter) (funcall filter session))
+                  collect (cons (format "%-30s  %s"
+                                        (dsh-emacs-session--display-title session)
+                                        id)
+                                id))))
+    (unless entries
+      (user-error "%s" (or empty-message "No session to choose from")))
+    (cdr (assoc (completing-read prompt entries nil t) entries))))
+
+(defun dsh-emacs--fork-failure-text (value)
+  "Explain a failed `session/fork' with error VALUE.
+An unavailable-preset error also lists the preset ids the server does
+provide; every other failure uses the generic RPC error text."
+  (let ((preset-error
+         (dsh-protocol-agent-preset-error--from-alist value)))
+    (if (and preset-error (cdr preset-error))
+        (format "%s; available presets: %s"
+                (dsh-emacs-rpc-error-text value)
+                (string-join (cdr preset-error) ", "))
+      (dsh-emacs-rpc-error-text value))))
+
+(defun dsh-emacs-fork-session (session-id &optional at-seq)
+  "Fork SESSION-ID into a new child session that inherits its history.
+AT-SEQ selects an exact inclusive event boundary.  When omitted, the child
+inherits through the latest completed turn.  After the RPC confirms, the
+list refreshes and the child buffer opens with the same workspace path."
+  (interactive (list (dsh-emacs--completing-session-id "Fork session: ")))
+  (unless (or (null at-seq) (and (integerp at-seq) (>= at-seq 0)))
+    (user-error "Invalid fork event sequence: %S" at-seq))
+  (dsh-emacs-subagent-require 'mutate session-id)
+  (dsh-emacs-server-ensure)
+  (dsh-emacs--rpc-async "session/fork"
+                        (dsh-protocol-session-fork-request session-id at-seq)
+                        (lambda (ok value)
+                          (if (not ok)
+                              (message "Failed to fork session: %s"
+                                       (dsh-emacs--fork-failure-text value))
+                            (let ((child-id
+                                   (dsh-protocol-session-session-id
+                                    (dsh-protocol-session--from-alist value))))
+                              (unless child-id
+                                (user-error "session/fork returned no sessionId"))
+                              (dsh-emacs-list-sessions)
+                              (message "Forked %s -> %s" session-id child-id)
+                              (dsh-emacs-open-session child-id))))))
+
+(defun dsh-emacs-session--archive (session-id restore)
+  "Archive SESSION-ID or RESTORE it, installing the returned set."
+  (dsh-emacs-subagent-require 'mutate session-id)
+  (dsh-emacs-server-ensure)
+  (dsh-emacs--rpc-async
+   (if restore "workspace/unarchiveSession" "workspace/archiveSession")
+   (dsh-protocol-workspace-archive-session-request session-id)
+   (lambda (ok value)
+     (if (not ok)
+         (message "Failed to %s: %s" (if restore "restore session" "archive")
+                  (dsh-emacs-rpc-error-text value))
+       (setq dsh-emacs--archived-sessions
+             (dsh-emacs--normalize-archived
+              (dsh-protocol-archived-set-archived-session-ids
+               (dsh-protocol-archived-set--from-alist value))))
+       (dsh-emacs-list-sessions)
+       (message "Session %s" (if restore "restored" "archived"))))))
+
+(defun dsh-emacs-archive-session (session-id)
+  "Archive SESSION-ID and refresh the workspace view."
+  (interactive (list (dsh-emacs--completing-session-id "Archive session: ")))
+  (dsh-emacs-session--archive session-id nil))
+
+(defun dsh-emacs--archived-session-p (session)
+  "Whether SESSION is in the cached archived set."
+  (and dsh-emacs--archived-sessions
+       (gethash (dsh-protocol-session-session-id session)
+                dsh-emacs--archived-sessions)))
+
+(defun dsh-emacs-unarchive-session (session-id)
+  "Restore archived SESSION-ID to its workspace view."
+  (interactive (list (dsh-emacs--completing-session-id
+                      "Unarchive session: " #'dsh-emacs--archived-session-p
+                      "No archived session can be restored")))
+  (dsh-emacs-session--archive session-id t))
+
+(defun dsh-emacs-rename-session (session-id new-title)
+  "Rename session SESSION-ID to NEW-TITLE.
+Interactively the target is read with completion, except inside a chat
+buffer, where that buffer's own session is renamed without a picker; the
+title prompt is prefilled with the session's current title."
+  (interactive
+   (let* ((sid (or (and (derived-mode-p 'dsh-emacs-mode)
+                        (dsh-emacs--active-session-id))
+                   (dsh-emacs--completing-session-id "Rename session: ")))
+          (item (dsh-emacs--chat-session-item sid)))
+     (list sid
+           (read-string "New title: "
+                        (or (and item (dsh-protocol-session-title-value item)) "")))))
+  (dsh-emacs-subagent-require 'mutate session-id)
+  (dsh-emacs-server-ensure)
+  (dsh-emacs--rpc-async "session/rename"
+                        (dsh-protocol-session-rename-request session-id new-title)
+                        (lambda (ok value)
+                          (if ok
+                              (progn
+                                (dsh-emacs-list-sessions)
+                                (message "Session renamed"))
+                            (message "Failed to rename: %s"
+                                     (dsh-emacs-rpc-error-text value))))))
+
+(defun dsh-emacs-list-workspaces ()
+  "Re-baseline the workspace cache from the core `workspace/follow' stream.
+The 0.1.2 protocol has no `workspace/list' RPC: the list state comes from
+the `workspace/follow' logical stream (a baseline frame on open).  A
+refresh re-opens that stream on the live core connection (retiring the
+previous one first).  The fresh baseline replaces workspaces, archives
+and pin ranks and repaints the list.
+When no core connection is open it is started, and the connect's own
+`workspace/follow' baseline (opened by `dsh-emacs-events--host-open' once
+the handshake completes) repaints — no immediate re-baseline is attempted
+on a not-yet-handshaken socket."
+  (interactive)
+  (dsh-emacs-server-ensure)
+  (unless (dsh-emacs-events--core-workspace-rebaseline)
+    (dsh-emacs-events-host-connect)))
+
+(defun dsh-emacs-session--change-workspace (method params verb result)
+  "Send METHOD with PARAMS and refresh workspace membership on success.
+VERB and RESULT describe the change for the minibuffer."
+  (dsh-emacs-server-ensure)
+  (dsh-emacs--rpc-async
+   method params
+   (lambda (ok value)
+     (if (not ok)
+         (message "Failed to %s workspace: %s" verb (dsh-emacs-rpc-error-text value))
+       (dsh-emacs-list-workspaces)
+       (message "Workspace %s" result)))))
+
+(defun dsh-emacs-create-workspace (path)
+  "Create a workspace.  PATH is the path of an existing directory."
+  (interactive "DWorkspace directory: ")
+  (dsh-emacs-session--change-workspace
+   "workspace/create" (dsh-protocol-workspace-create-request (expand-file-name path))
+   "create" "created"))
+
+(defun dsh-emacs-rename-workspace (workspace-id new-title)
+  "Rename workspace."
+  (interactive
+   (list (read-string "Workspace id: ")
+         (read-string "New workspace title: ")))
+  (dsh-emacs-session--change-workspace
+   "workspace/rename" (dsh-protocol-workspace-rename-request workspace-id new-title)
+   "rename" "renamed"))
+
+(defun dsh-emacs-delete-workspace (workspace-id)
+  "Delete workspace.  The directory and session logs are not deleted."
+  (interactive
+   (let ((id (read-string "Delete workspace id: ")))
+     (if (yes-or-no-p (format "Delete workspace %s? " id))
+         (list id)
+       (keyboard-quit))))
+  (dsh-emacs-session--change-workspace
+   "workspace/delete" (dsh-protocol-workspace-delete-request workspace-id)
+   "delete" "deleted"))
+
+(defun dsh-emacs-move-workspace (workspace-id before-workspace-id)
+  "Move WORKSPACE-ID before BEFORE-WORKSPACE-ID in the workspace order.
+With nil BEFORE-WORKSPACE-ID the workspace moves to the end.
+Mirrors dsh web's drag ordering (`workspace/insertBefore'): the response
+carries the authoritative workspaceIds, which reorder the local cache so
+the session list regroups immediately (the `workspace/follow' stream also
+repaints)."
+  (interactive
+   (list (read-string "Move workspace id: ")
+         (let ((s (read-string "Insert before workspace id (blank for end): " nil nil t)))
+           (and (not (string-empty-p s)) s))))
+  (dsh-emacs-server-ensure)
+  (dsh-emacs--rpc-async
+   "workspace/insertBefore"
+   (dsh-protocol-workspace-insert-before-request workspace-id before-workspace-id)
+   (lambda (ok value)
+     (if (not ok)
+         (message "Failed to reorder: %s" (dsh-emacs-rpc-error-text value))
+       (when-let* ((ids (dsh-protocol-workspace-order--from-alist value)))
+         (dsh-emacs--reorder-workspaces ids)
+         (dsh-emacs-list-workspaces))
+       (message "Workspace reordered")))))
+
+(defun dsh-emacs-copy-session-id ()
+  "Copy the current session id to the kill ring.
+In a chat buffer this is the chat's session id.  In the session list it is
+the session on the current row; a subagent row copies the child's own id."
+  (interactive)
+  (let ((session-id
+         (cond
+          ((derived-mode-p 'dsh-emacs-session-mode)
+           (or (dsh-emacs-session-id-at-point)
+               (user-error "No session at point")))
+          ((derived-mode-p 'dsh-emacs-mode)
+           (or dsh-emacs--buffer-session
+               (user-error "No session is open")))
+          (t (user-error "Not in a dsh chat or session list")))))
+    (kill-new session-id)
+    (message "Copied session id: %s" session-id)))
+
 (defun dsh-emacs-fork-session-at-point ()
   "Fork the session under point into a new child session."
   (interactive)
@@ -1013,22 +1219,6 @@ answer clears the filter.  `g' refreshes while keeping the filter."
   (let ((session-id (dsh-emacs-session-id-at-point)))
     (unless session-id (user-error "No session at point"))
     (dsh-emacs-fork-session session-id)))
-
-(defun dsh-emacs-session--title (session)
-  "Return SESSION's auto-generated title (summary text), or nil.
-The API carries it at `projections.values.title' — the first-user-prompt
-summary that dsh web shows in the session list.  (Not under sessionStats.)"
-  (dsh-protocol-session-title-value session))
-
-(defun dsh-emacs-session--display-title (session)
-  "Display name for SESSION, matching dsh web: \"New Session\" for blank
-rows, otherwise the generated summary title, else a cwd-derived name."
-  (let ((blank (dsh-protocol-session-blank session))
-        (inferred (dsh-emacs-session--title session)))
-    (cond
-     (blank "New Session")
-     ((and inferred (not (string-empty-p inferred))) inferred)
-     (t (dsh-emacs-session--generate-name session)))))
 
 (defconst dsh-emacs-session--title-width 46
   "Display columns reserved for a session title in the session list.")
@@ -1104,7 +1294,7 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
          (running (if child (equal activity "running")
                     (dsh-protocol-session-running session)))
          (updated-at (and session (dsh-protocol-session-updated-at session)))
-         (cell (dsh-emacs-subagent--cell session-id 'subagentCatalog))
+         (cell (dsh-emacs-subagent--cell session-id 'catalog))
          (catalog (and cell (dsh-protocol-subagent-cell-value cell)))
          (state (gethash session-id dsh-emacs--subagent-catalogs))
          (expanded (member session-id dsh-emacs-session--expanded-subagents))
@@ -1231,13 +1421,6 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
 ;;; ---------------------------------------------------------------------------
 ;;; Helpers
 ;;; ---------------------------------------------------------------------------
-
-(defun dsh-emacs-session--generate-name (session)
-  "Generate a name for SESSION when it has no title."
-  (let ((cwd (or (dsh-protocol-session-cwd session) "")))
-    (if (not (string-empty-p cwd))
-        (file-name-nondirectory (directory-file-name cwd))
-      "Untitled")))
 
 (defun dsh-emacs-session--compact-time (timestamp)
   "Format TIMESTAMP as compact relative time (e.g., 'now', '5m', '3h', '2d').
@@ -1386,7 +1569,7 @@ See `dsh-emacs-session--compute-status' for reminder precedence."
   (dsh-emacs-server-ensure)
   (let* ((session-id (dsh-emacs-session-id-at-point))
          (session (dsh-emacs-session-at-point))
-         (current-title (and session (dsh-emacs-session--title session)))
+         (current-title (and session (dsh-protocol-session-title-value session)))
          (new-title (read-string "New title: " (or current-title ""))))
     (when session-id
       (dsh-emacs-rename-session session-id new-title))))
@@ -1484,7 +1667,7 @@ session list and the follow/control projection frames)."
       (let* ((cwd (or (dsh-protocol-session-cwd session) ""))
              (running (dsh-protocol-session-running session))
              (updated-at (dsh-protocol-session-updated-at session))
-             (title (dsh-emacs-session--title session))
+             (title (dsh-protocol-session-title-value session))
              (preset (or (dsh-protocol-session-agent-preset session) ""))
              (status (dsh-emacs-session--compute-status session-id running))
              (time-str (dsh-emacs-session--compact-time updated-at))
@@ -1552,7 +1735,7 @@ rows except the currently-open session."
                    sid kind
                    (if blank "B" " ")
                    (or (dsh-protocol-session-parent-session-id session) "-")
-                   (or (dsh-emacs-session--title session) "Untitled")))))
+                   (or (dsh-protocol-session-title-value session) "Untitled")))))
     (message "Ungrouped: %d session(s), dsh web keeps the non-blank ones" shown)))
 
 (provide 'dsh-emacs-session)

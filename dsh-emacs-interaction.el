@@ -22,6 +22,7 @@
 (require 'dsh-emacs-protocol)
 (require 'dsh-emacs-server)
 (require 'dsh-emacs-faces)
+(require 'dsh-emacs-notify)
 (require 'dsh-emacs-subagent)
 (require 'dsh-emacs-plan)
 
@@ -35,20 +36,17 @@
                   (call-id answers-json))
 (declare-function dsh-emacs-render-approval "dsh-emacs-render" (frame))
 (declare-function dsh-emacs-render--forget-approval-audit "dsh-emacs-render" (frame))
-(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" ())
+(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" (&optional coalesce))
 (declare-function dsh-emacs-events--host-needed-p "dsh-emacs-events" (&optional except))
 (declare-function dsh-emacs-events-host-disconnect "dsh-emacs-events" ())
 (defvar dsh-emacs-events--host-process)
 (defvar dsh-emacs--sessions-buffer)
-(declare-function dsh-emacs-notify--post "dsh-emacs-render"
-                  (session-id body &optional buffer))
 (declare-function dsh-emacs--chat-buffer-name "dsh-emacs" (session-id))
 (defvar dsh-emacs-events--client-id)
 (defvar dsh-emacs-events--dispatching)
 (defvar dsh-emacs--event-process)
 (defvar dsh-emacs--event-ready)
 (defvar dsh-emacs--chat-buffers)
-(defvar dsh-emacs--buffer-session)
 
 (defcustom dsh-emacs-question-skip-key "C-c C-s"
   "Key that skips the current ask question (answers it with an empty
@@ -1321,8 +1319,12 @@ Keep its original reason for audit matching and its translation for display."
   (when-let* ((frame (dsh-emacs--approval-find event-id)))
     (dsh-emacs--approval-update frame 'cancelled)))
 
-(defun dsh-emacs--approval-chat-closed ()
-  "Detach this chat without giving up its live host deliveries."
+(defun dsh-emacs--interaction-chat-closed ()
+  "Stop this chat's deadline observers and detach its live approvals.
+Queued questions retain their normal answer or decline path."
+  (dolist (clock dsh-emacs--question-deadlines)
+    (when (eq (plist-get clock :chat) (current-buffer))
+      (dsh-emacs--question-stop-watch (plist-get clock :event))))
   (dolist (frame dsh-emacs--approval-queue)
     (when (eq (plist-get frame :chat) (current-buffer))
       (setf (plist-get frame :chat) nil))))

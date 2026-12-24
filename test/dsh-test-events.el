@@ -559,7 +559,7 @@
                   (should-not (gethash "follow-shapes" dsh-emacs--subagent-catalogs)))
               (should (= 9 (dsh-protocol-user-questions-seq dsh-emacs--session-questions)))
               (should (= 9 (dsh-protocol-subagent-cell-seq
-                            (dsh-emacs-subagent--cell "follow-shapes" 'subagentCatalog)))))))))))
+                            (dsh-emacs-subagent--cell "follow-shapes" 'catalog)))))))))))
 
 (ert-deftest dsh-emacs-test-events-follow-projections-apply-in-order-without-inbox ()
   :tags '(dsh-unit)
@@ -615,7 +615,7 @@
               (should (equal "Follow goal" (dsh-protocol-goal-objective dsh-emacs--composer-goal)))
               (should (= 9 (dsh-protocol-user-questions-seq dsh-emacs--session-questions)))
               (should (= 9 (dsh-protocol-subagent-cell-seq
-                            (dsh-emacs-subagent--cell "follow-order" 'subagentCatalog))))
+                            (dsh-emacs-subagent--cell "follow-order" 'catalog))))
               (should (eq items dsh-emacs--queue-items))
               (should (eq 'queue-owner dsh-emacs--queue-process))
               (should (eq plan dsh-emacs--modeline-plan))
@@ -1569,6 +1569,10 @@
                          (not (multibyte-string-p frame))
                          (stringp frame)))))))))
 
+(defun dsh-test--open-event-pipe (name buffer &rest _)
+  "Substitute a pipe for NAME's network socket with its real BUFFER."
+  (dsh-test--event-process :name name :buffer buffer :noquery t))
+
 ;; --- Test 98g: reconnect (connect→disconnect→restore) does not lose the
 ;; mode-line busy flag ---
 ;; Regression: the stream drops while switching away and back, and on reconnect
@@ -1586,17 +1590,7 @@
           (dsh-emacs--ml-busy-set t)
           (setq dsh-emacs--modeline-run-start 123.0)
           (cl-letf (((symbol-function 'open-network-stream)
-                     (lambda (&rest _) (prog1 :fake-proc)))
-                    ((symbol-function 'set-process-query-on-exit-flag)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'set-process-coding-system)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'process-put)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'set-process-filter)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'set-process-sentinel)
-                     (lambda (&rest _) nil)))
+                     #'dsh-test--open-event-pipe))
             ;; Reconnect (connect internally disconnects first, clearing busy, then restores
             ;; per was-busy)
             (dsh-emacs-events-connect buf)
@@ -1621,15 +1615,10 @@
     (let ((attempts 0))
       (unwind-protect
           (cl-letf (((symbol-function 'open-network-stream)
-                     (lambda (&rest _)
+                     (lambda (name buffer &rest _)
                        (if (= (cl-incf attempts) 1)
                            (error "Test connection failure")
-                         :fake-proc)))
-                    ((symbol-function 'set-process-query-on-exit-flag) #'ignore)
-                    ((symbol-function 'set-process-coding-system) #'ignore)
-                    ((symbol-function 'process-put) #'ignore)
-                    ((symbol-function 'set-process-filter) #'ignore)
-                    ((symbol-function 'set-process-sentinel) #'ignore)
+                         (dsh-test--open-event-pipe name buffer))))
                     ((symbol-function 'dsh-emacs-events--schedule-reconnect)
                      #'ignore))
             (dsh-emacs-events-connect (current-buffer))
@@ -1672,15 +1661,11 @@
           (dsh-emacs--ml-busy-set running)
           (unwind-protect
               (cl-letf (((symbol-function 'dsh-emacs-server-ensure) #'ignore)
+                        ((symbol-function 'dsh-emacs-history--start-load) #'ignore)
                         ((symbol-function 'open-network-stream)
-                         (lambda (&rest _)
+                         (lambda (name buffer &rest _)
                            (if fail-connect (error "Test connection failure")
-                             :fake-proc)))
-                        ((symbol-function 'set-process-query-on-exit-flag) #'ignore)
-                        ((symbol-function 'set-process-coding-system) #'ignore)
-                        ((symbol-function 'process-put) #'ignore)
-                        ((symbol-function 'set-process-filter) #'ignore)
-                        ((symbol-function 'set-process-sentinel) #'ignore)
+                             (dsh-test--open-event-pipe name buffer))))
                         ((symbol-function 'dsh-emacs-events--schedule-reconnect)
                          #'ignore))
                 (dotimes (_ 2)
@@ -1705,9 +1690,7 @@
                  '((type . "turn/end") (seq . 102) (data . ((turn . 1)))))
                 (should-not dsh-emacs--ml-busy)
                 (should (string-empty-p (dsh-emacs--ml-busy-indicator))))
-            (dsh-emacs-events-disconnect (current-buffer))
-            (when-let* ((transport (get-buffer " *dsh-events:manual-refresh*")))
-              (kill-buffer transport))))))))
+            (dsh-emacs-events-disconnect (current-buffer))))))))
 
 ;; --- Test 98h: reconnect while idle/settled does not light busy --- no ghost
 ;; spinner may appear ---
@@ -1719,17 +1702,7 @@
           (dsh-emacs-mode)
           (dsh-emacs--ml-busy-clear)
           (cl-letf (((symbol-function 'open-network-stream)
-                     (lambda (&rest _) (prog1 :fake-proc)))
-                    ((symbol-function 'set-process-query-on-exit-flag)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'set-process-coding-system)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'process-put)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'set-process-filter)
-                     (lambda (&rest _) nil))
-                    ((symbol-function 'set-process-sentinel)
-                     (lambda (&rest _) nil)))
+                     #'dsh-test--open-event-pipe))
             (dsh-emacs-events-connect buf)
             (dsh-emacs-events--health-stop))
           (ert-info ((format "%s" "reconnect-idle-keeps-busy-off"))
@@ -1752,12 +1725,8 @@
         (setq-local dsh-emacs--buffer-session "resumed-running")
         (unwind-protect
             (cl-letf (((symbol-function 'open-network-stream)
-                       (lambda (&rest _) :fake-proc))
-                      ((symbol-function 'set-process-query-on-exit-flag) #'ignore)
-                      ((symbol-function 'set-process-coding-system) #'ignore)
-                      ((symbol-function 'process-put) #'ignore)
-                      ((symbol-function 'set-process-filter) #'ignore)
-                      ((symbol-function 'set-process-sentinel) #'ignore))
+                       #'dsh-test--open-event-pipe)
+                      ((symbol-function 'dsh-emacs-history--start-load) #'ignore))
               (dsh-emacs-events-connect (current-buffer))
               (dsh-emacs-events--health-stop)
               (dsh-emacs-events--follow-snapshot
@@ -1797,12 +1766,7 @@
       (dsh-emacs-render-event '((type . "turn/end") (seq . 2)))
       (unwind-protect
           (cl-letf (((symbol-function 'open-network-stream)
-                     (lambda (&rest _) :fake-proc))
-                    ((symbol-function 'set-process-query-on-exit-flag) #'ignore)
-                    ((symbol-function 'set-process-coding-system) #'ignore)
-                    ((symbol-function 'process-put) #'ignore)
-                    ((symbol-function 'set-process-filter) #'ignore)
-                    ((symbol-function 'set-process-sentinel) #'ignore))
+                     #'dsh-test--open-event-pipe))
             (dsh-emacs-events-connect (current-buffer))
             (dsh-emacs-events--health-stop)
             (ert-info ((format "%s" "reconnect-keeps-confirmed-turn-end-over-stale-cache"))
@@ -2206,6 +2170,41 @@
           (dsh-emacs-events--dispatch-event (current-buffer) event)
           (should (= 1 (dsh-emacs-test--buffer-copies "summary"))))))))
 
+(ert-deftest dsh-emacs-test-events-chat-socket-owns-its-hidden-buffer ()
+  :tags '(dsh-unit)
+  (let ((first (generate-new-buffer " *dsh-first-chat*"))
+        (second (generate-new-buffer " *dsh-second-chat*"))
+        (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+        (dsh-emacs-events--host-process nil)
+        transports)
+    (unwind-protect
+        (cl-letf (((symbol-function 'open-network-stream)
+                   (lambda (name buffer &rest _)
+                     (push buffer transports)
+                     (dsh-test--open-event-pipe name buffer))))
+          (dolist (chat (list first second))
+            (with-current-buffer chat
+              (dsh-emacs-mode)
+              (setq-local dsh-emacs--buffer-session "same-session")
+              (dsh-emacs-events-connect chat)
+              (should (process-live-p dsh-emacs--event-process))))
+          (kill-buffer first)
+          (should-not (buffer-live-p (cadr transports)))
+          (with-current-buffer second
+            (should (buffer-live-p (car transports)))
+            (should (process-live-p dsh-emacs--event-process))
+            (delete-process dsh-emacs--event-process)
+            (should (timerp dsh-emacs--event-reconnect-timer))
+            (should-not (buffer-live-p (car transports)))
+            (dsh-emacs-events-connect second)
+            (should (process-live-p dsh-emacs--event-process))
+            (should (buffer-live-p (car transports)))
+            (dsh-emacs-events-disconnect)
+            (should-not (buffer-live-p (car transports)))
+            (should-not dsh-emacs--event-reconnect-timer)))
+      (dolist (buffer (cons first (cons second transports)))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 ;; --- Test 98n: a socket-creation error on reconnect must not leave the
 ;; session permanently deaf ---
 ;; Regression: `dsh-emacs-events-connect' first tears down the old stream
@@ -2221,7 +2220,8 @@
 ;; (`dsh-emacs-events--schedule-reconnect').
 (ert-deftest dsh-emacs-test-events-connect-throw-is-contained ()
   :tags '(dsh-unit)
-  (let ((buf (generate-new-buffer " *dsh-connect-throw*")))
+  (let ((buf (generate-new-buffer " *dsh-connect-throw*"))
+        transport)
     (unwind-protect
         (progn
           (with-current-buffer buf
@@ -2230,15 +2230,20 @@
                   dsh-emacs--event-ready nil
                   dsh-emacs--event-reconnect-timer nil))
           (cl-letf (((symbol-function 'open-network-stream)
-                     (lambda (&rest _) (error "sync dns failure"))))
+                     (lambda (_name buffer &rest _)
+                       (setq transport buffer)
+                       (error "sync dns failure"))))
             (let ((threw (condition-case err
                              (progn (dsh-emacs-events-connect buf) nil)
                            (error err))))
               (with-current-buffer buf
                 (ert-info ((format "%s" "connect-throw-is-contained"))
-                  (should (null threw)))
+                  (should (null threw))
+                  (should (bufferp transport))
+                  (should-not (buffer-live-p transport)))
                 (ert-info ((format "%s" "connect-throw-schedules-reconnect"))
                   (should (timerp dsh-emacs--event-reconnect-timer)))))))
+      (when (buffer-live-p transport) (kill-buffer transport))
       (when (buffer-live-p buf)
         (with-current-buffer buf
           (when (timerp dsh-emacs--event-reconnect-timer)

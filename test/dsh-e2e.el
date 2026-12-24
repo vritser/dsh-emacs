@@ -139,15 +139,27 @@ A token without a saved base URL belongs only to the default local server."
 (defun dsh-e2e--question-answered-p (call-id question-id label)
   "Whether CALL-ID's card displays QUESTION-ID answered with LABEL."
   (with-current-buffer dsh-e2e--chat
-    (let* ((state (dsh-emacs-render--tool-state call-id))
-           (answers (dsh-protocol-ask-answers--from-alist (plist-get state :result)))
-           (block (dsh-emacs-ui-find-block
-                   (plist-get state :ns) (concat "tool-" call-id))))
-      (and (equal answers (list (list question-id (list label) nil)))
-           block
-           (string-match-p
-            "Ask question · 1/1 answered"
-            (buffer-substring-no-properties (car block) (cdr block)))))))
+    (when-let* ((block (dsh-emacs-ui-find-block
+                        (dsh-emacs-render--make-namespace) (concat "tool-" call-id)))
+                (card (get-text-property (car block) 'dsh-emacs-ui-state))
+                (body (alist-get :body card))
+                ((stringp body)))
+      (let* ((settled (and dsh-emacs--session-questions
+                           (cl-find call-id
+                                    (dsh-protocol-user-questions-settled
+                                     dsh-emacs--session-questions)
+                                    :key #'dsh-protocol-settled-question-call-id
+                                    :test #'equal)))
+             (answers (and settled (dsh-protocol-settled-question-answers settled))))
+        (and (or (null settled)
+                 (and (length= answers 1)
+                      (equal question-id (dsh-protocol-question-answer-id (car answers)))
+                      (equal (list label)
+                             (dsh-protocol-question-answer-selected (car answers)))))
+             (string-match-p (concat "✓ " (regexp-quote label) "$") body)
+             (string-match-p
+              "Ask question · 1/1 answered"
+              (buffer-substring-no-properties (car block) (cdr block))))))))
 
 (defun dsh-e2e--timed-question (late)
   "Exercise a real timed question, answering after expiry when LATE is non-nil.
@@ -319,8 +331,8 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
                "timed-expiry-pending-card"
                (dsh-e2e--wait-until
                 (lambda ()
-                  (dsh-protocol-ask-pending--from-alist
-                   (plist-get (dsh-emacs-render--tool-state call-id) :result)))
+                  (eq (plist-get (dsh-emacs-render--tool-state call-id) :state)
+                      'continued))
                 10))
               (dsh-e2e--check
                "timed-expiry-withdraws-waterfall"
@@ -402,7 +414,8 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
   (with-current-buffer dsh-e2e--chat
     (dsh-e2e--check
      "late-answer-projection-before-history-card"
-     (and (null (dsh-emacs-render--tool-state call-id))
+     (and (null (dsh-emacs-ui-find-block
+                 (dsh-emacs-render--make-namespace) (concat "tool-" call-id)))
           dsh-emacs--session-questions
           (cl-find call-id
                    (dsh-protocol-user-questions-settled dsh-emacs--session-questions)
@@ -470,7 +483,7 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
                  entry
                  (with-current-buffer chat
                    (dsh-emacs-subagent--value
-                    (dsh-emacs--active-session-id) 'subagentCatalog))))
+                    (dsh-emacs--active-session-id) 'catalog))))
         timer)
     (unwind-protect
         (with-current-buffer chat
@@ -497,13 +510,13 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
                "Client integration test: delegate exactly two children using your subagent tool. First call: run_in_background=false, label e2e-one-shot, ask it to reply ONE_SHOT_READY without tools. Second call: run_in_background=true, label e2e-continuable, ask it to reply BACKGROUND_READY without tools. Do not read/write files or ask questions. Do not send further messages to the children. Reply PARENT_READY."))
             (unless (dsh-e2e--wait-until
                      (lambda ()
-                       (let ((entries (dsh-emacs-subagent--value parent 'subagentCatalog)))
+                       (let ((entries (dsh-emacs-subagent--value parent 'catalog)))
                          (and (cl-find "one-shot" entries :test #'equal
                                        :key #'dsh-protocol-subagent-entry-mode)
                               (cl-find "continuable" entries :test #'equal
                                        :key #'dsh-protocol-subagent-entry-mode)))) 120)
               (error "Model did not create both child modes"))
-            (let* ((entries (dsh-emacs-subagent--value parent 'subagentCatalog))
+            (let* ((entries (dsh-emacs-subagent--value parent 'catalog))
                    (one (cl-find "one-shot" entries :test #'equal
                                  :key #'dsh-protocol-subagent-entry-mode))
                    (continuable (cl-find "continuable" entries :test #'equal
@@ -512,11 +525,11 @@ waterfalls, wait claims, HTTP replies and projections all come from the host."
               (dsh-e2e--check
                "subagent-usage-before-chat-open"
                (dsh-e2e--wait-until
-                (lambda () (dsh-emacs-subagent--value id 'tokenUsage)) 15))
+                (lambda () (dsh-emacs-subagent--value id 'token-usage)) 15))
               (let* ((cold (dsh-e2e--rpc "session/projections"
                                          (dsh-protocol-subagent-projections-request id)))
                      (cells (dsh-protocol-subagent-baseline--from-alist cold))
-                     (identity (cl-find 'subagent cells
+                     (identity (cl-find 'identity cells
                                         :key #'dsh-protocol-subagent-cell-key)))
                 (dsh-e2e--check "subagent-settled-cold-projections"
                                 (and identity (dsh-protocol-subagent-cell-value identity))))

@@ -32,7 +32,6 @@
 
 ;;; Code:
 (defvar dsh-emacs--buffer-subagent)
-(defvar dsh-emacs--buffer-session)
 (declare-function dsh-emacs-subagent-require "dsh-emacs-subagent"
                   (action &optional session-id))
 
@@ -44,7 +43,6 @@
 ;; Lazy boundary with same-package modules (see AGENTS.md): dsh-emacs.el
 ;; assembles this module, which calls back into its symbols through
 ;; declare-function at runtime, avoiding a top-level require cycle.
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--busy-p "dsh-emacs" ())
 (declare-function dsh-emacs--submit-literal "dsh-emacs" (message &rest args))
 (declare-function dsh-emacs--submit-track "dsh-emacs" (start callback &optional step))

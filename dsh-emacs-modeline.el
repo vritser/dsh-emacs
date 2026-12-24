@@ -242,7 +242,7 @@ from the `session/list' snapshot when a chat buffer opens.  Pairs with
 `dsh-emacs--modeline-context-window-server'.  Nil hides the ctx segment.")
 
 (defvar-local dsh-emacs--modeline-usage nil
-  "Latest usage struct (see `dsh-emacs-usage').")
+  "Latest usage plist from `dsh-emacs-make-usage'.")
 
 (defvar-local dsh-emacs--modeline-step nil
   "Current step of the running turn, shown beside the running animation.
@@ -732,10 +732,9 @@ segments render."
 ;;; Setters
 ;;; ---------------------------------------------------------------------------
 
-(defun dsh-emacs-modeline-set-usage (usage-struct)
-  "Set the cumulative usage to USAGE-STRUCT (a `dsh-emacs-usage').
-Nil clears it."
-  (setq dsh-emacs--modeline-usage usage-struct)
+(defun dsh-emacs-modeline-set-usage (usage)
+  "Set the cumulative usage to the USAGE plist, or clear it with nil."
+  (setq dsh-emacs--modeline-usage usage)
   (dsh-emacs-modeline-update))
 
 (defun dsh-emacs-modeline-add-usage (usage-or-message)

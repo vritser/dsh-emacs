@@ -16,14 +16,28 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-server)
 (require 'dsh-emacs-ui)
 (require 'dsh-emacs-faces)
 (require 'dsh-emacs-command)
 (require 'dsh-emacs-reference)
 
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs-render--input-anchor-pos "dsh-emacs-render" ())
 (defvar dsh-emacs--modeline-overlay)
+
+(defcustom dsh-emacs-line-move-to-line-start t
+  "Whether up/down movement in a chat buffer lands at the start of a line.
+Non-nil (the default) makes `dsh-emacs-next-line' and
+`dsh-emacs-previous-line' -- what Up/Down and `C-p' / `C-n' run -- move
+point to the beginning of the target visual line in the read-only
+transcript, so wrapped replies are read row by row from the line start.
+Inside the editable input, Up/Down keep normal column-preserving editing
+motion; only a move that leaves the input for the transcript lands at the
+transcript line's start.  Set this to nil for stock Emacs vertical motion
+throughout the chat buffer.  A non-nil `goal-column' also keeps stock
+motion."
+  :type 'boolean
+  :group 'dsh-emacs)
 
 (defcustom dsh-emacs-input-history-length 50
   "Maximum number of submitted prompts kept for `M-p' / `M-n' recall."
@@ -140,22 +154,88 @@ last-opened one."
   (dsh-emacs--ensure-input-marker)
   (when (dsh-emacs--repair-composer-separator)
     (setq this-command 'dsh-emacs--repair-composer-separator))
-  (when (and dsh-emacs--input-marker
-             (markerp dsh-emacs--input-marker)
+  (when (and (markerp dsh-emacs--input-marker)
              (eq (marker-buffer dsh-emacs--input-marker) (current-buffer)))
-    (let* ((marker-pos (marker-position dsh-emacs--input-marker))
-           (input-end (max marker-pos (dsh-emacs--input-end)))
-           ;; Start of the input line (the line holding `❯ '): on that
-           ;; line, left of the icon is a no-park zone.
-           (line-start (save-excursion
-                         (goto-char marker-pos)
-                         (line-beginning-position))))
-      (cond
-       ((> (point) input-end)
-        (goto-char input-end))
-       ((and (< (point) marker-pos)
-             (>= (point) line-start))
-        (goto-char marker-pos))))))
+    (dsh-emacs--normalize-line-move-point)))
+
+(defun dsh-emacs--normalize-line-move-point ()
+  "Clamp point to the input end or past the prompt on its first line.
+Apply this even when a motion error skips the post-command hook."
+  (let* ((marker (and (markerp dsh-emacs--input-marker)
+                      (eq (marker-buffer dsh-emacs--input-marker)
+                          (current-buffer))
+                      (marker-position dsh-emacs--input-marker)))
+         (end (max (or marker (point-min)) (dsh-emacs--input-end))))
+    (cond
+     ((> (point) end) (goto-char end))
+     ((and marker (< (point) marker) (>= (line-end-position) marker))
+      (goto-char marker)))))
+
+(defvar-local dsh-emacs--line-move-stock-p nil
+  "Non-nil when this buffer's previous line move used stock editing motion.
+Line-start transcript moves clear it, so stock goal-column memory starts a
+fresh chain when a later move enters the editable input.")
+
+(defun dsh-emacs--call-stock-line-move (stock arg try-vscroll)
+  "Call stock STOCK line command with ARG and TRY-VSCROLL in a chat buffer.
+When the previous command was a stock-compatible editing move in this
+buffer, map the previous wrapper symbol to its stock counterpart in
+`last-command', so stock goal-column memory sees a normal
+`next-line'/`previous-line' chain across directions, option values and
+`line-move-visual' settings.  Record that the stock chain is active."
+  (let ((last-command
+         (if (and dsh-emacs--line-move-stock-p
+                  (memq last-command '(dsh-emacs-next-line
+                                       dsh-emacs-previous-line)))
+             (if (eq last-command 'dsh-emacs-next-line)
+                 'next-line
+               'previous-line)
+           last-command)))
+    (setq dsh-emacs--line-move-stock-p t)
+    (funcall stock arg try-vscroll)))
+
+(defun dsh-emacs--vertical-move (arg stock try-vscroll)
+  "Move ARG visual rows, using STOCK with TRY-VSCROLL for editing motion.
+Probe the target once at column zero.  Only moves staying inside or below
+the input need stock goal-column handling."
+  (let ((stock-arg (if (eq stock #'previous-line) (- arg) arg)))
+    (if (or (not dsh-emacs-line-move-to-line-start) goal-column (zerop arg))
+        (dsh-emacs--call-stock-line-move stock stock-arg try-vscroll)
+      (let* ((start (point))
+             (end (dsh-emacs--composer-boundary))
+             (input-line (when (and end (<= dsh-emacs--input-marker start end))
+                           (save-excursion
+                             (goto-char dsh-emacs--input-marker)
+                             (line-beginning-position))))
+             (moved (vertical-motion (cons 0 arg))))
+        (if (and input-line (>= (point) input-line))
+            (progn
+              (goto-char start)
+              (unwind-protect
+                  (dsh-emacs--call-stock-line-move stock stock-arg try-vscroll)
+                (dsh-emacs--normalize-line-move-point)))
+          (setq temporary-goal-column nil
+                dsh-emacs--line-move-stock-p nil)
+          (dsh-emacs--normalize-line-move-point)
+          (unless (if (> arg 0) (>= moved arg) (<= moved arg))
+            (signal (if (< arg 0) 'beginning-of-buffer 'end-of-buffer)
+                    nil)))))))
+
+(defun dsh-emacs-next-line (&optional arg try-vscroll)
+  "Move point down ARG visual lines, landing at each line's start by default.
+In the read-only transcript this replaces stock column-preserving
+`next-line' (Up/Down and `C-p' / `C-n' in a chat buffer).  Editing inside
+the composer keeps stock motion except when the move leaves the input
+for the transcript.  See `dsh-emacs-line-move-to-line-start'."
+  (interactive "^p\np")
+  (dsh-emacs--vertical-move (or arg 1) #'next-line try-vscroll))
+
+(defun dsh-emacs-previous-line (&optional arg try-vscroll)
+  "Move point up ARG visual lines, landing at each line's start by default.
+The upward counterpart of `dsh-emacs-next-line'; see
+`dsh-emacs-line-move-to-line-start'."
+  (interactive "^p\np")
+  (dsh-emacs--vertical-move (- (or arg 1)) #'previous-line try-vscroll))
 
 (defun dsh-emacs--route-typing-to-input ()
   "When about to type or edit while point is in the read-only region, first\nmove the cursor back to the input area after `❯ '.\n
@@ -757,18 +837,18 @@ prompts when `dsh-emacs-input-history-cross-session' is nil."
 (defun dsh-emacs-input-history-forward ()
   "Show the next submitted prompt, or restore the typed text (M-n)."
   (interactive)
-  (cond
-   ((null dsh-emacs--input-history-pos)
-    (message "No newer history"))
-   ((zerop dsh-emacs--input-history-pos)
-    (dsh-emacs--replace-input dsh-emacs--input-history-pending)
-    (setq-local dsh-emacs--input-history-pos nil)
-    (setq-local dsh-emacs--input-history-pending nil))
-   (t (setq-local dsh-emacs--input-history-pos
-                 (1- dsh-emacs--input-history-pos))
-      (dsh-emacs--replace-input
-       (nth dsh-emacs--input-history-pos
-            (dsh-emacs--input-history-active))))))
+  (if (null dsh-emacs--input-history-pos)
+      (message "No newer history")
+    (if-let* ((next (1- dsh-emacs--input-history-pos))
+              ((>= next 0))
+              (text (nth next (dsh-emacs--input-history-active))))
+        (progn
+          (setq dsh-emacs--input-history-pos next)
+          (dsh-emacs--replace-input text))
+      ;; A session removal can also end browsing before we reach index 0.
+      (dsh-emacs--replace-input dsh-emacs--input-history-pending)
+      (setq dsh-emacs--input-history-pos nil
+            dsh-emacs--input-history-pending nil))))
 
 (defun dsh-emacs-input-setup-completion ()
   "Install this chat buffer's input completion sources."
@@ -822,6 +902,15 @@ prompts when `dsh-emacs-input-history-cross-session' is nil."
   ;; on backward kills and the structural newline on forward kills.  `C-d'
   ;; also stops at the trailing boundary; `C-k' keeps standard line semantics.
   (dsh-emacs--composer-delete-guard-install))
+
+(defun dsh-emacs-input--prune-history (sessions chats)
+  "Drop history for sessions missing from both SESSIONS and live CHATS.
+An open chat may predate its entry in the session directory."
+  (maphash (lambda (id _prompts)
+             (unless (or (gethash id sessions)
+                         (buffer-live-p (gethash id chats)))
+               (remhash id dsh-emacs--input-history-by-session)))
+           dsh-emacs--input-history-by-session))
 
 (defun dsh-emacs-input--disconnect ()
   "Drop service-specific history; retain opt-in cross-session input history."

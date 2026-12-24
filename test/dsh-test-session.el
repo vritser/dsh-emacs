@@ -127,6 +127,7 @@ window's own point behind, which the session list now preserves per window."
 (ert-deftest dsh-emacs-test-session-repaint-after-last-removal ()
   :tags '(dsh-unit)
   (with-temp-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
     (let ((dsh-emacs--sessions-buffer (buffer-name))
           (dsh-emacs--connection-session-status 'loading)
           (dsh-emacs--sessions nil)
@@ -627,7 +628,7 @@ window's own point behind, which the session list now preserves per window."
                   (value . [((id . "child") (label . "Child")
                              (mode . "one-shot"))])))))
     (puthash "a" (list :state 'error
-                       :cells (list (cons 'subagentCatalog cell)))
+                       :cells (list (cons 'catalog cell)))
              dsh-emacs--subagent-catalogs)
     (save-window-excursion
       (with-temp-buffer
@@ -810,6 +811,7 @@ window's own point behind, which the session list now preserves per window."
                               (updatedAt . ,n)))))
          (snapshot (mapcar #'copy-dsh-protocol-session dsh-emacs--sessions)))
     (with-temp-buffer
+      (setq major-mode 'dsh-emacs-session-mode)
       (let ((dsh-emacs--sessions-buffer (buffer-name)))
         (dsh-emacs-session--render)
         (should-not (dsh-emacs-session--row-pos
@@ -1862,7 +1864,7 @@ window's own point behind, which the session list now preserves per window."
                 '((key . subagentCatalog) (seq . 1)
                   (value . [((id . "cache-child") (label . "Child")
                              (mode . "one-shot"))])))))
-    (puthash "cache-root" (list :cells (list (cons 'subagentCatalog cell)))
+    (puthash "cache-root" (list :cells (list (cons 'catalog cell)))
              dsh-emacs--subagent-catalogs)
     (with-temp-buffer
       (setq dsh-emacs-session--expanded-subagents '("cache-root" "cache-child"))
@@ -1907,7 +1909,7 @@ window's own point behind, which the session list now preserves per window."
                       (car dsh-emacs--sessions))))
         (puthash "cache-child"
                  (list :cells
-                       (list (cons 'subagentCatalog
+                       (list (cons 'catalog
                                    (dsh-protocol-subagent-cell--from-alist
                                     '((key . subagentCatalog) (seq . 1)
                                       (value . [((id . "cache-grandchild")
@@ -2487,6 +2489,7 @@ span balanced and failures were reported."
 (ert-deftest dsh-emacs-test-session-activity-status-repaint-coalesced ()
   :tags '(dsh-unit)
   (with-temp-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
     (let* ((dsh-emacs--sessions-buffer (buffer-name))
            (dsh-emacs--sessions
             (dsh-emacs-test--session-items
@@ -2586,6 +2589,7 @@ span balanced and failures were reported."
 (ert-deftest dsh-emacs-test-session-coalesced-repaint-timer-fires ()
   :tags '(dsh-unit)
   (with-temp-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
     (let* ((dsh-emacs--sessions-buffer (buffer-name))
            (dsh-emacs--sessions
             (dsh-emacs-test--session-items
@@ -2632,6 +2636,79 @@ span balanced and failures were reported."
                              "t-0")))
         (when (fboundp 'dsh-emacs-events--host-repaint-cancel)
           (dsh-emacs-events--host-repaint-cancel)))))))
+
+(ert-deftest dsh-emacs-test-session-mode-change-cancels-list-timers ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((dsh-emacs-session-auto-refresh-interval 60)
+          (dsh-emacs--sessions-buffer (buffer-name))
+          (dsh-emacs--sessions nil)
+          (dsh-emacs--connection-session-status 'ready)
+          (dsh-emacs-events--host-repaint-timer nil)
+          (dsh-emacs-events--host-repaint-pending-buffer nil)
+          (dsh-emacs-events--host-repaint-last nil)
+          refresh repaint)
+      (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+                ((symbol-function 'dsh-emacs-events-host-disconnect) #'ignore))
+        (unwind-protect
+            (progn
+              (dsh-emacs-session-mode)
+              (setq refresh dsh-emacs-session--auto-refresh-timer
+                    dsh-emacs-events--host-repaint-last (float-time))
+              (dsh-emacs-events--host-repaint t)
+              (setq repaint dsh-emacs-events--host-repaint-timer)
+              (should (memq refresh timer-list))
+              (should (memq repaint timer-list))
+              (fundamental-mode)
+              (should-not (memq refresh timer-list))
+              (should-not (memq repaint timer-list))
+              (should-not dsh-emacs-events--host-repaint-pending-buffer)
+              ;; Later status updates and creation callbacks still see the
+              ;; same buffer name, but the list no longer owns its contents.
+              (let ((inhibit-read-only t))
+                (erase-buffer)
+                (insert "scratch"))
+              (setq dsh-emacs-events--host-repaint-last (float-time))
+              (dsh-emacs-events--host-repaint t)
+              (should-not dsh-emacs-events--host-repaint-timer)
+              (dsh-emacs--cache-new-session "late")
+              (should (dsh-emacs--chat-session-item "late"))
+              (should (equal (buffer-string) "scratch")))
+          (when refresh (cancel-timer refresh))
+          (dsh-emacs-events--host-repaint-cancel))))))
+
+(ert-deftest dsh-emacs-test-session-mode-change-releases-host-ownership ()
+  :tags '(dsh-unit)
+  (dolist (keep-chat '(nil t))
+    (let ((dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs--connection-status 'initial)
+          (dsh-emacs--connection-attempt nil)
+          (dsh-emacs--approval-queue nil)
+          (disconnects 0))
+      (when keep-chat (puthash "other" (current-buffer) dsh-emacs--chat-buffers))
+      (with-temp-buffer
+        (let ((dsh-emacs--sessions-buffer (buffer-name)))
+          (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+                    ((symbol-function 'dsh-emacs-events-host-disconnect)
+                     (lambda () (cl-incf disconnects)))
+                    ((symbol-function 'dsh-emacs-session--render) #'ignore))
+            (dsh-emacs-session-mode)
+            (should (dsh-emacs-events--host-needed-p))
+            (fundamental-mode)
+            (should (= disconnects (if keep-chat 0 1)))
+            (clrhash dsh-emacs--chat-buffers)
+            (should-not (dsh-emacs-events--host-needed-p))))))))
+
+(ert-deftest dsh-emacs-test-session-dead-list-has-no-owner-or-repaint ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--sessions-buffer (generate-new-buffer " *dsh-stale-list*"))
+        (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+        (dsh-emacs--connection-status 'initial)
+        (dsh-emacs--connection-attempt nil)
+        (dsh-emacs--approval-queue nil))
+    (kill-buffer dsh-emacs--sessions-buffer)
+    (should-not (dsh-emacs-events--host-needed-p))
+    (should-not (dsh-emacs-events--host-repaint t))))
 
 (ert-deftest dsh-emacs-test-session-kill-buffer-cancels-pending-repaint ()
   :tags '(dsh-unit)

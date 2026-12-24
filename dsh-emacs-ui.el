@@ -542,10 +542,12 @@ manually scrolled-up windows untouched."
   "Identity to (START-MARKER STATE TICK LAYOUT) lookup cache.
 Text properties remain authoritative; invalid markers are never returned.")
 
-(defun dsh-emacs-ui--invalidate-index (&rest _)
-  "Release cached markers on erase or undo, which can restore duplicate IDs."
+(defun dsh-emacs-ui--invalidate-index (&optional start _end _old-length)
+  "Release cached fragment markers on transcript reset.
+When START is supplied by `after-change-functions', invalidate only on
+erase or undo, which can restore duplicate IDs."
   (when (and dsh-emacs-ui--blocks
-             (or undo-in-progress (= (buffer-size) 0)))
+             (or (null start) undo-in-progress (= (buffer-size) 0)))
     (maphash (lambda (_ entry) (set-marker (car entry) nil))
              dsh-emacs-ui--blocks)
     (clrhash dsh-emacs-ui--blocks)))

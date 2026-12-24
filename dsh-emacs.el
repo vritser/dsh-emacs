@@ -52,7 +52,9 @@
 
 ;; Protocol and HTTP/RPC transport precede their feature consumers.
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
+(require 'dsh-emacs-catalog)
 
 ;; Fragment UI precedes its presentation consumers.
 (require 'dsh-emacs-ui)
@@ -61,10 +63,11 @@
 (require 'dsh-emacs-faces)
 (require 'dsh-emacs-tokens)
 (require 'dsh-emacs-markdown)
+(require 'dsh-emacs-notify)
 (require 'dsh-emacs-plan)
 (require 'dsh-emacs-render)
 (require 'dsh-emacs-history)
-(declare-function dsh-emacs-render--cancel-markdown "dsh-emacs-render" ())
+(declare-function dsh-emacs-render--release-transcript-markers "dsh-emacs-render" ())
 (require 'dsh-emacs-input)
 (require 'dsh-emacs-attachments)
 (require 'dsh-emacs-composer)
@@ -112,20 +115,6 @@ snappier keys."
 (defcustom dsh-emacs-base-url "http://127.0.0.1:3080"
   "Address of the running dsh web service."
   :type 'string
-  :group 'dsh-emacs)
-
-(defcustom dsh-emacs-line-move-to-line-start t
-  "Whether up/down movement in a chat buffer lands at the start of a line.
-Non-nil (the default) makes `dsh-emacs-next-line' and
-`dsh-emacs-previous-line' -- what Up/Down and `C-p' / `C-n' run -- move
-point to the beginning of the target visual line in the read-only
-transcript, so wrapped replies are read row by row from the line start.
-Inside the editable input, Up/Down keep normal column-preserving editing
-motion; only a move that leaves the input for the transcript lands at the
-transcript line's start.  Set this to nil for stock Emacs vertical motion
-throughout the chat buffer.  A non-nil `goal-column' also keeps stock
-motion."
-  :type 'boolean
   :group 'dsh-emacs)
 
 (defcustom dsh-emacs-default-cwd default-directory
@@ -185,24 +174,6 @@ of the local busy indicator."
 ;;;  Internal variables
 ;;; ---------------------------------------------------------------------------
 
-(defvar dsh-emacs--sessions nil
-  "Cache of the session list.
-Nil until the first `session/list' read; the list stays the only
-non-nil value, so readers may iterate it directly.  Update the list through
-`dsh-emacs--sessions-install'/`-add'/`-remove'/`-promote'; callers may bind
-or replace it wholesale, and in-place mutation is unsupported.  Read rows
-through `dsh-emacs--sessions-index' or `dsh-emacs--chat-session-item'.")
-
-(defvar dsh-emacs--sessions-by-id (make-hash-table :test 'equal)
-  "Derived index of `dsh-emacs--sessions' by session id.
-Do not read it directly; `dsh-emacs--sessions-index' returns this table
-and rebuilds it lazily when `dsh-emacs--sessions' was rebound.")
-
-(defvar dsh-emacs--sessions-by-id-state nil
-  "Validation stamp of `dsh-emacs--sessions-by-id'.
-A list (SESSIONS HEAD TABLE) recording the list object, its first row,
-and the index table that cache state describes.")
-
 (defvar dsh-emacs--chat-buffers (make-hash-table :test 'equal)
   "Registry of session id -> live chat buffer.
 
@@ -211,32 +182,12 @@ dsh prepended), and sessions with the same title need unique names, so a
 buffer cannot be looked up by title; this table provides stable reuse and
 renaming by session ID.")
 
-(defvar dsh-emacs--workspaces nil
-  "Cache of the workspace list.")
-
 (defvar dsh-emacs--agent-presets nil
   "Cached `agentPresets/list' response (a `dsh-protocol-agent-preset-list'
 struct), used by the new-session preset picker.  Refreshed lazily by
 `dsh-emacs--agent-presets-refresh'; `dsh-emacs--read-preset' fetches it
 synchronously when nil, so the picker has no choices until such a fetch
 succeeds.")
-
-(defvar dsh-emacs--archived-sessions nil
-  "Set of archived session IDs (hash table).")
-
-(defvar dsh-emacs--pinned-sessions nil
-  "Session ID to pin rank, starting at zero for the most recent pin.")
-
-(defvar dsh-emacs--current-session nil
-  "Globally active session (the last opened one).
-
-`dsh-emacs-open-session' sets it; it is the fallback owner for contexts
-with no chat buffer (the session list, list-buffer commands, naming
-yourself before a session opens).  With several session buffers open it
-still points at the LAST-opened session, so interactive commands must
-NOT resolve their target from this variable alone — they read
-`dsh-emacs--buffer-session' (the owning chat buffer) first, via
-`dsh-emacs--active-session-id'.")
 
 (defvar dsh-emacs--current-buffer nil
   "Current chat buffer.")
@@ -258,25 +209,6 @@ through their callbacks, including upload and command handoffs.")
 (defvar-local dsh-emacs--subagent-departure nil
   "Source marker awaiting successful child follow before entering xref history.")
 
-(defvar-local dsh-emacs--buffer-session nil
-  "Session ID owned by this chat buffer (buffer-local).
-
-Set by `dsh-emacs-open-session' on every chat buffer; this is the
-AUTHORITATIVE owner for event routing and interactive commands while
-inside that buffer: mux transcript events are attributed to a chat
-buffer via `buffer-local-value of this variable, and
-`dsh-emacs--active-session-id' resolves the command target from it
-before falling back to the global `dsh-emacs--current-session'.
-Several session buffers can be open at once; each keeps its own
-binding, so switching buffers never confuses which session a
-transcript or a `C-c C-c' belongs to.")
-;; `dsh-emacs-mode' is a derived mode, whose generated initializer runs
-;; `kill-all-local-variables' (Clearing buffer-local variables on mode
-;; switch).  Mark this binding permanent so it survives the mode call and
-;; `dsh-emacs--chat-buffer-sync' (invoked from live `session/title' events)
-;; can still match the current buffer against its session id.
-(put 'dsh-emacs--buffer-session 'permanent-local t)
-
 ;;; ---------------------------------------------------------------------------
 ;;;  Session management
 ;;; ---------------------------------------------------------------------------
@@ -293,38 +225,6 @@ is unavailable does `dsh-emacs-default-cwd' apply."
 ;; ---------------------------------------------------------------------------
 ;;  Chat buffer sync: name matches list + workspace path (default-directory)
 ;; ---------------------------------------------------------------------------
-
-(defun dsh-emacs--chat-session-item (session-id)
-  "Return the cached session item for SESSION-ID, or nil."
-  (gethash session-id (dsh-emacs--sessions-index)))
-
-(defun dsh-emacs--chat-title (session-id)
-  "Display title for SESSION-ID, identical to the session list row, or nil."
-  (let ((item (dsh-emacs--chat-session-item session-id)))
-    (and item (dsh-emacs-session--display-title item))))
-
-(defun dsh-emacs--workspace-by-id (workspace-id)
-  "Return the cached workspace struct with WORKSPACE-ID, or nil."
-  (cl-find workspace-id dsh-emacs--workspaces
-           :test #'equal :key #'dsh-protocol-workspace-workspace-id))
-
-(defun dsh-emacs--workspace-containing (session-id)
-  "Return the cached workspace struct listing SESSION-ID, or nil."
-  (cl-find-if (lambda (ws)
-                (member session-id
-                        (dsh-protocol-workspace-session-ids ws)))
-              dsh-emacs--workspaces))
-
-(defun dsh-emacs--chat-cwd (session-id)
-  "Directory of SESSION-ID: the session's `cwd' from session/list.
-Falls back to the path of the workspace that accounts for the session
-(a freshly created workspace session may not be in the session cache yet
-but is already in `dsh-emacs--workspaces').  Returns nil when the session
-is not known at all."
-  (or (when-let* ((item (dsh-emacs--chat-session-item session-id)))
-        (dsh-protocol-session-cwd item))
-      (when-let* ((ws (dsh-emacs--workspace-containing session-id)))
-        (dsh-protocol-workspace-path ws))))
 
 (defun dsh-emacs--sanitize-buffer-name (title)
   "Sanitize TITLE for use as a buffer name.
@@ -351,7 +251,7 @@ following character); it is replaced with the visually close full-width
   "Release this chat's identity on buffer death or major mode change.
 Leaves the entry alone when it already points at another buffer, so a stale
 kill or mode change cannot deregister a replacement chat for the session."
-  (dsh-emacs--approval-chat-closed)
+  (dsh-emacs--interaction-chat-closed)
   (when (and dsh-emacs--buffer-session
              (eq (gethash dsh-emacs--buffer-session dsh-emacs--chat-buffers)
                  (current-buffer)))
@@ -428,21 +328,6 @@ fetch there re-runs this sync and fills the snapshot in)."
             (with-current-buffer buf
               (dsh-emacs-modeline-set-context-snapshot pressure window))))))))
 
-(defun dsh-emacs--session-model-selection (session-id)
-  "The cached `modelSelection' struct for SESSION-ID, or nil.
-Reads the session row's decoded `modelSelection' projection (`lastUsed')
-as a `dsh-protocol-model-selection' so business code reads
-`provider'/'model'/'reasoning-effort' through accessors (the wire
-`lastUsed' alist keys stay inside the protocol layer).  Nil when the row
-is unknown or has no projection yet (fresh session before its first run)."
-  (let ((item (dsh-emacs--chat-session-item session-id)))
-    (when item
-      (let ((selection (dsh-protocol-session-model-selection item)))
-        (and selection
-             (dsh-protocol--struct
-              #'dsh-protocol-model-selection-p
-              #'dsh-protocol-model-selection--from-alist selection))))))
-
 (defun dsh-emacs--chat-buffer-model-sync (session-id buf &optional selection)
   "Feed BUF's mode-line model/effort/provider for SESSION-ID.
 The authoritative (provider, model, reasoningEffort) triple comes from
@@ -490,32 +375,6 @@ response whose token still matches this variable may install its snapshot.
 Concurrent refreshes can complete out of order, so an older response must
 not roll the cache back below a newer one.")
 
-(defun dsh-emacs--apply-session-list (value &optional changes)
-  "Install a full directory from VALUE or merge a parent availability read.
-CHANGES records live updates since the parent read started.  Preserve
-projection fields, newer status and removals.  A full directory supersedes
-any older parent read, including rows absent from the new directory."
-  (let ((rows (dsh-protocol-session-list--from-alist value)))
-    (if (not changes)
-        (progn
-          (dsh-emacs--sessions-install rows)
-          (setq dsh-emacs--subagent-summary-request nil))
-      (let ((index (dsh-emacs--sessions-index)))
-        (dolist (row rows)
-          (let* ((id (dsh-protocol-session-session-id row))
-                 (change (gethash id changes))
-                 (item (gethash id index)))
-            (cond
-             ((or (null id) (eq change 'replaced)))
-             (item
-              (unless (eq change 'status)
-                (setf (dsh-protocol-session-running item)
-                      (dsh-protocol-session-running row)))
-              (setf (dsh-protocol-session-agent-available item)
-                    (dsh-protocol-session-agent-available row)))
-             ((null change)
-              (dsh-emacs--sessions-add row)))))))))
-
 ;;;###autoload
 (defun dsh-emacs-list-sessions--fetch ()
   "Refresh the global session cache independently of the invoking chat."
@@ -546,7 +405,13 @@ any older parent read, including rows absent from the new directory."
                    ;; A lazy preset fetch may outlive its last owner.
                    (when (dsh-emacs-events--host-needed-p)
                      (dsh-emacs-list-workspaces))))
-             (dsh-emacs-events--host-refresh-drain))))))))
+             (dsh-emacs-events--host-refresh-drain))
+           ;; Recover missed removals only after all live additions have
+           ;; replayed.  An older request can be the last one to finish.
+           (when (and (zerop dsh-emacs--host-refresh-depth)
+                      (memq dsh-emacs--connection-session-status '(ready stale)))
+             (dsh-emacs-input--prune-history
+              (dsh-emacs--sessions-index) dsh-emacs--chat-buffers))))))))
 
 (defun dsh-emacs-list-sessions--fetch-when-ready (deadline generation base)
   "Poll until the server is alive, then fetch the session list.
@@ -634,26 +499,6 @@ chain yields nil (no detection)."
         ;; expect an absolute path without a trailing slash.
         (and root (directory-file-name (expand-file-name root))))
     (error nil)))
-
-(defun dsh-emacs--workspace-canonical-path (path)
-  "Canonical directory form of PATH for workspace-path matching, or nil.
-Mirrors the server's workspace uniqueness canon (`fs.realpath'): trailing
-slashes, `..' segments and symlinks are resolved, so a project root
-matches the workspace registered for it under any spelling."
-  (when (and path (not (string-empty-p path)))
-    (condition-case nil
-        (directory-file-name (file-truename (expand-file-name path)))
-      (error nil))))
-
-(defun dsh-emacs--workspace-id-by-path (dir workspaces)
-  "Id from WORKSPACES whose canonical path equals DIR, or nil."
-  (when-let* ((want (dsh-emacs--workspace-canonical-path dir))
-              (ws (cl-find want workspaces
-                           :test #'equal
-                           :key (lambda (workspace)
-                                  (dsh-emacs--workspace-canonical-path
-                                   (dsh-protocol-workspace-path workspace))))))
-    (dsh-protocol-workspace-workspace-id ws)))
 
 (declare-function dsh-emacs-events--host-upsert-workspace
                   "dsh-emacs-events" (workspace))
@@ -923,11 +768,7 @@ arrives."
       (setf (dsh-protocol-workspace-session-ids ws)
             (cons session-id
                   (dsh-protocol-workspace-session-ids ws))))
-    (when (and (listp dsh-emacs--sessions)
-               dsh-emacs--sessions-buffer
-               (get-buffer dsh-emacs--sessions-buffer))
-      (with-current-buffer (get-buffer dsh-emacs--sessions-buffer)
-        (dsh-emacs-session--render))))
+    (dsh-emacs-events--host-repaint))
   session-id)
 
 ;; ---------------------------------------------------------------------------
@@ -1156,7 +997,7 @@ fingerprint (an action created before fingerprints existed) has expired."
                        (when-let* ((entry
                                     (cl-find session-id
                                              (dsh-emacs-subagent--value
-                                              parent 'subagentCatalog)
+                                              parent 'catalog)
                                              :test #'equal
                                              :key #'dsh-protocol-subagent-entry-id)))
                          (throw 'found (cons parent entry))))
@@ -1204,11 +1045,11 @@ Use the same visibility rules as the session list."
         dsh-emacs--sessions)))))
 
 (defun dsh-emacs--workspace-label (workspace-id)
-  "Human label of WORKSPACE-ID: title, else path basename, else the id."
-  (or (dsh-emacs--workspace-title workspace-id)
-      (dsh-emacs-session--workspace-basename
-       (dsh-emacs--workspace-path workspace-id))
-      workspace-id))
+  "Use the workspace title or directory basename for WORKSPACE-ID."
+  (let ((workspace (dsh-emacs--workspace-by-id workspace-id)))
+    (or (and workspace (dsh-protocol-workspace-title workspace))
+        (dsh-emacs-session--workspace-basename
+         (and workspace (dsh-protocol-workspace-path workspace))))))
 
 (defun dsh-emacs--switch-prompt (workspace-id &optional all)
   "Return the completing-read prompt for switching sessions.
@@ -1219,96 +1060,6 @@ across all workspaces."
    (workspace-id (format "Switch session in %s: "
                          (dsh-emacs--workspace-label workspace-id)))
    (t "Switch session: ")))
-
-(defun dsh-emacs--workspace-title (workspace-id)
-  "Return the title of the workspace with WORKSPACE-ID, or nil."
-  (when-let* ((ws (dsh-emacs--workspace-by-id workspace-id)))
-    (dsh-protocol-workspace-title ws)))
-
-(defun dsh-emacs--workspace-path (workspace-id)
-  "Return the path of the workspace with WORKSPACE-ID, or nil."
-  (when-let* ((ws (dsh-emacs--workspace-by-id workspace-id)))
-    (dsh-protocol-workspace-path ws)))
-
-(defun dsh-emacs--workspace-for-session (session-id)
-  "Return the workspace id SESSION-ID belongs to, or nil when ungrouped."
-  (when-let* ((ws (dsh-emacs--workspace-containing session-id)))
-    (dsh-protocol-workspace-workspace-id ws)))
-
-
-(defun dsh-emacs--sessions-reindex ()
-  "Rebuild `dsh-emacs--sessions-by-id' from `dsh-emacs--sessions'."
-  (unless (hash-table-p dsh-emacs--sessions-by-id)
-    (setq dsh-emacs--sessions-by-id (make-hash-table :test 'equal)))
-  (let ((table dsh-emacs--sessions-by-id))
-    (clrhash table)
-    (dolist (session dsh-emacs--sessions)
-      (puthash (dsh-protocol-session-session-id session) session table))
-    (setq dsh-emacs--sessions-by-id-state
-          (list dsh-emacs--sessions (car-safe dsh-emacs--sessions) table))))
-
-(defun dsh-emacs--sessions-index ()
-  "Return the persistent session-id → session struct hash table.
-It indexes `dsh-emacs--sessions' and rebuilds lazily when the list was
-replaced or its head swapped directly.  Production mutations go through
-`dsh-emacs--sessions-install', `dsh-emacs--sessions-add',
-`dsh-emacs--sessions-remove' and `dsh-emacs--sessions-promote', so the
-index stays current without rescanning.  Rebindings through `let' or
-`setq' are noticed by the list identity check on the next lookup."
-  (let ((state dsh-emacs--sessions-by-id-state))
-    (unless (and (consp state)
-                 (eq dsh-emacs--sessions (nth 0 state))
-                 (eq (car-safe dsh-emacs--sessions) (nth 1 state))
-                 (eq dsh-emacs--sessions-by-id (nth 2 state)))
-      (dsh-emacs--sessions-reindex)))
-  dsh-emacs--sessions-by-id)
-
-(defun dsh-emacs--sessions-install (sessions)
-  "Replace `dsh-emacs--sessions' with SESSIONS and rebuild its index."
-  (setq dsh-emacs--sessions sessions)
-  (dsh-emacs--sessions-reindex))
-
-(defun dsh-emacs--sessions-add (session)
-  "Insert SESSION at the front of `dsh-emacs--sessions' and its index."
-  (let* ((index (dsh-emacs--sessions-index))
-         (id (dsh-protocol-session-session-id session)))
-    (puthash id session index)
-    (setq dsh-emacs--sessions (cons session dsh-emacs--sessions))
-    (setq dsh-emacs--sessions-by-id-state
-          (list dsh-emacs--sessions session index))))
-
-(defun dsh-emacs--sessions-remove (session-id)
-  "Remove SESSION-ID from `dsh-emacs--sessions' and its index."
-  (let ((index (dsh-emacs--sessions-index)))
-    (setq dsh-emacs--sessions
-          (cl-remove-if-not
-           (lambda (session)
-             (not (equal session-id
-                         (dsh-protocol-session-session-id session))))
-           dsh-emacs--sessions))
-    (remhash session-id index)
-    (setq dsh-emacs--sessions-by-id-state
-          (list dsh-emacs--sessions (car-safe dsh-emacs--sessions) index))))
-
-(defun dsh-emacs--sessions-promote (session)
-  "Move SESSION to the front of `dsh-emacs--sessions' and its index."
-  (let* ((index (dsh-emacs--sessions-index))
-         (id (dsh-protocol-session-session-id session)))
-    (puthash id session index)
-    (setq dsh-emacs--sessions
-          (cons session (delq session dsh-emacs--sessions)))
-    (setq dsh-emacs--sessions-by-id-state
-          (list dsh-emacs--sessions session index))))
-
-(defun dsh-emacs--workspaces-by-session ()
-  "Hash table session-id → owning workspace-id for `dsh-emacs--workspaces'."
-  (let ((index (make-hash-table :test 'equal
-                                :size (length dsh-emacs--sessions))))
-    (dolist (ws dsh-emacs--workspaces)
-      (let ((ws-id (dsh-protocol-workspace-workspace-id ws)))
-        (dolist (sid (dsh-protocol-workspace-session-ids ws))
-          (puthash sid ws-id index))))
-    index))
 
 (defun dsh-emacs--switch-entry-label (session &optional session-index ws-index ws-label-fn)
   "Completion label for SESSION when switching across workspaces:
@@ -1619,83 +1370,6 @@ offered, and each row shows a muted `[workspace]' tag after its title
   (interactive)
   (dsh-emacs-switch-workspace-session 'all))
 
-(defun dsh-emacs--completing-session-id (prompt &optional filter empty-message)
-  "Read a session id with completion against the cached session list.
-Choices show the display title (like the list); the returned value is
-always the session id.  FILTER, when given, restricts the candidates to
-the sessions it accepts (unarchive offers only the archived rows); when
-that leaves nothing to choose, signal EMPTY-MESSAGE instead of letting
-`completing-read' fail on an empty collection."
-  (let* ((index (dsh-emacs--sessions-index))
-         (sessions (if filter
-                       (cl-remove-if-not filter dsh-emacs--sessions)
-                     dsh-emacs--sessions))
-         (entries (mapcar (lambda (s)
-                            (let* ((id (dsh-protocol-session-session-id s))
-                                   (item (gethash id index)))
-                              (cons (format "%-30s  %s"
-                                            (or (and item
-                                                     (dsh-emacs-session--display-title item))
-                                                id)
-                                            id)
-                                    id)))
-                          sessions)))
-    (unless entries
-      (user-error "%s" (or empty-message "No session to choose from")))
-    (cdr (assoc (completing-read prompt entries nil t) entries))))
-
-(defun dsh-emacs--fork-failure-text (value)
-  "Explain a failed `session/fork' with error VALUE.
-An unavailable-preset error also lists the preset ids the server does
-provide; every other failure uses the generic RPC error text."
-  (let ((preset-error
-         (dsh-protocol-agent-preset-error--from-alist value)))
-    (if (and preset-error (cdr preset-error))
-        (format "%s; available presets: %s"
-                (dsh-emacs-rpc-error-text value)
-                (string-join (cdr preset-error) ", "))
-      (dsh-emacs-rpc-error-text value))))
-
-;;;###autoload
-(defun dsh-emacs-fork-session (session-id &optional at-seq)
-  "Fork SESSION-ID into a new child session that inherits its history.
-AT-SEQ selects an exact inclusive event boundary.  When omitted, the child
-inherits through the latest completed turn.  After the RPC confirms, the
-list refreshes and the child buffer opens with the same workspace path."
-  (interactive (list (dsh-emacs--completing-session-id "Fork session: ")))
-  (unless (or (null at-seq) (and (integerp at-seq) (>= at-seq 0)))
-    (user-error "Invalid fork event sequence: %S" at-seq))
-  (dsh-emacs-subagent-require 'mutate session-id)
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "session/fork"
-                        (dsh-protocol-session-fork-request session-id at-seq)
-                        (lambda (ok value)
-                          (if (not ok)
-                              (message "Failed to fork session: %s"
-                                       (dsh-emacs--fork-failure-text value))
-                            (let ((child-id
-                                   (dsh-protocol-session-session-id
-                                    (dsh-protocol-session--from-alist value))))
-                              (unless child-id
-                                (user-error "session/fork returned no sessionId"))
-                              (dsh-emacs-list-sessions)
-                              (message "Forked %s -> %s" session-id child-id)
-                              (dsh-emacs-open-session child-id))))))
-
-(defun dsh-emacs-fork-message-at-point ()
-  "Fork this conversation through the committed assistant reply at point.
-The new session includes this reply and excludes later events.  Uncommitted
-streams, user messages and transcript controls are not fork boundaries."
-  (interactive)
-  (unless (and (derived-mode-p 'dsh-emacs-mode) dsh-emacs--buffer-session)
-    (user-error "No chat session in this buffer"))
-  (let* ((region (dsh-emacs--assistant-message-region-at (point)))
-         (seq (and region (get-text-property (car region)
-                                             'dsh-emacs-message-seq))))
-    (unless (and (integerp seq) (>= seq 0))
-      (user-error "Point is not on a committed assistant reply"))
-    (dsh-emacs-fork-session dsh-emacs--buffer-session seq)))
-
 (defun dsh-emacs--session-preset (session-id)
   "Return the agentPreset cached for SESSION-ID, or nil when unknown."
   (when-let* ((item (dsh-emacs--chat-session-item session-id)))
@@ -1714,8 +1388,7 @@ missing from `dsh-emacs--sessions' has no `contextPressure' to feed the
 mode-line either (see `dsh-emacs--chat-buffer-context-sync'), so the same
 fetch — whose callback calls `dsh-emacs--chat-buffers-sync-all' — brings
 preset, context snapshot, title and workspace in one round trip."
-  (if (and (dsh-emacs--chat-session-item session-id)
-           (dsh-emacs--session-preset session-id))
+  (if (dsh-emacs--session-preset session-id)
       ;; Cached row already carries the `agentPreset' projection: feed the
       ;; mode line through the shared sync (same source the cache refresh
       ;; uses for model/ctx), so the preset and its siblings stay consistent.
@@ -1725,209 +1398,6 @@ preset, context snapshot, title and workspace in one round trip."
     ;; session on first open is missing from the cache, and a stale response
     ;; must not roll back state the core stream already delivered.
     (dsh-emacs-list-sessions--fetch)))
-
-(defun dsh-emacs-archive-session (session-id)
-  "Archive SESSION-ID: remove it from its workspace view.
-`workspace/archiveSession' (still the only session-removal RPC; there is
-no `session.delete'); `dsh-emacs-unarchive-session' is its dsh 0.1.6
-inverse.  Refreshes the archived set and the session list on success."
-  (interactive (list (dsh-emacs--completing-session-id "Archive session: ")))
-  (dsh-emacs-subagent-require 'mutate session-id)
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "workspace/archiveSession"
-                        (dsh-protocol-workspace-archive-session-request session-id)
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (setq dsh-emacs--archived-sessions
-                                      (dsh-emacs--normalize-archived
-                                       (dsh-protocol-archived-set-archived-session-ids
-                                        (dsh-protocol-archived-set--from-alist value))))
-                                (dsh-emacs-list-sessions)
-                                (message "Session archived"))
-                            (message "Failed to archive: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
-
-(defun dsh-emacs--archived-session-p (session)
-  "Whether SESSION is in the cached archived set."
-  (and dsh-emacs--archived-sessions
-       (gethash (dsh-protocol-session-session-id session)
-                dsh-emacs--archived-sessions)))
-
-(defun dsh-emacs-unarchive-session (session-id)
-  "Restore archived SESSION-ID to its workspace view.
-`workspace/unarchiveSession' (dsh 0.1.6), the inverse of archiving: the
-host drops the id from its registry-global archive set and treats an id
-it no longer holds archived as a no-op, so a lost race with another
-surface reports success.  The returned set refreshes the archived cache
-and the session list."
-  (interactive (list (dsh-emacs--completing-session-id
-                      "Unarchive session: " #'dsh-emacs--archived-session-p
-                      "No archived session can be restored")))
-  (dsh-emacs-subagent-require 'mutate session-id)
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "workspace/unarchiveSession"
-                        (dsh-protocol-workspace-archive-session-request session-id)
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (setq dsh-emacs--archived-sessions
-                                      (dsh-emacs--normalize-archived
-                                       (dsh-protocol-archived-set-archived-session-ids
-                                        (dsh-protocol-archived-set--from-alist value))))
-                                (dsh-emacs-list-sessions)
-                                (message "Session restored"))
-                            (message "Failed to restore session: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
-
-(defun dsh-emacs-rename-session (session-id new-title)
-  "Rename session SESSION-ID to NEW-TITLE.
-Interactively the target is read with completion, except inside a chat
-buffer, where that buffer's own session is renamed without a picker; the
-title prompt is prefilled with the session's current title."
-  (interactive
-   (let* ((sid (or (and (derived-mode-p 'dsh-emacs-mode)
-                        (dsh-emacs--active-session-id))
-                   (dsh-emacs--completing-session-id "Rename session: ")))
-          (item (dsh-emacs--chat-session-item sid)))
-     (list sid
-           (read-string "New title: "
-                        (or (and item (dsh-emacs-session--title item)) "")))))
-  (dsh-emacs-subagent-require 'mutate session-id)
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "session/rename"
-                        (dsh-protocol-session-rename-request session-id new-title)
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (dsh-emacs-list-sessions)
-                                (message "Session renamed"))
-                            (message "Failed to rename: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
-
-;;; ---------------------------------------------------------------------------
-;;;  Workspace management
-;;; ---------------------------------------------------------------------------
-
-(defun dsh-emacs--normalize-archived (archived)
-  "Normalize ARCHIVED (JSON array) into a hash table of session ids."
-  (let ((table (make-hash-table :test 'equal)))
-    (dolist (id (dsh-protocol--list archived))
-      (puthash id t table))
-    table))
-
-;;;###autoload
-(defun dsh-emacs-list-workspaces ()
-  "Re-baseline the workspace cache from the core `workspace/follow' stream.
-The 0.1.2 protocol has no `workspace/list' RPC: the list state comes from
-the `workspace/follow' logical stream (a baseline frame on open).  A
-refresh re-opens that stream on the live core connection (retiring the
-previous one first).  The fresh baseline replaces workspaces, archives
-and pin ranks and repaints the list.
-When no core connection is open it is started, and the connect's own
-`workspace/follow' baseline (opened by `dsh-emacs-events--host-open' once
-the handshake completes) repaints — no immediate re-baseline is attempted
-on a not-yet-handshaken socket."
-  (interactive)
-  (dsh-emacs-server-ensure)
-  (unless (dsh-emacs-events--core-workspace-rebaseline)
-    (dsh-emacs-events-host-connect)))
-
-;;;###autoload
-(defun dsh-emacs-create-workspace (path)
-  "Create a workspace.  PATH is the path of an existing directory."
-  (interactive "DWorkspace directory: ")
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "workspace/create"
-                        (dsh-protocol-workspace-create-request (expand-file-name path))
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (dsh-emacs-list-workspaces)
-                                (message "Workspace created"))
-                            (message "Failed to create workspace: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
-
-;;;###autoload
-(defun dsh-emacs-rename-workspace (workspace-id new-title)
-  "Rename workspace."
-  (interactive
-   (list (read-string "Workspace id: ")
-         (read-string "New workspace title: ")))
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "workspace/rename"
-                        (dsh-protocol-workspace-rename-request workspace-id new-title)
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (dsh-emacs-list-workspaces)
-                                (message "Workspace renamed"))
-                            (message "Failed to rename: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
-
-;;;###autoload
-(defun dsh-emacs-delete-workspace (workspace-id)
-  "Delete workspace.  The directory and session logs are not deleted."
-  (interactive
-   (let ((id (read-string "Delete workspace id: ")))
-     (if (yes-or-no-p (format "Delete workspace %s? " id))
-         (list id)
-       (keyboard-quit))))
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "workspace/delete"
-                        (dsh-protocol-workspace-delete-request workspace-id)
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (dsh-emacs-list-workspaces)
-                                (message "Workspace deleted"))
-                            (message "Failed to delete: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
-
-;;;###autoload
-(defun dsh-emacs-move-workspace (workspace-id before-workspace-id)
-  "Move WORKSPACE-ID before BEFORE-WORKSPACE-ID in the workspace order.
-With nil BEFORE-WORKSPACE-ID the workspace moves to the end.
-Mirrors dsh web's drag ordering (`workspace/insertBefore'): the response
-carries the authoritative workspaceIds, which reorder the local cache so
-the session list regroups immediately (the `workspace/follow' stream also
-repaints)."
-  (interactive
-   (list (read-string "Move workspace id: ")
-         (let ((s (read-string "Insert before workspace id (blank for end): " nil nil t)))
-           (and (not (string-empty-p s)) s))))
-  (dsh-emacs-server-ensure)
-  (dsh-emacs--rpc-async "workspace/insertBefore"
-                        (dsh-protocol-workspace-insert-before-request
-                         workspace-id before-workspace-id)
-                        (lambda (ok value)
-                          (if ok
-                              (progn
-                                (let* ((ids (dsh-protocol-workspace-order--from-alist value))
-                                       (ids-by-local
-                                        (delq nil
-                                              (mapcar
-                                               (lambda (ws)
-                                                 (let ((id (dsh-protocol-workspace-workspace-id ws)))
-                                                   (and id (cons id ws))))
-                                               dsh-emacs--workspaces))))
-                                  (when ids
-                                    (setq dsh-emacs--workspaces
-                                          (append
-                                           (delq nil (mapcar (lambda (id)
-                                                               (cdr (assoc id ids-by-local)))
-                                                             ids))
-                                           (delq nil (mapcar
-                                                      (lambda (pair)
-                                                        (unless (member (car pair) ids)
-                                                          (cdr pair)))
-                                                      ids-by-local))))
-                                    ;; Refresh workspaces in parallel so
-                                    ;; membership/order stays authoritative.
-                                    (dsh-emacs-list-workspaces)))
-                                (message "Workspace reordered"))
-                            (message "Failed to reorder: %s"
-                                     (dsh-emacs-rpc-error-text value))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  Chat mode
@@ -1953,134 +1423,6 @@ action return to the draft.  Text in the composer keeps its completion."
 (defun dsh-emacs--approval-key (command)
   "Expose COMMAND only while this chat has an actionable approval card."
   (when (dsh-emacs--chat-has-actionable-approvals-p) command))
-
-(defun dsh-emacs--in-editable-input-p ()
-  "Return non-nil when point is in the editable input area."
-  (and (markerp dsh-emacs--input-marker)
-       (eq (marker-buffer dsh-emacs--input-marker) (current-buffer))
-       (<= (marker-position dsh-emacs--input-marker)
-           (point)
-           (dsh-emacs--input-end))))
-
-(defvar-local dsh-emacs--line-move-stock-p nil
-  "Non-nil when this buffer's previous line move used stock editing motion.
-Line-start transcript moves clear it, so stock goal-column memory starts a
-fresh chain when a later move enters the editable input.")
-
-(defun dsh-emacs--call-stock-line-move (stock arg try-vscroll)
-  "Call stock STOCK line command with ARG and TRY-VSCROLL in a chat buffer.
-When the previous command was a stock-compatible editing move in this
-buffer, map the previous wrapper symbol to its stock counterpart in
-`last-command', so stock goal-column memory sees a normal
-`next-line'/`previous-line' chain across directions, option values and
-`line-move-visual' settings.  Record that the stock chain is active."
-  (let ((last-command
-         (if (and dsh-emacs--line-move-stock-p
-                  (memq last-command '(dsh-emacs-next-line
-                                       dsh-emacs-previous-line)))
-             (if (eq last-command 'dsh-emacs-next-line)
-                 'next-line
-               'previous-line)
-           last-command)))
-    (setq dsh-emacs--line-move-stock-p t)
-    (funcall stock arg try-vscroll)))
-
-(defun dsh-emacs--normalize-line-move-point ()
-  "Keep point on a valid line after line-start motion succeeds or fails.
-Pull a position below the editable input back to its end and a position
-left of the prompt on the input line to the edit start.  A failed move can
-stop on the structural phantom line or mid-row; post-command hooks do not
-run after the error, so the motion commands normalize before signaling."
-  (let ((end (dsh-emacs--input-end))
-        (marker (and (markerp dsh-emacs--input-marker)
-                     (eq (marker-buffer dsh-emacs--input-marker)
-                         (current-buffer))
-                     (marker-position dsh-emacs--input-marker))))
-    (cond
-     ((> (point) end) (goto-char end))
-     ;; On the prompt line, left of the prompt icon: the marker is on the
-     ;; same line, so this row's end reaches at least the marker.  Transcript
-     ;; rows above end before the prompt line and are left untouched.
-     ((and marker (< (point) marker) (>= (line-end-position) marker))
-      (goto-char marker)))))
-
-(defun dsh-emacs--line-start-move (arg)
-  "Move ARG visual lines, landing at the start of the target line.
-ARG must be nonzero.  Return non-nil when all ARG lines were crossed;
-otherwise leave point at the farthest reachable line start and return nil."
-  (let ((moved (vertical-motion (cons 0 arg))))
-    (if (> arg 0)
-        (>= moved arg)
-      (<= moved arg))))
-
-(defun dsh-emacs--vertical-move (arg stock try-vscroll)
-  "Move ARG visual lines in a chat buffer, using STOCK for editing motion.
-STOCK is `next-line' or `previous-line' and TRY-VSCROLL is passed through
-to it for the composer's stock movement.  Outside the editable input,
-when `dsh-emacs-line-move-to-line-start' is non-nil and no explicit
-`goal-column' is set, move by visual lines and land at each target line's
-start.  Inside the composer, keep stock column-preserving motion when the
-probed target row is editable or below the input; a move targeting a
-transcript row above the prompt lands at that row's start without invoking
-the column-preserving motion."
-  (let ((stock-arg (if (eq stock #'previous-line) (- arg) arg)))
-    (cond
-     ((or (not dsh-emacs-line-move-to-line-start) goal-column (zerop arg))
-      (dsh-emacs--call-stock-line-move stock stock-arg try-vscroll))
-     ((dsh-emacs--in-editable-input-p)
-      (let* ((start (point))
-             (marker (marker-position dsh-emacs--input-marker))
-             (input-line-start (save-excursion
-                                 (goto-char marker)
-                                 (line-beginning-position)))
-             (moved (vertical-motion (cons 0 arg)))
-             (target (point))
-             (complete (if (> arg 0) (>= moved arg) (<= moved arg))))
-        (if (< target input-line-start)
-            ;; The target row is in the transcript above: go straight to its
-            ;; start; the column-preserving motion never runs for this move.
-            (progn
-              (setq temporary-goal-column nil
-                    dsh-emacs--line-move-stock-p nil)
-              (dsh-emacs--normalize-line-move-point)
-              (unless complete
-                (signal (if (< arg 0) 'beginning-of-buffer 'end-of-buffer)
-                        nil)))
-          ;; The target row is inside the composer or below it: keep stock
-          ;; column-preserving editing motion, including its goal-column
-          ;; memory around short rows and bottom clamping.
-          (goto-char start)
-          (condition-case err
-              (progn
-                (dsh-emacs--call-stock-line-move stock stock-arg try-vscroll)
-                (dsh-emacs--normalize-line-move-point))
-            ((beginning-of-buffer end-of-buffer)
-             (dsh-emacs--normalize-line-move-point)
-             (signal (car err) (cdr err)))))))
-     (t
-      (setq temporary-goal-column nil
-            dsh-emacs--line-move-stock-p nil)
-      (let ((complete (dsh-emacs--line-start-move arg)))
-        (dsh-emacs--normalize-line-move-point)
-        (unless complete
-          (signal (if (< arg 0) 'beginning-of-buffer 'end-of-buffer)
-                  nil)))))))
-
-(defun dsh-emacs-next-line (&optional arg try-vscroll)
-  "Move point down ARG visual lines, landing at each line's start by default.
-In the read-only transcript this replaces stock column-preserving
-`next-line' (Up/Down and `C-p' / `C-n' in a chat buffer).  Editing inside
-the composer keeps stock motion except when the move leaves the input
-for the transcript.  See `dsh-emacs-line-move-to-line-start'."
-  (interactive "^p\np")
-  (dsh-emacs--vertical-move (or arg 1) #'next-line try-vscroll))
-
-(defun dsh-emacs-previous-line (&optional arg try-vscroll)
-  "Move point up ARG visual lines, landing at each line's start by default.
-The upward counterpart of `dsh-emacs-next-line'; see
-`dsh-emacs-line-move-to-line-start'."
-  (interactive "^p\np")
-  (dsh-emacs--vertical-move (- (or arg 1)) #'previous-line try-vscroll))
 
 (defvar dsh-emacs-mode-map
   (let ((map (make-sparse-keymap)))
@@ -2232,9 +1574,10 @@ after every text or property edit; session statistics refresh separately."
 
   ;; Reset rendering state
   ;; add-hook prepends: disconnect and refresh the text first,
-  ;; then release the Markdown body markers.
-  (add-hook 'kill-buffer-hook #'dsh-emacs-render--cancel-markdown nil t)
-  (add-hook 'change-major-mode-hook #'dsh-emacs-render--cancel-markdown nil t)
+  ;; then release markers owned by the transcript.
+  (add-hook 'kill-buffer-hook #'dsh-emacs-render--release-transcript-markers nil t)
+  (add-hook 'change-major-mode-hook
+            #'dsh-emacs-render--release-transcript-markers nil t)
   (add-hook 'kill-buffer-hook #'dsh-emacs-events-disconnect nil t)
   (add-hook 'change-major-mode-hook #'dsh-emacs-events-disconnect nil t)
   (add-hook 'kill-buffer-hook #'dsh-emacs-queue--disconnect nil t)
@@ -2277,26 +1620,6 @@ after every text or property edit; session statistics refresh separately."
   ;; rebuilds the chrome rows and their top marker.
   (dsh-emacs-composer-reset)
   (dsh-emacs--setup-attachments))
-
-(defun dsh-emacs--active-session-id ()
-  "Return the session id the current command context belongs to.
-Resolves in this order:
-1. the buffer-local `dsh-emacs--buffer-session' of the current chat buffer;
-2. the global `dsh-emacs--current-session' as a fallback for list-buffer \ncommands and other contexts with no session ownership.
-Interactive commands (send, interrupt, refresh, model picker) must resolve
-here rather than reading the global directly: with several session buffers
-open, the global points at the last-opened session while the user may be
-editing inside an earlier one.  Pending drafts never use that fallback."
-  (unless (derived-mode-p 'dsh-emacs-draft-mode)
-    (dsh-emacs--server-capture-owner)
-    (or dsh-emacs--buffer-session dsh-emacs--current-session)))
-
-(defun dsh-emacs-current-session ()
-  "Return this buffer's active session id, or the last selected id.
-Return nil for an unconnected client or a pending draft.  Retired buffer
-contexts signal `user-error'; this accessor never starts network work."
-  (unless (memq dsh-emacs--connection-status '(disconnected disconnecting failed))
-    (dsh-emacs--active-session-id)))
 
 (defun dsh-emacs--busy-p ()
   "Return non-nil when this chat buffer is generating.
@@ -2871,175 +2194,10 @@ and fetches any missing catalogs.  A cold session cache is fetched as before;
       ;; A child opened elsewhere may have only summary lineage cached.
       ;; Fetch its ancestors' catalogs here; rendering itself stays read-only.
       (dolist (parent (dsh-emacs-session--ancestors session-id))
-        (let ((cell (dsh-emacs-subagent--cell parent 'subagentCatalog)))
+        (let ((cell (dsh-emacs-subagent--cell parent 'catalog)))
           (unless (and cell (dsh-protocol-subagent-cell-present cell))
             (dsh-emacs-subagent-refresh parent)))))
     buf))
-
-(defun dsh-emacs--code-block-region-at (pos)
-  "Return (START . END) of the source-block body containing POS, or nil.
-The renderer tags every fenced-block body with the text property
-`dsh-emacs-markdown-source-block-body'; the label above the block is not
-part of the body (RET on the label already copies there).  The region is
-the property run at POS, found directly from POS with property-change
-boundaries; POS must satisfy START <= POS < END (END is exclusive), so a
-block's last character is inside while END itself is outside."
-  (let ((prop 'dsh-emacs-markdown-source-block-body))
-    (when (and (>= pos (point-min))
-               (< pos (point-max))
-               (get-text-property pos prop))
-      (let ((start (or (previous-single-property-change
-                        (1+ pos) prop nil (point-min))
-                       (point-min)))
-            (end (or (next-single-property-change
-                      pos prop nil (point-max))
-                     (point-max))))
-        (when (and (<= start pos) (< pos end))
-          (cons start end))))))
-
-;;;###autoload
-(defun dsh-emacs-copy-code-block ()
-  "Copy the source-code block containing point to the kill ring.
-Point may be anywhere inside a rendered fenced block; the block face and
-`dsh-emacs-markdown-source-block-body' tag survive even after a propertized
-copy into another buffer (e.g. an image viewport)."
-  (interactive)
-  (let* ((region (dsh-emacs--code-block-region-at (point)))
-         (text (and region
-                    (buffer-substring-no-properties (car region) (cdr region)))))
-    (if text
-        (progn (kill-new text) (message "Copied code block"))
-      (user-error "Point is not inside a code block"))))
-
-(defun dsh-emacs--assistant-message-region-at (pos)
-  "Return (START . END) of the assistant message body at POS, or nil.
-POS counts as inside when it carries the `dsh-emacs-assistant-message'
-property, or sits on whitespace immediately after such a body (a message's
-trailing separator carries no identity of its own)."
-  (let* ((prop 'dsh-emacs-assistant-message)
-         (at (cond
-              ((get-text-property pos prop) pos)
-              ((and (> pos (point-min))
-                    (memq (char-after pos) '(?\s ?\t ?\n))
-                    (get-text-property (1- pos) prop))
-               (1- pos)))))
-    (when at
-      (cons (or (previous-single-property-change (1+ at) prop nil (point-min))
-                (point-min))
-            (or (next-single-property-change at prop nil (point-max))
-                (point-max))))))
-
-(defun dsh-emacs--assistant-message-bodies ()
-  "Return the chat transcript's assistant message bodies, in order.
-Bodies are located by the `dsh-emacs-assistant-message' text property, so
-user prompts, tool cards, thinking blocks and the rest of the transcript
-chrome stay out.  Each body is trimmed; empty ones are dropped."
-  (let ((prop 'dsh-emacs-assistant-message)
-        (pos (point-min))
-        bodies)
-    (while (< pos (point-max))
-      (let ((start (if (get-text-property pos prop)
-                       pos
-                     (next-single-property-change pos prop nil (point-max)))))
-        (if (or (null start) (>= start (point-max)))
-            (setq pos (point-max))
-          (let* ((end (or (next-single-property-change start prop nil (point-max))
-                          (point-max)))
-                 (body (string-trim (buffer-substring-no-properties start end))))
-            (unless (string-empty-p body)
-              (push body bodies))
-            (setq pos end)))))
-    (nreverse bodies)))
-
-;;;###autoload
-(defun dsh-emacs-copy-assistant-message ()
-  "Copy only the assistant messages of the current transcript."
-  (interactive)
-  (let ((bodies (dsh-emacs--assistant-message-bodies)))
-    (if bodies
-        (progn
-          (kill-new (mapconcat #'identity bodies "\n\n"))
-          (message "Copied %d assistant message%s"
-                   (length bodies)
-                   (if (= 1 (length bodies)) "" "s")))
-      (user-error "No assistant messages in this transcript"))))
-
-;;;###autoload
-(defun dsh-emacs-copy-assistant-message-at-point ()
-  "Copy the assistant message body containing point."
-  (interactive)
-  (let* ((region (dsh-emacs--assistant-message-region-at (point)))
-         (body (and region
-                    (string-trim (buffer-substring-no-properties
-                                  (car region) (cdr region))))))
-    (if (and body (not (string-empty-p body)))
-        (progn (kill-new body) (message "Copied assistant message"))
-      (user-error "Point is not inside an assistant message"))))
-
-;;;###autoload
-(defun dsh-emacs-copy-last-assistant-message ()
-  "Copy the transcript's most recent assistant message."
-  (interactive)
-  (let ((bodies (dsh-emacs--assistant-message-bodies)))
-    (if bodies
-        (progn (kill-new (car (last bodies)))
-               (message "Copied last assistant message"))
-      (user-error "No assistant messages in this transcript"))))
-
-;;;###autoload
-(defun dsh-emacs-copy-dwim ()
-  "Copy the smallest transcript unit point means.
-An active region copies verbatim; otherwise a code block at point, else
-the assistant message containing point, else the transcript's most recent
-assistant message."
-  (interactive)
-  (cond
-   ((use-region-p)
-    (kill-new (buffer-substring-no-properties (region-beginning) (region-end)))
-    (message "Region copied"))
-   ((dsh-emacs--code-block-region-at (point))
-    (dsh-emacs-copy-code-block))
-   ((dsh-emacs--assistant-message-region-at (point))
-    (dsh-emacs-copy-assistant-message-at-point))
-   (t
-    (dsh-emacs-copy-last-assistant-message))))
-
-(defun dsh-emacs-copy-transcript ()
-  "Copy the current visible transcript to the clipboard."
-  (interactive)
-  (let ((chat (current-buffer)))
-    (when (buffer-live-p chat)
-      (with-current-buffer chat
-        (let ((transcript (buffer-substring-no-properties
-                           (point-min) (point-max))))
-          (kill-new transcript)
-          (message "Transcript copied to clipboard"))))))
-
-(defun dsh-emacs-copy-session-id ()
-  "Copy the current session id to the kill ring.
-In a chat buffer this is the chat's session id.  In the session list it is
-the session on the current row; a subagent row copies the child's own id."
-  (interactive)
-  (let ((session-id
-         (cond
-          ((derived-mode-p 'dsh-emacs-session-mode)
-           (or (dsh-emacs-session-id-at-point)
-               (user-error "No session at point")))
-          ((derived-mode-p 'dsh-emacs-mode)
-           (or dsh-emacs--buffer-session
-               (user-error "No session is open")))
-          (t (user-error "Not in a dsh chat or session list")))))
-    (kill-new session-id)
-    (message "Copied session id: %s" session-id)))
-
-(defun dsh-emacs-modeline-toggle ()
-  "Toggle the mode-line stats display."
-  (interactive)
-  (let ((chat (current-buffer)))
-    (when (buffer-live-p chat)
-      (with-current-buffer chat
-        (setq dsh-emacs-modeline-enabled (not dsh-emacs-modeline-enabled))
-        (dsh-emacs-modeline-update)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  Main entry point
@@ -3149,14 +2307,13 @@ Interactive calls set RECONNECT.  The service must already be running."
           (dsh-emacs-queue--disconnect)
           (dsh-emacs-events-disconnect)
           (dsh-emacs-subagent--stop-animation)
-          (dsh-emacs-render--cancel-markdown)
+          (dsh-emacs-render--release-transcript-markers)
           (unless (kill-buffer buffer)
             (error "Buffer refused connection cleanup: %s" (buffer-name buffer)))))
       ;; Remove only completed work, so errors and quits can retry the rest.
       (pop dsh-emacs--connection-retiring)))
   (dsh-emacs-events--disconnect-state)
-  (dsh-emacs-command--disconnect)
-  (dsh-emacs-skill--disconnect)
+  (dsh-emacs-catalog--disconnect)
   (dsh-emacs-subagent--disconnect)
   (dsh-emacs-input--disconnect)
   (when dsh-emacs--reading-timer
@@ -3172,18 +2329,23 @@ Interactive calls set RECONNECT.  The service must already be running."
 
 (defun dsh-emacs--connection-initialize (callback)
   "Install a cold session snapshot and core baselines, then call CALLBACK."
-  (let ((owner (dsh-emacs--server-capture-owner)))
+  (let ((owner (dsh-emacs--server-capture-owner))
+        (request (dsh-protocol-session-list-request)))
     (with-current-buffer (get-buffer-create " *dsh-connection*")
       (setq-local dsh-emacs--server-buffer-owner owner)
-      (dsh-emacs-events--host-refresh-begin)
       (dsh-emacs-events-host-connect)
-      (dsh-emacs--rpc-async
-       "session/list" (dsh-protocol-session-list-request)
-       (lambda (ok value)
+      ;; The cache read owns the span even on synchronous startup failure
+      ;; or loss of this buffer.  Disconnect resets all spans itself.
+      (dsh-emacs-events--host-refresh-begin)
+      (dsh-emacs--rpc-cache-read
+       "session/list" request
+       (lambda (ok value abandoned)
+         (unless (eq dsh-emacs--connection-status 'disconnecting)
+           (unwind-protect
+               (when ok (dsh-emacs--apply-session-list value))
+             (dsh-emacs-events--host-refresh-drain)))
          (if (not ok)
-             (progn (dsh-emacs-events--host-refresh-drain) (funcall callback nil))
-           (dsh-emacs--apply-session-list value)
-           (dsh-emacs-events--host-refresh-drain)
+             (unless abandoned (funcall callback nil))
            (let ((record (list :origin (current-buffer) :write nil)) timer)
              (cl-labels
                  ((cancel ()

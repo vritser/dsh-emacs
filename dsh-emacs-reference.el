@@ -72,6 +72,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
 (require 'dsh-emacs-ui)
 
@@ -79,16 +80,13 @@
 ;; `dsh-emacs-mode'; use it for async refreshes instead of generic CAPF
 ;; dispatch, which treats a sole non-exact candidate differently.
 (declare-function corfu-auto--complete-deferred "corfu-auto" (&optional tick))
-(declare-function dsh-emacs--active-session-id "dsh-emacs.el" ())
 (declare-function dsh-emacs--composer-boundary "dsh-emacs-input.el" ())
-(declare-function dsh-emacs--sessions-index "dsh-emacs.el" ())
 ;; The session list owns the visible-session rule; @ suggestions mirror it.
 (declare-function dsh-emacs-session--visible-p
                   "dsh-emacs-session.el" (session &optional current-session-id))
 
 ;; dsh-emacs-input.el's input-area anchor (buffer-local), read-only here
 (defvar dsh-emacs--input-marker)
-(defvar dsh-emacs--archived-sessions)
 ;; Optional corfu variables (corfu-auto-trigger is defined by corfu-auto.el).
 ;; The forward declarations only keep byte-compile quiet; at runtime they are
 ;; gated with `bound-and-true-p' / `boundp'.
@@ -1308,7 +1306,6 @@ encodes, or the installed package name."
   "Open reference KIND (`session' / `file') with VALUE."
   (declare-function dsh-emacs-open-session "dsh-emacs.el"
                     (session-id &optional address other-window))
-  (declare-function dsh-emacs--chat-cwd "dsh-emacs.el" (session-id))
   (pcase kind
     ('session
      (if value

@@ -44,9 +44,9 @@
 ;; `command/done' session events (see `dsh-emacs-render-command' in
 ;; dsh-emacs-render.el).  A skill gesture takes the same path: a skill name is
 ;; not a registered command, so `commands/execute' declines it and the
-;; fallback prompt is what the host's skill tool expands (dsh-emacs-skill.el
-;; owns the skill catalog; this file owns the "/" token, so the menu and the
-;; completion live here).
+;; fallback prompt is what the host's skill tool expands.  The two catalogs
+;; share the cache in dsh-emacs-catalog.el.  This file owns the "/" token,
+;; so the menu and the completion live here.
 ;;
 ;; Wire shape of attachments (since dsh 0.1.5): the third wire field of
 ;; `commands/execute' is `submittedAttachments' (called `images' in 0.1.2,
@@ -67,17 +67,10 @@
 (require 'cl-lib)
 (require 'dsh-emacs-protocol)
 (require 'dsh-emacs-server)
+(require 'dsh-emacs-catalog)
+(require 'dsh-emacs-skill)
 (require 'dsh-emacs-ui)
 
-(declare-function dsh-emacs--active-session-id "dsh-emacs.el" ())
-;; The "/" completion and the slash menu also list the skill catalog (see
-;; dsh-emacs-skill.el).
-(declare-function dsh-emacs-skill-catalog "dsh-emacs-skill.el"
-                  (&optional session-id))
-(declare-function dsh-emacs-skill-catalog-sync "dsh-emacs-skill.el"
-                  (session-id))
-(declare-function dsh-emacs-skill-label "dsh-emacs-skill.el" (skill))
-(declare-function dsh-emacs-skill-open "dsh-emacs-skill.el" (skill))
 ;; Buffer-local in dsh-emacs-input.el: the start of the editable input area.
 (defvar dsh-emacs--input-marker)
 
@@ -128,15 +121,6 @@ one), so the catalog still lands while a reply streams — an idle timer
 would be starved by the pending event-stream output."
   :type 'number
   :group 'dsh-emacs-command)
-
-(defvar dsh-emacs--command-catalogs nil
-  "Alist of (SESSION-ID . ITEMS) caching `commands/list' catalogs.
-ITEMS is a list of `dsh-protocol-command' structs, name-sorted by the
-host.  Reset per session reload; entries stay until the session closes.")
-
-(defvar dsh-emacs--command-fetch-inflight nil
-  "Current (SESSION-ID . KIND) requests, compared by cell identity.
-KIND is `sync' or `async'.  Replacement invalidates every older reply.")
 
 ;; ---------------------------------------------------------------------------
 ;; Parse and execute
@@ -198,136 +182,36 @@ asynchronously; returns nil."
 ;; ---------------------------------------------------------------------------
 
 (defun dsh-emacs-command-catalog (&optional session-id)
-  "Return the cached command catalog (list of `dsh-protocol-command') for
-SESSION-ID (default: the active session), or nil when not yet fetched."
-  (cdr (assoc (or session-id (dsh-emacs--active-session-id))
-              dsh-emacs--command-catalogs)))
-
-(defun dsh-emacs-command--fetched-p (session-id)
-  "Non-nil when SESSION-ID's command catalog has been fetched (even empty)."
-  (assoc session-id dsh-emacs--command-catalogs))
-
-(defun dsh-emacs-command--cache-catalog (session-id items)
-  "Store ITEMS as the cached catalog of SESSION-ID."
-  (setq dsh-emacs--command-catalogs
-        (cons (cons session-id items)
-              (assoc-delete-all session-id dsh-emacs--command-catalogs))))
+  "Return cached commands for SESSION-ID or the active session."
+  (dsh-emacs-catalog--get 'commands session-id))
 
 (defun dsh-emacs-command-catalog-invalidate (session-id)
-  "Drop the cached catalog (and any in-flight fetch flag) of SESSION-ID.
-A later `dsh-emacs-command-catalog' / completion trigger re-fetches from
-the server.  Used by the manual refresh command and by pre-fetch after a
-server restart.  A response still in flight for SESSION-ID is
-superseded: it can no longer repopulate the dropped cache nor clear a
-newer fetch's flag."
-  (setq dsh-emacs--command-catalogs
-        (assoc-delete-all session-id dsh-emacs--command-catalogs)
-        dsh-emacs--command-fetch-inflight
-        (assoc-delete-all session-id dsh-emacs--command-fetch-inflight)))
+  "Forget SESSION-ID's commands and discard replies to outstanding reads."
+  (dsh-emacs-catalog--invalidate 'commands session-id))
 
 (defun dsh-emacs-command-catalog-fetch (session-id &optional callback)
-  "Fetch the `commands/list' catalog of SESSION-ID asynchronously.
-Caches the result; CALLBACK (optional) receives the item list (nil on
-failure — the error is already reported).  A fetch already in flight
-for SESSION-ID is not duplicated, and a response whose fetch
-`dsh-emacs-command-catalog-invalidate' superseded is dropped instead of
-overwriting the newer catalog."
-  (dsh-emacs--server-capture-owner)
-  (unless (eq (cdr (assoc session-id dsh-emacs--command-fetch-inflight)) 'async)
-    (let ((request (cons session-id 'async)))
-      (setq dsh-emacs--command-fetch-inflight
-            (cons request (assoc-delete-all session-id dsh-emacs--command-fetch-inflight)))
-      (dsh-emacs--rpc-cache-read
-       "commands/list" (dsh-protocol-commands-list-request session-id)
-       (lambda (ok value abandoned)
-         (when (eq request (assoc session-id dsh-emacs--command-fetch-inflight))
-           (setq dsh-emacs--command-fetch-inflight
-                 (delq request dsh-emacs--command-fetch-inflight))
-           (let ((items (and ok
-                             (mapcar #'dsh-protocol-command--from-alist
-                                     (dsh-protocol--list value)))))
-             (when ok
-               (dsh-emacs-command--cache-catalog session-id items))
-             (when (and (not abandoned) (functionp callback))
-               (condition-case nil
-                   (funcall callback items)
-                 (quit nil))))))))))
+  "Fetch SESSION-ID's commands unless an async read is in flight.
+CALLBACK receives the items, or nil on failure or an empty result.
+Superseded reads never update the cache or notify CALLBACK."
+  (dsh-emacs-catalog--fetch 'commands session-id 'async callback))
 
 (defun dsh-emacs-command-catalog-sync (session-id)
-  "Fetch and cache the `commands/list' catalog of SESSION-ID synchronously.
-Returns the item list, or nil on failure (a message is emitted).
-A synchronous read supersedes any prefetch already in flight for
-SESSION-ID.  It also carries its own stamp: waiting on the network can
-service a timer that starts a prefetch, which may install a newer catalog
-before this read returns.  In that case the older synchronous result is
-not cached (and the newer catalog is returned when it landed) — the same
-latest-request-wins rule as the asynchronous fetch."
-  (if (dsh-emacs-command--fetched-p session-id)
-      (dsh-emacs-command-catalog session-id)
-    (let ((request (cons session-id 'sync)))
-      (dsh-emacs-command-catalog-invalidate session-id)
-      (push request dsh-emacs--command-fetch-inflight)
-      (unwind-protect
-          (let* ((res (dsh-emacs--rpc-request
-                       "commands/list"
-                       (dsh-protocol-commands-list-request session-id)))
-                 (items (and (car res)
-                             (mapcar #'dsh-protocol-command--from-alist
-                                     (dsh-protocol--list (cdr res))))))
-            (cond
-             ((not (eq request (assoc session-id dsh-emacs--command-fetch-inflight)))
-              (dsh-emacs-command-catalog session-id))
-             ((car res)
-              (dsh-emacs-command--cache-catalog session-id items)
-              items)
-             (t
-              (message "Failed to list commands: %s"
-                       (dsh-emacs-rpc-error-text (cdr res)))
-              nil)))
-        (setq dsh-emacs--command-fetch-inflight
-              (delq request dsh-emacs--command-fetch-inflight))))))
-
+  "Return cached commands for SESSION-ID, reading synchronously on a miss.
+An empty result is cached.  Failure returns nil and reports a message.
+If prefetch starts during the wait, only the newer result can be cached."
+  (dsh-emacs-catalog--fetch 'commands session-id 'sync))
 
 (defun dsh-emacs-command-catalog-prefetch (session-id)
-  "Pre-fetch the `commands/list' catalog of SESSION-ID lazily.
-Called when a chat buffer opens: the catalog is fetched on a short
-timer (see `dsh-emacs-command-prefetch-delay') so the first
-\"/\" completion does not block on the network.  No-op unless
-`dsh-emacs-command-prefetch' is enabled, the catalog is not yet
-cached and no fetch is already in flight.  Retain the calling buffer and
-server owner; do nothing if either expires.  Returns the timer, or nil."
-  (when (and dsh-emacs-command-prefetch
-             session-id
-             (not (dsh-emacs-command--fetched-p session-id)))
-    (unless (eq (cdr (assoc session-id dsh-emacs--command-fetch-inflight)) 'async)
-      (let ((origin (current-buffer))
-            (owner (dsh-emacs--server-capture-owner)))
-        (dsh-emacs--server-run-later
-         dsh-emacs-command-prefetch-delay nil
-         (lambda ()
-           (when (and (buffer-live-p origin)
-                      (dsh-emacs--server-current-p (car owner) (cdr owner)))
-             (with-current-buffer origin
-               (let ((dsh-emacs--server-work-owner owner))
-                 (dsh-emacs-command-catalog-fetch session-id))))))))))
+  "Schedule a commands read for SESSION-ID when enabled and still needed.
+Return the timer, or nil if the catalog is cached, busy or disabled."
+  (when dsh-emacs-command-prefetch
+    (dsh-emacs-catalog--prefetch 'commands session-id
+                                 dsh-emacs-command-prefetch-delay)))
 
 (defun dsh-emacs-command-catalog-refresh (&optional session-id)
-  "Re-fetch and re-cache the `commands/list' catalog, then report.
-Refreshes SESSION-ID (default: the active session), which is useful
-after the host has registered new commands while a session stays
-open.  Runs asynchronously; the result is shown via message."
+  "Refresh commands for SESSION-ID or the active session asynchronously."
   (interactive)
-  (let ((sid (or session-id (dsh-emacs--active-session-id))))
-    (unless sid (user-error "Open or select a session first"))
-    (dsh-emacs-command-catalog-invalidate sid)
-    (dsh-emacs-command-catalog-fetch
-     sid
-     ;; nil items means either failure or an empty catalog; the cache entry
-     ;; tells the two apart.
-     (lambda (items)
-       (if (dsh-emacs-command--fetched-p sid)
-           (message "Slash commands refreshed: %d available" (length items))
-         (message "Slash command refresh failed (see *Messages*)"))))))
+  (dsh-emacs-catalog--refresh 'commands session-id "Slash command"))
 
 ;; ---------------------------------------------------------------------------
 ;; Interactive entry points
@@ -546,13 +430,8 @@ rows that overflow the popup width.  A user-only skill (no
 `modelInvocable') is marked in its annotation."
   (when-let* ((start (dsh-emacs-command--completion-token-start)))
     (let* ((session-id (dsh-emacs--active-session-id))
-           (items (or (dsh-emacs-command-catalog session-id)
-                      (and session-id
-                           (dsh-emacs-command-catalog-sync
-                            session-id))))
-           (skills (or (dsh-emacs-skill-catalog session-id)
-                       (and session-id
-                            (dsh-emacs-skill-catalog-sync session-id))))
+           (items (and session-id (dsh-emacs-command-catalog-sync session-id)))
+           (skills (and session-id (dsh-emacs-skill-catalog-sync session-id)))
            (pairs
             (append
              (mapcar
@@ -730,11 +609,6 @@ company needs no contribution (it reaches this buffer's capf via
              (boundp 'corfu-auto-trigger)
              (not (string-match-p "/" corfu-auto-trigger)))
     (setq-local corfu-auto-trigger (concat corfu-auto-trigger "/"))))
-
-(defun dsh-emacs-command--disconnect ()
-  "Clear all command catalogs and invalidate pending fetch identities."
-  (setq dsh-emacs--command-catalogs nil
-        dsh-emacs--command-fetch-inflight nil))
 
 (provide 'dsh-emacs-command)
 

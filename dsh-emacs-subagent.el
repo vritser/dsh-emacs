@@ -14,20 +14,18 @@
 (require 'cl-lib)
 (require 'color)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
-(require 'dsh-emacs-tokens)
 (require 'dsh-emacs-ui)
 ;; Icon playback uses the mode-line animation facade, which is optional:
 ;; without a backend the icon keeps its static tint.
 
-(defvar dsh-emacs--sessions)
 (defvar dsh-emacs--host-refresh-depth)
 (defvar dsh-emacs--chat-buffers)
-(defvar dsh-emacs--buffer-session)
 (defvar dsh-emacs--buffer-subagent)
 (defvar dsh-emacs--event-ready)
 (defvar dsh-emacs--sessions-buffer)
-(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" ())
+(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" (&optional coalesce))
 (declare-function dsh-emacs-modeline-animation-available-p "dsh-emacs-modeline" ())
 (declare-function dsh-emacs-modeline-animation-clip "dsh-emacs-modeline" (duration renderer))
 (declare-function dsh-emacs-modeline-animation-playing-p "dsh-emacs-modeline" (slot))
@@ -35,12 +33,8 @@
 (declare-function dsh-emacs-modeline-animation-stop "dsh-emacs-modeline" (slot))
 (declare-function dsh-emacs-modeline-animation-text "dsh-emacs-modeline" (slot))
 (declare-function dsh-emacs-modeline-set-subagent-activity "dsh-emacs-modeline" (active))
-(declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
-(declare-function dsh-emacs--apply-session-list "dsh-emacs" (value &optional changes))
-(declare-function dsh-emacs--chat-title "dsh-emacs" (session-id))
 (declare-function dsh-emacs-render--svg-color "dsh-emacs-render"
                   (foreground &optional fallback))
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--subagent-input-update "dsh-emacs" ())
 (declare-function dsh-emacs-open-subagent "dsh-emacs" (parent entry &optional other-window))
 (declare-function dsh-emacs-open-session "dsh-emacs" (session-id &optional address other-window))
@@ -51,10 +45,6 @@
   "Session id to projection cells and cold read state.")
 (defvar dsh-emacs--subagent-generation 0)
 (defvar dsh-emacs--subagent-host-live nil)
-(defvar dsh-emacs--subagent-summary-request nil
-  "Live changes during one parent availability read, keyed by session ID.
-The table itself identifies the request.  A full summary or removal
-supersedes both fields, even if a later status changes only running.")
 
 (defconst dsh-emacs-subagent--icon-frame-count 12
   "Frames in one running-subagent icon pulse.")
@@ -111,7 +101,7 @@ Return non-nil when stored cells or read state change, notifying their views."
     (setq state (plist-put state :cells stored))
     (when (and (null (plist-get state :request))
                (not (eq (plist-get state :state) 'ready))
-               (let ((catalog (alist-get 'subagentCatalog stored)))
+               (let ((catalog (alist-get 'catalog stored)))
                  (and catalog (dsh-protocol-subagent-cell-present catalog))))
       (setq state (plist-put state :state 'ready)
             changed t))
@@ -206,10 +196,10 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
 (defun dsh-emacs-subagent-label (address)
   "Resolve ADDRESS's durable label, with title and id fallbacks."
   (let* ((id (dsh-protocol-subagent-address-child address))
-         (identity (dsh-emacs-subagent--value id 'subagent))
+         (identity (dsh-emacs-subagent--value id 'identity))
          (entry (cl-find id (dsh-emacs-subagent--value
                              (dsh-protocol-subagent-address-parent address)
-                             'subagentCatalog)
+                             'catalog)
                          :test #'equal :key #'dsh-protocol-subagent-entry-id)))
     (or (and identity (dsh-protocol-subagent-identity-label identity))
         (and entry (dsh-protocol-subagent-entry-label entry))
@@ -218,7 +208,7 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
 (defun dsh-emacs-subagent-address (parent entry)
   "Build ENTRY's address using its direct PARENT, resolving unknown mode."
   (let* ((id (dsh-protocol-subagent-entry-id entry))
-         (identity (dsh-emacs-subagent--value id 'subagent)))
+         (identity (dsh-emacs-subagent--value id 'identity)))
     (dsh-protocol-subagent-address-create
      parent id (or (and identity (dsh-protocol-subagent-identity-mode identity))
                    (dsh-protocol-subagent-entry-mode entry)))))
@@ -287,7 +277,7 @@ unaddressed chat counts when its cached row reports origin `subagent'."
            (dsh-emacs-subagent--sync-animation)
            (when (bound-and-true-p dsh-emacs--buffer-subagent)
              (let ((identity (dsh-emacs-subagent--value
-                              dsh-emacs--buffer-session 'subagent)))
+                              dsh-emacs--buffer-session 'identity)))
                (when identity
                  (setf (dsh-protocol-subagent-address-mode dsh-emacs--buffer-subagent)
                        (dsh-protocol-subagent-identity-mode identity))))
@@ -312,7 +302,7 @@ unaddressed chat counts when its cached row reports origin `subagent'."
 (defun dsh-emacs-subagent--activity (id)
   "Describe ID without treating a missing summary as idle."
   (let ((session (dsh-emacs--chat-session-item id))
-        (timing (dsh-emacs-subagent--value id 'subagentTiming)))
+        (timing (dsh-emacs-subagent--value id 'timing)))
     (cond ((and session (dsh-protocol-session-running session)) "running")
           ((and timing (dsh-protocol-subagent-timing-completed timing)) "completed")
           (session "idle")
@@ -321,7 +311,7 @@ unaddressed chat counts when its cached row reports origin `subagent'."
 (defun dsh-emacs-subagent--running-count ()
   "Return how many of this buffer's direct children are running."
   (let* ((id (bound-and-true-p dsh-emacs--buffer-session))
-         (catalog (and id (dsh-emacs-subagent--value id 'subagentCatalog))))
+         (catalog (and id (dsh-emacs-subagent--value id 'catalog))))
     (cl-count-if (lambda (entry)
                    (equal (dsh-emacs-subagent--activity
                            (dsh-protocol-subagent-entry-id entry))
@@ -520,7 +510,7 @@ duration."
                 (dsh-protocol-subagent-address-mode
                  (dsh-emacs-subagent-address parent entry))))
          (timing (dsh-emacs-subagent--value
-                  (dsh-protocol-subagent-entry-id entry) 'subagentTiming))
+                  (dsh-protocol-subagent-entry-id entry) 'timing))
          (duration (when timing
                      (let* ((since (dsh-protocol-subagent-timing-active-since timing))
                             (end (if (and dsh-emacs--subagent-host-live
@@ -586,7 +576,7 @@ that shows affixes keeps the state visible before the candidate label."
 Use the current completion frontend with no additional minibuffer keys."
   (let ((parent (dsh-emacs--active-session-id)))
     (unless parent (user-error "No conversation is open"))
-    (unless (dsh-emacs-subagent--cell parent 'subagentCatalog)
+    (unless (dsh-emacs-subagent--cell parent 'catalog)
       (let* ((generation dsh-emacs--subagent-generation)
              (response (dsh-emacs--rpc-request
                         "session/projections"
@@ -598,7 +588,7 @@ Use the current completion frontend with no additional minibuffer keys."
                       (dsh-emacs-rpc-error-text (cdr response))))
         (dsh-emacs-subagent-apply
          parent (dsh-protocol-subagent-baseline--from-alist (cdr response)))))
-    (let* ((entries (dsh-emacs-subagent--value parent 'subagentCatalog))
+    (let* ((entries (dsh-emacs-subagent--value parent 'catalog))
            (table (mapcar (lambda (entry)
                             (cons (dsh-emacs-subagent--candidate entry entries)
                                   entry)) entries))
@@ -631,7 +621,7 @@ Use the current completion frontend with no additional minibuffer keys."
     (unless id (user-error "No parent conversation"))
     (maphash
      (lambda (parent _state)
-       (dolist (entry (dsh-emacs-subagent--value parent 'subagentCatalog))
+       (dolist (entry (dsh-emacs-subagent--value parent 'catalog))
          (when (equal id (dsh-protocol-subagent-entry-id entry))
            (setq owner (cons parent entry)))))
      dsh-emacs--subagent-catalogs)
@@ -668,7 +658,7 @@ Use the current completion frontend with no additional minibuffer keys."
                      (dsh-protocol-subagent-address-mode (dsh-emacs-subagent-address parent entry))
                      (dsh-protocol-subagent-entry-created-at entry)
                      (dsh-emacs-subagent--activity id)))
-      (when-let* ((usage (dsh-emacs-subagent--value id 'tokenUsage)))
+      (when-let* ((usage (dsh-emacs-subagent--value id 'token-usage)))
         (princ (format "Session cumulative tokens (not a billing estimate):\nUncached input: %d\nOutput: %d\nCache read: %d\nCache write: %d\n"
                        (dsh-protocol-token-usage-input usage)
                        (dsh-protocol-token-usage-output usage)
@@ -695,7 +685,7 @@ PHASE (0..1) selects the running pulse frame when the host is live and at
 least one direct child is running; nil renders the idle tint.  The mode-line
 animation backend supplies PHASE from the elapsed clip time."
   (let* ((id (bound-and-true-p dsh-emacs--buffer-session))
-         (catalog (and id (dsh-emacs-subagent--value id 'subagentCatalog)))
+         (catalog (and id (dsh-emacs-subagent--value id 'catalog)))
          (address (bound-and-true-p dsh-emacs--buffer-subagent))
          (running (dsh-emacs-subagent--running-count)))
     (concat

@@ -63,7 +63,6 @@
 (defvar dsh-emacs--input-marker)
 (defvar-local dsh-emacs--composer-goal-pending nil
   "Identity token of this buffer's in-flight `goals.*' mutation, or nil.")
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 
 ;;; ---------------------------------------------------------------------------
 ;;; Customization

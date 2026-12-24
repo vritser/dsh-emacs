@@ -11,6 +11,18 @@
 (defvar motion-line--timer)
 (defvar motion-line--buffers)
 
+(ert-deftest dsh-emacs-test-modeline-toggle-reports-visibility ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-modeline-enabled t) messages)
+    (cl-letf (((symbol-function 'message)
+               (lambda (&rest args) (push (apply #'format args) messages))))
+      (call-interactively #'dsh-emacs-modeline-toggle)
+      (should-not dsh-emacs-modeline-enabled)
+      (call-interactively #'dsh-emacs-modeline-toggle)
+      (should dsh-emacs-modeline-enabled))
+    (should (equal (nreverse messages)
+                   '("dsh mode-line hidden" "dsh mode-line shown")))))
+
 ;; --- Test 5c: mode-line event accumulation and rendering ---
 (ert-deftest dsh-emacs-test-modeline-modeline-note-event-accumulates-assistant-message-usage ()
   :tags '(dsh-unit)

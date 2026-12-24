@@ -15,15 +15,155 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'subr-x)
 (require 'dsh-emacs-server)
 (require 'dsh-emacs-render)
 
-(defvar dsh-emacs--buffer-session)
 (defvar dsh-emacs--buffer-subagent)
 (defvar dsh-emacs--input-marker)
 (declare-function dsh-emacs--seed-input-history "dsh-emacs-input"
                   (events session-id &optional older))
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
+
+(declare-function dsh-emacs-fork-session "dsh-emacs-session"
+                  (session-id &optional at-seq))
+
+(defun dsh-emacs--code-block-region-at (pos)
+  "Return (START . END) of the source-block body containing POS, or nil.
+The renderer tags every fenced-block body with the text property
+`dsh-emacs-markdown-source-block-body'; the label above the block is not
+part of the body (RET on the label already copies there).  The region is
+the property run at POS, found directly from POS with property-change
+boundaries; POS must satisfy START <= POS < END (END is exclusive), so a
+block's last character is inside while END itself is outside."
+  (let ((prop 'dsh-emacs-markdown-source-block-body))
+    (when (and (>= pos (point-min))
+               (< pos (point-max))
+               (get-text-property pos prop))
+      (let ((start (or (previous-single-property-change
+                        (1+ pos) prop nil (point-min))
+                       (point-min)))
+            (end (or (next-single-property-change
+                      pos prop nil (point-max))
+                     (point-max))))
+        (when (and (<= start pos) (< pos end))
+          (cons start end))))))
+
+;;;###autoload
+(defun dsh-emacs-copy-code-block ()
+  "Copy the source-code block containing point to the kill ring.
+Point may be anywhere inside a rendered fenced block; the block face and
+`dsh-emacs-markdown-source-block-body' tag survive even after a propertized
+copy into another buffer (e.g. an image viewport)."
+  (interactive)
+  (let* ((region (dsh-emacs--code-block-region-at (point)))
+         (text (and region
+                    (buffer-substring-no-properties (car region) (cdr region)))))
+    (if text
+        (progn (kill-new text) (message "Copied code block"))
+      (user-error "Point is not inside a code block"))))
+
+(defun dsh-emacs--assistant-message-region-at (pos)
+  "Return (START . END) of the assistant message body at POS, or nil.
+POS counts as inside when it carries the `dsh-emacs-assistant-message'
+property, or sits on whitespace immediately after such a body (a message's
+trailing separator carries no identity of its own)."
+  (let* ((prop 'dsh-emacs-assistant-message)
+         (at (cond
+              ((get-text-property pos prop) pos)
+              ((and (> pos (point-min))
+                    (memq (char-after pos) '(?\s ?\t ?\n))
+                    (get-text-property (1- pos) prop))
+               (1- pos)))))
+    (when at
+      (cons (or (previous-single-property-change (1+ at) prop nil (point-min))
+                (point-min))
+            (or (next-single-property-change at prop nil (point-max))
+                (point-max))))))
+
+(defun dsh-emacs--assistant-message-bodies (&optional latest-only)
+  "Return nonempty assistant replies in transcript order.
+With LATEST-ONLY, stop after finding the most recent nonempty reply."
+  (let ((prop 'dsh-emacs-assistant-message)
+        (end (point-max))
+        bodies)
+    (while (and (> end (point-min)) (not (and latest-only bodies)))
+      (let ((start (previous-single-property-change end prop nil (point-min))))
+        (when (get-text-property start prop)
+          (let ((body (string-trim (buffer-substring-no-properties start end))))
+            (unless (string-empty-p body) (push body bodies))))
+        (setq end start)))
+    bodies))
+
+;;;###autoload
+(defun dsh-emacs-copy-assistant-message ()
+  "Copy only the assistant messages of the current transcript."
+  (interactive)
+  (let ((bodies (dsh-emacs--assistant-message-bodies)))
+    (if bodies
+        (progn
+          (kill-new (mapconcat #'identity bodies "\n\n"))
+          (message "Copied %d assistant message%s"
+                   (length bodies)
+                   (if (= 1 (length bodies)) "" "s")))
+      (user-error "No assistant messages in this transcript"))))
+
+;;;###autoload
+(defun dsh-emacs-copy-assistant-message-at-point ()
+  "Copy the assistant message body containing point."
+  (interactive)
+  (let* ((region (dsh-emacs--assistant-message-region-at (point)))
+         (body (and region
+                    (string-trim (buffer-substring-no-properties
+                                  (car region) (cdr region))))))
+    (if (and body (not (string-empty-p body)))
+        (progn (kill-new body) (message "Copied assistant message"))
+      (user-error "Point is not inside an assistant message"))))
+
+;;;###autoload
+(defun dsh-emacs-copy-last-assistant-message ()
+  "Copy the transcript's most recent assistant message."
+  (interactive)
+  (if-let* ((body (car (dsh-emacs--assistant-message-bodies t))))
+      (progn (kill-new body) (message "Copied last assistant message"))
+    (user-error "No assistant messages in this transcript")))
+
+;;;###autoload
+(defun dsh-emacs-copy-dwim ()
+  "Copy the smallest transcript unit point means.
+An active region copies verbatim; otherwise a code block at point, else
+the assistant message containing point, else the transcript's most recent
+assistant message."
+  (interactive)
+  (cond
+   ((use-region-p)
+    (kill-new (buffer-substring-no-properties (region-beginning) (region-end)))
+    (message "Region copied"))
+   ((dsh-emacs--code-block-region-at (point))
+    (dsh-emacs-copy-code-block))
+   ((dsh-emacs--assistant-message-region-at (point))
+    (dsh-emacs-copy-assistant-message-at-point))
+   (t
+    (dsh-emacs-copy-last-assistant-message))))
+
+(defun dsh-emacs-copy-transcript ()
+  "Copy the current visible transcript to the clipboard."
+  (interactive)
+  (kill-new (buffer-substring-no-properties (point-min) (point-max)))
+  (message "Transcript copied to clipboard"))
+
+(defun dsh-emacs-fork-message-at-point ()
+  "Fork this conversation through the committed assistant reply at point.
+The new session includes this reply and excludes later events.  Uncommitted
+streams, user messages and transcript controls are not fork boundaries."
+  (interactive)
+  (unless (and (derived-mode-p 'dsh-emacs-mode) dsh-emacs--buffer-session)
+    (user-error "No chat session in this buffer"))
+  (let* ((region (dsh-emacs--assistant-message-region-at (point)))
+         (seq (and region (get-text-property (car region)
+                                             'dsh-emacs-message-seq))))
+    (unless (and (integerp seq) (>= seq 0))
+      (user-error "Point is not on a committed assistant reply"))
+    (dsh-emacs-fork-session dsh-emacs--buffer-session seq)))
 
 (defun dsh-emacs-imenu-create-user-index ()
   "Build an Imenu index of loaded user questions, newest first.

@@ -133,10 +133,8 @@
 (ert-deftest dsh-emacs-test-command-catalog-abandoned-reads-can-retry ()
   :tags '(dsh-unit)
   (dolist (fetch '(dsh-emacs-command-catalog-fetch dsh-emacs-skill-catalog-fetch))
-    (let ((dsh-emacs--command-fetch-inflight nil)
-          (dsh-emacs--skill-fetch-inflight nil)
-          (dsh-emacs--command-catalogs nil)
-          (dsh-emacs--skill-catalogs nil)
+    (let ((dsh-emacs-catalog--requests nil)
+          (dsh-emacs-catalog--items nil)
           (calls 0) callbacks results)
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (_method _params callback)
@@ -158,8 +156,63 @@
           (should (= calls 3))
           (funcall (car callbacks) t [])
           (should (equal results '(new)))
-          (should-not dsh-emacs--command-fetch-inflight)
-          (should-not dsh-emacs--skill-fetch-inflight))))))
+          (should-not dsh-emacs-catalog--requests))))))
+
+(ert-deftest dsh-emacs-test-command-catalog-isolates-kinds-and-sessions ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-catalog--items nil)
+        (dsh-emacs-catalog--requests nil)
+        callbacks)
+    (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+               (lambda (_method _params callback) (push callback callbacks))))
+      (dsh-emacs-command-catalog-fetch "a")
+      (dsh-emacs-skill-catalog-fetch "a")
+      (dsh-emacs-command-catalog-fetch "b")
+      (dsh-emacs-command-catalog-fetch (copy-sequence "a"))
+      (should (length= callbacks 3))
+      (dsh-emacs-command-catalog-invalidate "a")
+      (funcall (pop callbacks) t [((name . "compact"))])
+      (funcall (pop callbacks) t '((skills . [((name . "review"))])))
+      (funcall (pop callbacks) t [((name . "stale"))])
+      (should-not (dsh-emacs-command-catalog "a"))
+      (should (equal "review" (dsh-protocol-skill-name
+                               (car (dsh-emacs-skill-catalog "a")))))
+      (should (equal "compact" (dsh-protocol-command-name
+                                (car (dsh-emacs-command-catalog "b")))))
+      (dsh-emacs-command-catalog-fetch "b")
+      (dsh-emacs-skill-catalog-fetch "a")
+      (dsh-emacs-catalog--disconnect)
+      (funcall (pop callbacks) t '((skills . [((name . "expired"))])))
+      (funcall (pop callbacks) t [((name . "expired"))])
+      (should-not dsh-emacs-catalog--requests)
+      (should-not dsh-emacs-catalog--items))))
+
+(ert-deftest dsh-emacs-test-command-catalog-prefetch-skips-completed-read ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-catalog--items nil)
+        (dsh-emacs-catalog--requests nil)
+        (dsh-emacs-command-prefetch t)
+        (dsh-emacs-skill-prefetch t)
+        seen)
+    (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
+               (lambda (method _params)
+                 (push method seen)
+                 (if (equal method "skills/list") '(t (skills . [])) '(t . []))))
+              ((symbol-function 'dsh-emacs--rpc-async)
+               (lambda (method _params callback)
+                 (push method seen)
+                 (funcall callback nil nil))))
+      (dolist (prefetch '(dsh-emacs-command-catalog-prefetch
+                          dsh-emacs-skill-prefetch))
+        (let ((timer (funcall prefetch "s")))
+          (should (timerp timer))
+          (cancel-timer timer)
+          ;; TAB has already filled both catalogs before the timer runs.
+          (if (eq prefetch 'dsh-emacs-command-catalog-prefetch)
+              (dsh-emacs-command-catalog-sync "s")
+            (dsh-emacs-skill-catalog-sync "s"))
+          (apply (timer--function timer) (timer--args timer))))
+      (should (equal seen '("skills/list" "commands/list"))))))
 
 (ert-deftest dsh-emacs-test-command-prefetch-keeps-origin-and-owner ()
   :tags '(dsh-unit)
@@ -169,8 +222,8 @@
           (dsh-emacs--server-generation 0)
           (dsh-emacs--server-process nil)
           (dsh-emacs--server-alive-check nil)
-          (dsh-emacs--command-catalogs nil)
-          (dsh-emacs--command-fetch-inflight nil)
+          (dsh-emacs-catalog--items nil)
+          (dsh-emacs-catalog--requests nil)
           (dsh-emacs-command-prefetch t)
           (calls 0) timer)
       (unwind-protect
@@ -192,7 +245,7 @@
             (with-temp-buffer
               (apply (timer--function timer) (timer--args timer)))
             (should (= calls (if (eq change 'none) 1 0)))
-            (should-not dsh-emacs--command-fetch-inflight))
+            (should-not dsh-emacs-catalog--requests))
         (when (timerp timer) (cancel-timer timer))
         (when (buffer-live-p origin) (kill-buffer origin))))))
 
@@ -311,7 +364,7 @@
   :tags '(dsh-unit)
   (let ((sid "sess-cat")
         (rpc-calls 0)
-        (old dsh-emacs--command-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                    (lambda (method params)
@@ -328,7 +381,7 @@
                                     (dsh-protocol-command-name (cadr items)))
                            (= rpc-calls 1)
                            (equal again items))))))
-      (setq dsh-emacs--command-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 (ert-deftest dsh-emacs-test-command-command-catalog-empty-is-cached ()
   :tags '(dsh-unit)
@@ -336,8 +389,8 @@
         (rpc-calls 0)
         (async-called nil)
         (received 'unset)
-        (old dsh-emacs--command-catalogs)
-        (old-inflight dsh-emacs--command-fetch-inflight)
+        (old dsh-emacs-catalog--items)
+        (old-inflight dsh-emacs-catalog--requests)
         (old-pref dsh-emacs-command-prefetch))
     (unwind-protect
         (progn
@@ -347,7 +400,7 @@
                        (setq rpc-calls (1+ rpc-calls))
                        (cons t []))))
             (should-not (dsh-emacs-command-catalog-sync sid))
-            (should (assoc sid dsh-emacs--command-catalogs))
+            (should (assoc (cons 'commands sid) dsh-emacs-catalog--items))
             (should-not (dsh-emacs-command-catalog-sync sid))
             (ert-info ((format "%s" "empty-command-catalog-sync-caches-once"))
               (should (= rpc-calls 1))))
@@ -365,16 +418,16 @@
             (ert-info ((format "%s" "empty-command-catalog-async-caches"))
               (should async-called)
               (should-not received)
-              (should (assoc sid dsh-emacs--command-catalogs)))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--command-fetch-inflight old-inflight
+              (should (assoc (cons 'commands sid) dsh-emacs-catalog--items)))))
+      (setq dsh-emacs-catalog--items old
+            dsh-emacs-catalog--requests old-inflight
             dsh-emacs-command-prefetch old-pref))))
 
 (ert-deftest dsh-emacs-test-command-command-catalog-fetch-async ()
   :tags '(dsh-unit)
   (let ((sid "sess-async")
         (fetched nil)
-        (old dsh-emacs--command-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (method params cb)
@@ -388,7 +441,7 @@
             (should (and fetched
                          (string= "plan"
                                   (dsh-protocol-command-name (car fetched)))))))
-      (setq dsh-emacs--command-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 ;; After several fetches for the same session, the cache may hold only one entry
 ;; for that session (assoc-delete-all fix: with assq-delete-all the string keys
@@ -397,7 +450,7 @@
 (ert-deftest dsh-emacs-test-command-command-catalog-single-entry-per-session ()
   :tags '(dsh-unit)
   (let ((sid "sess-dedup")
-        (old dsh-emacs--command-catalogs))
+        (old dsh-emacs-catalog--items))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (_m _p cb)
@@ -406,18 +459,18 @@
           (dsh-emacs-command-catalog-fetch sid)
           (dsh-emacs-command-catalog-fetch sid)
           (let* ((entries (cl-remove-if-not
-                           (lambda (e) (string= sid (car e)))
-                           dsh-emacs--command-catalogs)))
+                           (lambda (e) (equal (cons 'commands sid) (car e)))
+                           dsh-emacs-catalog--items)))
             (ert-info ((format "%s" "command-catalog-single-entry-per-session"))
               (should (= (length entries) 1)))))
-      (setq dsh-emacs--command-catalogs old))))
+      (setq dsh-emacs-catalog--items old))))
 
 ;; Idle prefetch when a session is opened: schedule an idle timer; do not
 ;; schedule again when the directory is already cached
 (ert-deftest dsh-emacs-test-command-command-catalog-prefetch-schedules-idle ()
   :tags '(dsh-unit)
   (let ((sid "sess-prefetch")
-        (old dsh-emacs--command-catalogs)
+        (old dsh-emacs-catalog--items)
         (old-pref dsh-emacs-command-prefetch)
         (old-delay dsh-emacs-command-prefetch-delay)
         (timers nil))
@@ -430,14 +483,13 @@
             (ert-info ((format "%s" "command-catalog-prefetch-schedules-idle"))
               (should (timerp timer))))
           ;; Already cached → the guard refuses to schedule again
-          (dsh-emacs-command--cache-catalog
-           sid (list (dsh-protocol-command--from-alist '((name . "x")))))
+          (dsh-emacs-catalog--store (cons 'commands sid) [((name . "x"))])
           (let ((before (length timer-list)))
             (dsh-emacs-command-catalog-prefetch sid)
             (ert-info ((format "%s" "command-catalog-prefetch-skips-when-cached"))
               (should (= (length timer-list) before)))))
       (mapc #'cancel-timer timers)
-      (setq dsh-emacs--command-catalogs old
+      (setq dsh-emacs-catalog--items old
             dsh-emacs-command-prefetch old-pref
             dsh-emacs-command-prefetch-delay old-delay))))
 
@@ -446,13 +498,12 @@
   :tags '(dsh-unit)
   (let ((sid "sess-refresh")
         (calls 0)
-        (old dsh-emacs--command-catalogs)
-        (old-inflight dsh-emacs--command-fetch-inflight))
+        (old dsh-emacs-catalog--items)
+        (old-inflight dsh-emacs-catalog--requests))
     (unwind-protect
         (progn
           ;; Pre-seed one stale cache entry
-          (dsh-emacs-command--cache-catalog
-           sid (list (dsh-protocol-command--from-alist '((name . "old")))))
+          (dsh-emacs-catalog--store (cons 'commands sid) [((name . "old"))])
           (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (_m _p cb)
                        (setq calls (1+ calls))
@@ -463,8 +514,8 @@
                 (should (and (= calls 1)
                              items
                              (string= "new" (dsh-protocol-command-name (car items)))))))))
-      (setq dsh-emacs--command-catalogs old
-            dsh-emacs--command-fetch-inflight old-inflight))))
+      (setq dsh-emacs-catalog--items old
+            dsh-emacs-catalog--requests old-inflight))))
 
 ;; A response from a fetch that a refresh superseded must not repopulate the
 ;; cache: the older request can land after the newer one (manual refresh, or
@@ -472,8 +523,8 @@
 (ert-deftest dsh-emacs-test-command-command-catalog-drops-superseded-response ()
   :tags '(dsh-unit)
   (let ((sid "sess-cmd-stale")
-        (old-catalogs dsh-emacs--command-catalogs)
-        (old-inflight dsh-emacs--command-fetch-inflight)
+        (old-catalogs dsh-emacs-catalog--items)
+        (old-inflight dsh-emacs-catalog--requests)
         (callbacks nil))
     (unwind-protect
         (progn
@@ -492,16 +543,16 @@
             (ert-info ((format "%s" "command-catalog-drops-superseded-response"))
               (should (consp items))
               (should (string= "new" (dsh-protocol-command-name (car items)))))))
-      (setq dsh-emacs--command-catalogs old-catalogs
-            dsh-emacs--command-fetch-inflight old-inflight))))
+      (setq dsh-emacs-catalog--items old-catalogs
+            dsh-emacs-catalog--requests old-inflight))))
 
 ;; A synchronous read supersedes a prefetch already in flight: the late
 ;; prefetch response is older than the sync catalog and must not overwrite it.
 (ert-deftest dsh-emacs-test-command-command-catalog-sync-supersedes-prefetch ()
   :tags '(dsh-unit)
   (let ((sid "sess-cmd-sync-stale")
-        (old-catalogs dsh-emacs--command-catalogs)
-        (old-inflight dsh-emacs--command-fetch-inflight)
+        (old-catalogs dsh-emacs-catalog--items)
+        (old-inflight dsh-emacs-catalog--requests)
         (callback nil))
     (unwind-protect
         (progn
@@ -521,8 +572,8 @@
               (should (consp items))
               (should (string= "new"
                                (dsh-protocol-command-name (car items)))))))
-      (setq dsh-emacs--command-catalogs old-catalogs
-            dsh-emacs--command-fetch-inflight old-inflight))))
+      (setq dsh-emacs-catalog--items old-catalogs
+            dsh-emacs-catalog--requests old-inflight))))
 
 ;; Waiting on a synchronous RPC services timers: a prefetch can start and
 ;; cache a newer catalog before the older synchronous response returns.  The
@@ -530,8 +581,8 @@
 (ert-deftest dsh-emacs-test-command-command-catalog-sync-loses-to-newer-prefetch ()
   :tags '(dsh-unit)
   (let ((sid "sess-cmd-sync-race")
-        (old-catalogs dsh-emacs--command-catalogs)
-        (old-inflight dsh-emacs--command-fetch-inflight))
+        (old-catalogs dsh-emacs-catalog--items)
+        (old-inflight dsh-emacs-catalog--requests))
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
                    (lambda (_method _params)
@@ -554,8 +605,8 @@
               (should (consp returned))
               (should (string= "newer-command"
                                (dsh-protocol-command-name (car returned)))))))
-      (setq dsh-emacs--command-catalogs old-catalogs
-            dsh-emacs--command-fetch-inflight old-inflight))))
+      (setq dsh-emacs-catalog--items old-catalogs
+            dsh-emacs-catalog--requests old-inflight))))
 
 ;; --- Test 98: command/run + command/done rendering ---
 (ert-deftest dsh-emacs-test-command-command-render-run-and-done ()

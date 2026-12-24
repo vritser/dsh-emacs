@@ -4,6 +4,30 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-plan-notifies-without-transcript-renderer ()
+  :tags '(dsh-unit)
+  (pcase-let ((`(,status . ,output)
+               (dsh-test--fresh-process
+                '(progn
+                   (require 'ert)
+                   (require 'dsh-emacs-plan)
+                   (dsh-emacs--sessions-add
+                    (dsh-protocol-session--from-alist
+                     '((sessionId . "review") (cwd . "/tmp/Atlas"))))
+                   (let ((dsh-emacs-enable-notifications t) notice)
+                     (cl-letf (((symbol-function 'w32-notification-notify)
+                                (lambda (&rest args) (setq notice args))))
+                       (with-temp-buffer
+                         (dsh-emacs-notify--post "review" "Plan ready: Draft")
+                         (should (equal notice
+                                        '(:title "Atlas"
+                                          :body "Plan ready: Draft"))))))
+                   (should-not (featurep 'dsh-emacs-render))
+                   (should-not (featurep 'dsh-emacs))))))
+    (ert-info (output)
+      (should (equal status 0))
+      (should (equal output "")))))
+
 ;; Plan is a persistent projection, never inferred from commands or old events.
 (ert-deftest dsh-emacs-test-plan-plan-decodes-string-keys-and-json-false ()
   :tags '(dsh-unit)

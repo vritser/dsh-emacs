@@ -44,6 +44,7 @@
      "dsh-emacs-ui.el" "dsh-emacs-faces.el" "dsh-emacs-tokens.el"
      "dsh-emacs-modeline.el" "dsh-emacs-queue.el" "dsh-emacs-jobs.el"
      "dsh-emacs-server.el" "dsh-emacs-provider.el" "dsh-emacs-model.el"
+     "dsh-emacs-directory.el" "dsh-emacs-catalog.el" "dsh-emacs-notify.el"
      "dsh-emacs-plan.el" "dsh-emacs-subagent.el" "dsh-emacs-interaction.el"
      "dsh-emacs-team.el"
      "dsh-emacs-command.el" "dsh-emacs-skill.el" "dsh-emacs-reference.el"
