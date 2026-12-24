@@ -202,7 +202,7 @@
           (ert-info ((format "%s" "stream-closed-block-formats-before-thinking"))
             (should (string-match-p "before\n.*Think\nthinking" text))
             (should (not (string-match-p (regexp-quote "**before**") text))))))
-      (dsh-emacs-render--cancel-markdown))))
+      (dsh-emacs-render--release-transcript-markers))))
 
 ;; A corrected final body cancels old deferred work and keeps nearby thinking.
 (ert-deftest dsh-emacs-test-stream-stream-repair-cancels-committed-job ()

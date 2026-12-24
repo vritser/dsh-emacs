@@ -34,6 +34,8 @@
 (require 'dsh-emacs-markdown)
 (require 'dsh-emacs-plan)
 
+(declare-function dsh-emacs-ui--invalidate-index "dsh-emacs-ui"
+                  (&optional start end old-length))
 (declare-function dsh-emacs-markdown--stream-end "dsh-emacs-markdown" (state))
 (declare-function dsh-emacs-markdown--watermark-start "dsh-emacs-markdown"
                   (&optional stream-state))
@@ -79,24 +81,15 @@
     "dsh-emacs-modeline" (turn step start-p))
 (declare-function dsh-emacs-modeline-note-execution
     "dsh-emacs-modeline" (event &optional defer-update))
-;; Defined in dsh-emacs.el, which loads after this module.  Called at runtime
-;; from the inline-image attachment path (placeholder fill / RET open).
-(declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs-attachment-preview "dsh-emacs-attachments" (item))
 (declare-function dsh-emacs--confirm-prompt "dsh-emacs" (request-id))
 (declare-function dsh-emacs-continue-generation "dsh-emacs" (&optional failure-seq))
 (declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--start-turn "dsh-emacs" ())
 (declare-function dsh-emacs--finish-turn "dsh-emacs" (execution requests))
-(declare-function dsh-emacs-fork-session "dsh-emacs" (session-id &optional at-seq))
-(defvar dsh-emacs--buffer-session)
+(declare-function dsh-emacs-fork-session "dsh-emacs-session"
+                  (session-id &optional at-seq))
 (defvar dsh-emacs--buffer-subagent)
-;; Notification backends are built into their respective Emacs ports.
-(declare-function dsh-emacs--chat-title "dsh-emacs" (session-id))
-(declare-function dsh-emacs-notify--open "dsh-emacs" (session-id instance generation &optional endpoint-key))
-(declare-function notifications-notify "notifications" (&rest params))
-(declare-function ns-do-applescript "ns-win" (script))
-(declare-function w32-notification-notify "w32fns.c" (&rest params))
 ;; Defined in dsh-emacs-command.el; called from the optimistic slash-command
 ;; render path before that module is loaded.
 (declare-function dsh-emacs-command-parse "dsh-emacs-command" (line))
@@ -150,13 +143,6 @@ muted, so the dot is the only colored row element.  This option affects newly
 rendered rows; reopen a session to restyle an existing transcript."
   :type '(choice (const :tag "Full icons" full)
                  (const :tag "Simplified dots" simple))
-  :group 'dsh-emacs-render)
-
-(defcustom dsh-emacs-enable-notifications t
-  "Notify on completion, failure or an interaction that needs attention.
-Stopped runs stay silent.  Notifications appear only while the chat is
-not visible on a focused frame."
-  :type 'boolean
   :group 'dsh-emacs-render)
 
 (defcustom dsh-emacs-thinking-style 'expand
@@ -1360,10 +1346,9 @@ history insertion point wins."
   "One-shot idle timer for this buffer's pending Markdown.")
 
 (defvar-local dsh-emacs--tool-states (make-hash-table :test 'equal)
-  "Map from toolCallId to tool-card state plist.
-Fields include :state :variant :title :summary :args-raw :result.  Live calls
-and settled calls keep only :args-raw and format it on demand; :args is read
-only as an optional preformatted fixture value.")
+  "Calls awaiting results or late question answers, keyed by toolCallId.
+After a pending question result, :state is `continued' until the projection
+supplies an answer.  Settled cards belong to the transcript alone.")
 
 (defvar-local dsh-emacs-render--approval-audits nil
   "Unpaired approval records by audit id across history page boundaries.")
@@ -1431,18 +1416,48 @@ and both are cleared by `dsh-emacs-render--reset-tool-tracking'.")
 Each submission owns its row until failure, fallback or a live run
 takes it over.")
 
-(defun dsh-emacs-render--reset-tool-tracking ()
-  "Reset tool tracking state. Called on full transcript reload."
-  (dsh-emacs-render--flush-stream nil t)
-  (dsh-emacs-render--cancel-markdown)
+(defvar-local dsh-emacs--pending-user-echoes nil
+  "Optimistic transcript blocks as (REQUEST-ID START END) marker entries.")
+
+(defun dsh-emacs-render--release-transcript-markers ()
+  "Retire transcript positions and deferred work on reset or teardown.
+The caller flushes queued deltas first.  A finished stream block can still
+belong to the current step even after its Markdown work has completed."
+  (when dsh-emacs--markdown-timer
+    (cancel-timer dsh-emacs--markdown-timer)
+    (setq dsh-emacs--markdown-timer nil))
+  (dolist (state (append (list dsh-emacs--streaming-assistant
+                               dsh-emacs--streaming-thinking)
+                         (plist-get dsh-emacs--streamed-step :text-regions)
+                         dsh-emacs--markdown-pending))
+    (when-let* ((start (plist-get state :start)))
+      (dsh-emacs-render--reset-markdown-state state)
+      (set-marker start nil)
+      (set-marker (plist-get state :end) nil)))
+  (dolist (entry dsh-emacs--pending-user-echoes)
+    (dolist (marker (cdr entry)) (set-marker marker nil)))
+  (when dsh-emacs-render--attempt-turns
+    (maphash (lambda (_turn state)
+               (set-marker (plist-get state :position) nil))
+             dsh-emacs-render--attempt-turns))
   (when dsh-emacs-render--reply-turns
     (maphash (lambda (_turn state)
                (dsh-emacs-render--release-work-details state))
              dsh-emacs-render--reply-turns))
+  (dsh-emacs-ui--invalidate-index)
   (setq dsh-emacs--streaming-assistant nil
         dsh-emacs--streaming-thinking nil
         dsh-emacs--streamed-step nil
-        dsh-emacs--tool-states (make-hash-table :test 'equal)
+        dsh-emacs--markdown-pending nil
+        dsh-emacs--pending-user-echoes nil
+        dsh-emacs-render--reply-turns nil
+        dsh-emacs-render--attempt-turns nil))
+
+(defun dsh-emacs-render--reset-tool-tracking ()
+  "Reset tool tracking state. Called on full transcript reload."
+  (dsh-emacs-render--flush-stream nil t)
+  (dsh-emacs-render--release-transcript-markers)
+  (setq dsh-emacs--tool-states (make-hash-table :test 'equal)
         dsh-emacs-render--resolved-tool-calls (make-hash-table :test 'equal)
         dsh-emacs-render--approval-row-anchors nil
         dsh-emacs-render--approval-audits nil
@@ -1452,17 +1467,32 @@ takes it over.")
         dsh-emacs-render--live-session-errors nil
         dsh-emacs-render--inbox-pending nil
         dsh-emacs-render--inbox-claim nil
-        dsh-emacs-render--turn nil
-        dsh-emacs-render--reply-turns nil
-        dsh-emacs-render--attempt-turns nil)
+        dsh-emacs-render--turn nil)
   ;; Todo strip folds its snapshot from replayed `tool/call' events, so clear
   ;; the state and the fragment; the replay rebuilds it.
   (when (boundp 'dsh-emacs--todo-namespace)
     (dsh-emacs-render-todo-clear)))
 
-(defun dsh-emacs-render--tool-state (tool-call-id)
-  "Return the tracked state plist for TOOL-CALL-ID, or nil."
-  (gethash tool-call-id dsh-emacs--tool-states))
+(defun dsh-emacs-render--tool-state (tool-call-id &optional include-settled)
+  "Return the tracked state plist for TOOL-CALL-ID, or nil.
+With INCLUDE-SETTLED, a replacement result or a late approval can also
+use the input still owned by a folded or expanded tool card."
+  (or (gethash tool-call-id dsh-emacs--tool-states)
+      (when-let* ((include-settled)
+                  ((dsh-emacs-render--tool-call-resolved-p tool-call-id))
+                  (block (dsh-emacs-ui-find-block
+                          (dsh-emacs-render--make-namespace)
+                          (dsh-emacs-render--tool-call-block-id tool-call-id)))
+                  (card (get-text-property (car block) 'dsh-emacs-ui-state))
+                  (input (alist-get :tool-input card)))
+        (pcase-let* ((`(,name . ,raw) input)
+                     (`(,variant . ,icon) (dsh-emacs-render--tool-variant name))
+                     (args (dsh-protocol-tool-arguments--from-alist
+                            raw name variant))
+                     (`(,title . ,summary)
+                      (dsh-emacs-render--tool-header name variant args)))
+          (list :name name :args-raw raw :title title :summary summary
+                :variant variant :icon icon)))))
 
 (defun dsh-emacs-render--set-tool-state (tool-call-id &rest props)
   "Set props onto the tracked state of TOOL-CALL-ID, replacing all."
@@ -1573,17 +1603,6 @@ NEW-TEXT lets long partial lines skip formatting until a newline arrives."
                           (dsh-emacs-markdown--preview-math body-start body-end)))
                     (set-marker (plist-get state :start) start)
                     (set-marker-insertion-type end-marker insertion-type)))))))))))
-
-(defun dsh-emacs-render--cancel-markdown ()
-  "Cancel pending Markdown when this transcript is reset or destroyed."
-  (when dsh-emacs--markdown-timer
-    (cancel-timer dsh-emacs--markdown-timer)
-    (setq dsh-emacs--markdown-timer nil))
-  (dolist (state dsh-emacs--markdown-pending)
-    (dsh-emacs-render--reset-markdown-state state)
-    (set-marker (plist-get state :start) nil)
-    (set-marker (plist-get state :end) nil))
-  (setq dsh-emacs--markdown-pending nil))
 
 (cl-defun dsh-emacs-render--run-markdown (buffer &optional idle-only)
   "Prepare one pending reply in BUFFER, aborting work when input arrives.
@@ -2355,9 +2374,6 @@ line is display-only (unlike an image, which has `session/attachment')."
 ;;; Renderer: user messages
 ;;; ---------------------------------------------------------------------------
 
-(defvar-local dsh-emacs--pending-user-echoes nil
-  "Optimistic transcript blocks as (REQUEST-ID START END) marker entries.")
-
 (defun dsh-emacs-render--insert-user-block (id text content &optional references)
   "Insert human TEXT and decoded CONTENT under block ID, returning its bounds.
 REFERENCES resolves session mentions from the following recall record."
@@ -2967,7 +2983,7 @@ transcript; they are removed with the buffer on a session reset/replay."
 
 (defun dsh-emacs-render--approval-command (call-id)
   "Describe CALL-ID from this chat's tool state, if already available."
-  (when-let* ((state (and call-id (dsh-emacs-render--tool-state call-id))))
+  (when-let* ((state (and call-id (dsh-emacs-render--tool-state call-id t))))
     (let ((title (plist-get state :title))
           (args (dsh-emacs-render--tool-args-text
                  (plist-get state :args) (plist-get state :args-raw))))
@@ -3174,15 +3190,16 @@ previously recorded fields."
                                      'action #'dsh-emacs-render--open-plan
                                      'dsh-emacs-plan--call-id call-id 'dsh-emacs-plan--markdown text)
                  (buffer-string))))
-    (dsh-emacs-render--set-tool-state call-id :plan-text text :ns ns
-                                      :state (and status 'settled))
     (dsh-emacs-ui-update-fragment
      (dsh-emacs-ui-make-fragment
       :namespace-id ns :block-id (dsh-emacs-render--tool-call-block-id call-id)
       :label-left link :label-right (or status "Open plan")
       :body detail :style 'minimal :non-foldable t)
      :create-new (null status) :expanded t
-     :insert-before (dsh-emacs-render--tool-row-insert-point))))
+     :insert-before (dsh-emacs-render--tool-row-insert-point))
+    (if status
+        (remhash call-id dsh-emacs--tool-states)
+      (dsh-emacs-render--set-tool-state call-id :plan-text text :ns ns))))
 
 (defun dsh-emacs-render--pending-tool-body
     (variant name args-raw questions)
@@ -3542,62 +3559,39 @@ result carries none; both keep the generic ioCard (web `readCardModel').
 The closing tag is checked separately to avoid regexp stack growth over
 large file contents.")
 
-(defun dsh-emacs-render--read-card-body (name args-raw meta result-text)
-  "Compose the expanded body of a `read' card, or nil for the generic ioCard.
-Mirrors dsh web's ReadBlock: the file's lines with their numbers in a muted
-gutter, and — when the call read a window of a larger file — a footer
-saying how many lines were shown, followed by the language when the Host
-reported one.  NAME and ARGS-RAW are the tool call's name and argument JSON;
-META and RESULT-TEXT are the settled result's metadata and text.
+(defun dsh-emacs-render--read-card-formatter (args-raw meta text)
+  "Return a deferred numbered read for ARGS-RAW, META and TEXT, or nil.
+Check the file envelope before retaining any data.  A valid card needs
+only the numbered lines and footer fields.  All other reads use the
+generic card with the original output."
+  (when (and (listp meta) (stringp text)
+             (string-match dsh-emacs--read-result-prefix text)
+             (<= (match-end 0) (- (length text) (length "\n</content>")))
+             (string-suffix-p "\n</content>" text))
+    (pcase-let (((cl-struct dsh-protocol-read-file path total language lines)
+                 (dsh-protocol-read-file--from-alist args-raw meta)))
+      ;; The lines decoder validates the offset, total and every row.
+      (when (and lines (stringp path) (not (string-blank-p path)))
+        (apply-partially #'dsh-emacs-render--read-card-body lines total language)))))
 
-Rows are drawn on the transcript background with no card surface band, and
-are not padded to the box width.  The card is drawn only for a plain readable
-file whose arguments, metadata and result envelope agree; a directory or image
-read, a failed call, or a truncated payload returns nil so the caller keeps
-the generic card."
-  (when (and (equal name "read") (listp meta))
-    (let* ((file (dsh-protocol-read-file--from-alist args-raw meta))
-           (path (dsh-protocol-read-file-path file))
-           (offset (dsh-protocol-read-file-offset file))
-           (total (dsh-protocol-read-file-total file))
-           (lang (dsh-protocol-read-file-language file))
-           (lines (dsh-protocol-read-file-lines file)))
-      (when (and (stringp path) (not (string-empty-p (string-trim path)))
-                 (integerp offset) (>= offset 1)
-                 (integerp total) (>= total 0)
-                 (listp lines) (stringp result-text)
-                 (string-match dsh-emacs--read-result-prefix result-text)
-                 (<= (match-end 0)
-                     (- (length result-text) (length "\n</content>")))
-                 (string-suffix-p "\n</content>" result-text))
-        ;; Numbers are right-aligned to the widest one, so the gutter keeps
-        ;; one column count down the whole card.
-        (let* ((gutter-format (format "%%%dd"
-                                      (length (number-to-string (max total 1)))))
-               (shown (length lines))
-               (rows (mapcar
-                      (lambda (cell)
-                        (concat
-                         "  "
-                         (propertize (format gutter-format (car cell))
-                                     'face 'dsh-emacs-tool-meta-face)
-                         "  " (cdr cell)))
-                      lines)))
-          (when (> shown 0)
-            (when (< shown total)
-              (setq rows
-                    (append rows
-                            (list (concat
-                                   "  "
-                                   (propertize
-                                    (concat (format "Showing %d of %d lines"
-                                                    shown total)
-                                            (if (and (stringp lang)
-                                                     (not (string-empty-p lang)))
-                                                (concat " · " lang)
-                                              ""))
-                                    'face 'dsh-emacs-tool-meta-face))))))
-            (mapconcat #'identity rows "\n")))))))
+(defun dsh-emacs-render--read-card-body (lines total language)
+  "Format numbered LINES with a footer for a partial read of TOTAL lines.
+Include LANGUAGE in the footer when available."
+  (let* ((gutter (format "%%%dd" (length (number-to-string total))))
+         (shown (length lines))
+         (body (mapconcat
+                (lambda (cell)
+                  (concat "  " (propertize (format gutter (car cell))
+                                           'face 'dsh-emacs-tool-meta-face)
+                          "  " (cdr cell)))
+                lines "\n")))
+    (if (>= shown total) body
+      (concat body "\n  "
+              (propertize
+               (concat (format "Showing %d of %d lines" shown total)
+                       (when (and (stringp language) (not (string-empty-p language)))
+                         (concat " · " language)))
+               'face 'dsh-emacs-tool-meta-face)))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Renderer: diff card (dsh web DiffBlock)
@@ -3974,20 +3968,17 @@ so fold/unfold preserves the styling."
                  "\n\n"))))
 
 (defun dsh-emacs-render--shell-status (text)
-  "Split TEXT into (BODY EXIT-CODE SIGNAL).
+  "Return (BODY-END EXIT-CODE SIGNAL) for TEXT's shell footer, or nil.
 dsh's shell renderer appends `[exit code: N]' or `[killed by signal: X]' to
 the model-facing result text; the wire block carries no exit-status field
-(web `parseExitStatus').  BODY is TEXT without that trailing marker, and both
-EXIT-CODE and SIGNAL are nil when TEXT ends with neither."
-  (if (not (stringp text))
-      (list text nil nil)
+(web `parseExitStatus').  Keep the offset so folded cards retain a single
+copy of the output, including the footer needed by the generic fallback."
+  (when (stringp text)
     (cond
      ((string-match "\n\\[killed by signal: \\([^]\n]+\\)\\]\\'" text)
-      (list (substring text 0 (match-beginning 0)) nil (match-string 1 text)))
+      (list (match-beginning 0) nil (match-string 1 text)))
      ((string-match "\n\\[exit code: \\([0-9]+\\)\\]\\'" text)
-      (list (substring text 0 (match-beginning 0))
-            (string-to-number (match-string 1 text)) nil))
-     (t (list text nil nil)))))
+      (list (match-beginning 0) (string-to-number (match-string 1 text)) nil)))))
 
 (defun dsh-emacs-render--result-state (is-error error-code exit-code signal)
   "Resolve a settled call's display state from its result facts.
@@ -4012,15 +4003,14 @@ everything else `success'."
     (dsh-protocol-event-sequence--from-alist event)))
 
 (cl-defun dsh-emacs-render--settled-tool-body
-    (&key variant name args args-raw meta diffs text state out-text exit-code signal
+    (&key variant name args args-raw diffs text state out-end exit-code signal
           error-reason status-text)
   "Format a settled tool body from captured card facts at the current width."
   (or (and (equal variant "bash")
            (dsh-emacs-render--bash-card-body
             (dsh-emacs-render--tool-args-text args args-raw)
-            out-text state exit-code signal error-reason))
-      (and (eq state 'success)
-           (dsh-emacs-render--read-card-body name args-raw meta text))
+            (if out-end (substring text 0 out-end) text)
+            state exit-code signal error-reason))
       (and (member variant '("write" "edit"))
            (dsh-emacs-render--diff-card-body name args-raw diffs state))
       (dsh-emacs-render--present-card-body name text)
@@ -4039,7 +4029,7 @@ tracking belongs to `dsh-emacs-render-tool-result'."
                 result)
                (ns (dsh-emacs-render--make-namespace))
                (block-id (dsh-emacs-render--tool-call-block-id call-id)))
-    (when-let* ((prev (dsh-emacs-render--tool-state call-id)))
+    (when-let* ((prev (dsh-emacs-render--tool-state call-id t)))
       (when-let* ((text (plist-get prev :plan-text)))
         (dsh-emacs-render--plan-card
          call-id text (if is-error "Review ended" "Approved")
@@ -4179,48 +4169,44 @@ tracking belongs to `dsh-emacs-render-tool-result'."
                             (dsh-emacs-render--ask-body
                              ask-questions ask-answers
                              (or pending-text ask-verdict status-text)))
+                       (and (equal name "read") (eq state 'success)
+                            (dsh-emacs-render--read-card-formatter
+                             args-raw meta full-text))
                        (apply-partially
                         #'dsh-emacs-render--settled-tool-body
                         :variant variant :name name :args args :args-raw args-raw
-                        :meta meta :diffs diffs :text full-text :state state
-                        :out-text (nth 0 shell)
+                        :diffs diffs :text full-text :state state
+                        :out-end (car shell)
                         :exit-code exit-code :signal signal
-                        :error-reason error-reason :status-text status-text))))
-        (dsh-emacs-ui-update-fragment
-         (dsh-emacs-ui-make-fragment
-          :namespace-id ns
-          :block-id block-id
-          :label-left (concat
-                       (dsh-emacs-render--tool-leading icon state)
-                       (propertize title
-                       'face (dsh-emacs-render--row-label-face
-                              'dsh-emacs-tool-title-face)))
-          :label-right (if (string-empty-p row-summary)
-                           (dsh-emacs-render--tool-result-preview
-                            full-text)
-                         row-summary)
-          :body body
-          :style 'minimal
-          ;; A cleared goal has no fields to unfold.
-          :non-foldable goal-cleared
-          ;; In `full', the state tint covers the header row only; the body
-          ;; keeps its own neutral faces.  `simple' leaves the header neutral
-          ;; for the colored dot.
-          :header-face (dsh-emacs-render--row-chrome-face face)
-          :status (pcase state
-                    ('success 'tool-success)
-                    ('error 'tool-error)
-                    (_ 'tool-stopped)))
-         :create-new nil)
-        ;; Track the new state, keeping the call-time identity the card
-        ;; was built from: a later projection-driven settle
-        ;; (`dsh-emacs-render-question-settled') updates this row through
-        ;; the same result path and needs the original arguments.
-        (dsh-emacs-render--set-tool-state
-         call-id :state state :result full-text :exit-code exit-code
-         :variant variant :title title :name name
-         :args-raw args-raw :icon icon :summary summary
-         :call-time (plist-get prev :call-time) :ns (plist-get prev :ns)))))
+                        :error-reason error-reason :status-text status-text)))
+             (card (dsh-emacs-ui-make-fragment
+                    :namespace-id ns :block-id block-id
+                    :label-left (concat
+                                 (dsh-emacs-render--tool-leading icon state)
+                                 (propertize
+                                  title 'face (dsh-emacs-render--row-label-face
+                                               'dsh-emacs-tool-title-face)))
+                    :label-right (if (string-empty-p row-summary)
+                                     (dsh-emacs-render--tool-result-preview
+                                      full-text)
+                                   row-summary)
+                    :body body :style 'minimal
+                    ;; A cleared goal has no fields to unfold.
+                    :non-foldable goal-cleared
+                    :header-face (dsh-emacs-render--row-chrome-face face)
+                    :status (pcase state
+                              ('success 'tool-success)
+                              ('error 'tool-error)
+                              (_ 'tool-stopped)))))
+        ;; Reuse the lazy formatter's input strings for replacement results
+        ;; and late approvals.  They live only as long as this fragment.
+        (when (functionp body)
+          (setf (alist-get :tool-input card) (cons name args-raw)))
+        (dsh-emacs-ui-update-fragment card)
+        ;; Retire only after the UI has successfully published the result.
+        (if ask-pending
+            (setf (plist-get prev :state) 'continued)
+          (remhash call-id dsh-emacs--tool-states)))))
   nil)
 
 (defun dsh-emacs-render-question-settled (call-id answers-json)
@@ -4231,12 +4217,11 @@ so the card is completed by applying the settled batch through the shared
 decoded-result path that updates a row in place (an in-time answer already
 settled its row normally, so its card is left alone).  No-op unless this
 buffer still tracks CALL-ID's row and that row is showing the pending result."
-  (let ((prev (dsh-emacs-render--tool-state call-id)))
-    (when (and dsh-emacs-show-tool-calls prev
-               (equal (plist-get prev :variant) "question")
-               (dsh-protocol-ask-pending--from-alist (plist-get prev :result)))
-      (dsh-emacs-render--apply-tool-result
-       (dsh-protocol--make-tool-result :call-id call-id :text answers-json)))))
+  (when (and dsh-emacs-show-tool-calls
+             (eq (plist-get (dsh-emacs-render--tool-state call-id) :state)
+                 'continued))
+    (dsh-emacs-render--apply-tool-result
+     (dsh-protocol--make-tool-result :call-id call-id :text answers-json))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Renderer: goal card (`create_goal' / `get_goal' / `update_goal')
@@ -4843,92 +4828,6 @@ The earliest loaded event bounds visible work even without `turn/start'."
       (when (integerp seq)
         (dsh-emacs--refresh-continuation (list seq))))
     seq))
-
-;;; ---------------------------------------------------------------------------
-;;; Native desktop notification when a run ends
-;;; ---------------------------------------------------------------------------
-
-(defun dsh-emacs-notify--visible-p (&optional buffer)
-  "Return non-nil when BUFFER (default: current) is visible on a focused frame."
-  (cl-some (lambda (window)
-             (eq t (frame-focus-state (window-frame window))))
-           (get-buffer-window-list (or buffer (current-buffer)) nil t)))
-
-(defun dsh-emacs-notify--server-p ()
-  "Return non-nil when this Emacs is serving emacsclient."
-  (and (boundp 'server-process)
-       (processp server-process)
-       (process-live-p server-process)))
-
-(defun dsh-emacs-notify--macos-arguments (session-id title body instance owner)
-  "Return `terminal-notifier' arguments for SESSION-ID with TITLE and BODY.
-The click action evaluates `dsh-emacs-notify--open' in this Emacs through
-`emacsclient', then activates the Emacs bundle."
-  (let* ((client (executable-find "emacsclient"))
-         (form (format "(dsh-emacs-notify--open %S %S %S %S)" session-id
-                       instance (car owner) (secure-hash 'sha256 (cdr owner)))))
-    (list "-title" title
-          "-message" body
-          "-group" (concat "dsh-" session-id)
-          "-activate" "org.gnu.Emacs"
-          "-execute" (concat (shell-quote-argument client)
-                             " --eval " (shell-quote-argument form)))))
-
-(defun dsh-emacs-notify--post (session-id body &optional buffer)
-  "Post BODY for SESSION-ID unless its chat is already visible.
-The visibility gate applies to BUFFER (default: the current buffer, which
-is the chat buffer when called from the render dispatch); SESSION-ID only
-identifies the chat for the notification title.  A click reopens that chat
-where the backend supports notification actions: D-Bus on GNU/Linux, or
-`terminal-notifier' plus a running emacsclient server on macOS."
-  (when (and dsh-emacs-enable-notifications
-             (not (dsh-emacs-notify--visible-p buffer)))
-    (let* ((owner (dsh-emacs--server-capture-owner))
-           (instance dsh-emacs--connection-instance)
-           (endpoint-key (secure-hash 'sha256 (cdr owner)))
-           (session (and (stringp session-id)
-                         (not (string-empty-p session-id))
-                         session-id))
-           (title (or (and session (dsh-emacs--chat-title session))
-                      (buffer-name (or buffer (current-buffer))))))
-      (setq title (replace-regexp-in-string "[[:cntrl:]]" " " title)
-            body (replace-regexp-in-string "[[:cntrl:]]" " " body))
-      (condition-case err
-          (cond
-           ((fboundp 'w32-notification-notify)
-            (w32-notification-notify :title title :body body))
-           ((and session
-                 (eq system-type 'darwin)
-                 (dsh-emacs-notify--server-p)
-                 (executable-find "terminal-notifier")
-                 (executable-find "emacsclient"))
-            (apply #'start-process "dsh-notification" nil
-                   (executable-find "terminal-notifier")
-                   (dsh-emacs-notify--macos-arguments session title body instance owner)))
-           ((fboundp 'ns-do-applescript)
-            (ns-do-applescript
-             (format "display notification %S with title %S" body title)))
-           ((and (eq system-type 'darwin) (executable-find "osascript"))
-            (start-process "dsh-notification" nil "osascript" "-e"
-                           (format "display notification %S with title %S"
-                                   body title)))
-           ((and (featurep 'dbusbind)
-                 (ignore-errors (require 'notifications nil t))
-                 (fboundp 'notifications-notify))
-            (apply #'notifications-notify
-                   (append (list :title title :body body
-                                 :app-name "dsh-emacs")
-                           (when session
-                             (list :actions '("default" "Open session")
-                                   :on-action
-                                   (lambda (_id action)
-                                     (when (equal action "default")
-                                       (dsh-emacs-notify--open session instance (car owner) endpoint-key))))))))
-           ((executable-find "notify-send")
-            (start-process "dsh-notification" nil "notify-send" title body))
-           (t (message "dsh: %s — %s" title body)))
-        (error (message "dsh: %s — %s (%s)" title body
-                        (error-message-string err)))))))
 
 (defun dsh-emacs-render-turn-end (event)
   "Close the transcript for a turn ending in EVENT and show any failure."
@@ -6098,29 +5997,6 @@ REFERENCES supplies session links for a replayed user message."
 
 (defvar dsh-emacs--history-loading)
 
-(defun dsh-emacs-render--prune-cards (live)
-  "Release settled cards outside the retained transcript.
-LIVE is the surviving fragment-key set from `dsh-emacs-ui--prune-index'.
-Keep the state needed by running calls and late question answers."
-  (maphash
-   (lambda (id card)
-     (when (and (plist-get card :state)
-                (not (eq (plist-get card :state) 'pending))
-                (not (gethash (cons (plist-get card :ns)
-                                    (dsh-emacs-render--tool-call-block-id id))
-                              live))
-                (not (and (equal (plist-get card :variant) "question")
-                          (dsh-protocol-ask-pending--from-alist
-                           (plist-get card :result)))))
-       (remhash id dsh-emacs--tool-states)))
-   dsh-emacs--tool-states)
-  (maphash
-   (lambda (id entry)
-     (when (and (nth 4 entry)
-                (not (gethash (cons (car entry) (cadr entry)) live)))
-       (remhash id dsh-emacs--command-blocks)))
-   dsh-emacs--command-blocks))
-
 (defun dsh-emacs-render--tail-state-visible-p (turn live)
   "Return non-nil when TURN still has any rendered tail row or footer in LIVE."
   (let ((namespace (dsh-emacs-render--make-namespace)))
@@ -6209,7 +6085,12 @@ and unsent input intact even when the buffer exceeds the soft limit."
                    (dsh-emacs-render--release-work-details state)
                    (remhash turn dsh-emacs-render--reply-turns))))
              dsh-emacs-render--reply-turns))
-          (dsh-emacs-render--prune-cards live))))))
+          (maphash
+           (lambda (id entry)
+             (when (and (nth 4 entry)
+                        (not (gethash (cons (car entry) (cadr entry)) live)))
+               (remhash id dsh-emacs--command-blocks)))
+           dsh-emacs--command-blocks))))))
 
 (defun dsh-emacs-render--note-history-window (entries has-more)
   "Record the pagination frontier of a freshly seeded history tail.

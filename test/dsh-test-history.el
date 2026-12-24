@@ -104,8 +104,7 @@ messages (e.g. `command/done')."
   (with-temp-buffer
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "sess-history-gesture")
-    (let ((dsh-emacs--command-catalogs nil)
-          (dsh-emacs--skill-catalogs nil))
+    (let ((dsh-emacs-catalog--items nil))
       (dsh-emacs-render-event
        (dsh-test--history-event "user/message" 10 "recent /audit"))
       (setq dsh-emacs--history-earliest-seq 10)
@@ -426,15 +425,17 @@ messages (e.g. `command/done')."
                    (lambda (&rest _) (cl-incf notifications))))
           (dsh-emacs--load-older-history-page (current-buffer) page))
         (ert-info ((format "%s" (format "history-page-settles-tools-%s" busy)))
-          (should (eq 'success (plist-get (dsh-emacs-render--tool-state "old-call")
-                                          :state)))
+          (should-not (dsh-emacs-render--tool-state "old-call"))
+          (should (equal "$ echo history"
+                         (dsh-emacs-render--approval-command "old-call")))
           (let ((block (dsh-emacs-ui-find-block
                         (dsh-emacs-render--make-namespace) "tool-old-call")))
             (should block)
             (save-excursion
               (goto-char (car block))
-              (should (map-elt (get-text-property (point) 'dsh-emacs-ui-state)
-                               :collapsed))
+              (let ((state (get-text-property (point) 'dsh-emacs-ui-state)))
+                (should (eq 'tool-success (map-elt state :status)))
+                (should (map-elt state :collapsed)))
               (dsh-emacs-ui-toggle-fragment))
             (should (string-match-p "HISTORICAL-OUTPUT" (buffer-string)))))
         (ert-info ((format "%s" (format "history-page-preserves-live-state-%s" busy)))
@@ -532,7 +533,7 @@ messages (e.g. `command/done')."
       (ert-info ((format "%s" "live-path-still-defers-markdown"))
         (should dsh-emacs--markdown-pending)
         (should dsh-emacs--markdown-timer))
-      (dsh-emacs-render--cancel-markdown))))
+      (dsh-emacs-render--release-transcript-markers))))
 
 (ert-deftest dsh-emacs-test-history-history-page-command-keeps-pending ()
   :tags '(dsh-unit)
@@ -1099,7 +1100,7 @@ messages (e.g. `command/done')."
                      (request (toolName . "bash") (callId . "call")
                               (displayReason (zh . "显示理由"))
                               (reason . ,(if (eq delivery 'different) "Other" "Why")))))
-              (dsh-emacs--approval-chat-closed)))
+              (dsh-emacs--interaction-chat-closed)))
           (dsh-emacs-render-history-events (list `((event . ,asked))))
           (when (eq delivery 'acknowledged)
             (dsh-emacs--approval-update (car dsh-emacs--approval-queue) 'approved))

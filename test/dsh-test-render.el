@@ -25,18 +25,58 @@
           (dsh-emacs-render-tool-result
            (dsh-emacs-test--tool-result-event
             (+ 5 (* i 2)) id nil 0 (make-string 4096 ?x)))))
+      ;; Folded rows can stay below the trim threshold for many turns.
+      (should (equal '("active") (hash-table-keys dsh-emacs--tool-states)))
       (let ((marker (car (gethash (cons ns "tool-card-0") dsh-emacs-ui--blocks))))
         (should (marker-buffer marker))
         (dsh-emacs-render--trim-buffer)
         (should-not (marker-buffer marker)))
       (should-not (gethash "card-0" dsh-emacs--tool-states))
       (should-not (gethash "c" dsh-emacs--command-blocks))
-      (should (gethash "card-34" dsh-emacs--tool-states))
+      (should-not (gethash "card-34" dsh-emacs--tool-states))
       (should (dsh-emacs-ui-find-block ns "tool-card-34"))
       (should (eq 'pending (plist-get (gethash "active" dsh-emacs--tool-states)
                                       :state)))
-      (should (< (hash-table-count dsh-emacs--tool-states) 20))
+      (should (= (hash-table-count dsh-emacs--tool-states) 1))
       (should (< (hash-table-count dsh-emacs-ui--blocks) 20)))))
+
+(ert-deftest dsh-emacs-test-render-reset-detaches-transcript-markers ()
+  :tags '(dsh-unit)
+  (dolist (boundary '(reset mode))
+    (dolist (kind '(text thinking))
+      (with-temp-buffer
+        (dsh-emacs-mode)
+        (dsh-emacs-render-event
+         '((type . "assistant/attempt") (seq . 1)
+           (data . ((turn . 1) (step . 1)))))
+        (dsh-emacs-render-prompt-echo "prompt" "next" nil)
+        (let* ((dsh-emacs-thinking-style 'expand)
+               (dsh-emacs-show-thinking t)
+               (event '((data . ((turn . 2) (step . 1)))))
+               (first (dsh-emacs-render--start-assistant-stream event "before")))
+          (dsh-emacs-render--close-live-text-block)
+          (let* ((current (if (eq kind 'text)
+                              (dsh-emacs-render--start-assistant-stream
+                               event "after")
+                            (dsh-emacs-render--start-thinking-stream
+                             event "thinking")))
+                 (entry (gethash (cons (dsh-emacs-render--make-namespace)
+                                       "evt-1")
+                                 dsh-emacs-ui--blocks))
+                 (markers
+                  (append (cdar dsh-emacs--pending-user-echoes)
+                          (list (car entry)
+                                (plist-get (gethash 1 dsh-emacs-render--attempt-turns)
+                                           :position)
+                                (plist-get first :start) (plist-get first :end)
+                                (plist-get current :start) (plist-get current :end)))))
+            (should (length= markers 8))
+            (should (cl-every #'marker-buffer markers))
+            (if (eq boundary 'reset)
+                (dsh-emacs-render--reset-tool-tracking)
+              (fundamental-mode))
+            (should-not (cl-some #'marker-buffer markers))
+            (should-not dsh-emacs--pending-user-echoes)))))))
 
 (ert-deftest dsh-emacs-test-render-footer-isolated-during-history-yield ()
   :tags '(dsh-unit)
@@ -3442,6 +3482,15 @@ so the turn owns a foldable activity."
             (should-not (string-match-p "Xirst line" body))
             (should (string-match-p "last line" body))))))))
 
+(ert-deftest dsh-emacs-test-render-shell-status-keeps-output-range ()
+  :tags '(dsh-unit)
+  ;; A folded card needs the output boundary, not another copy of the text.
+  (should (equal '(3 12 nil)
+                 (dsh-emacs-render--shell-status "abc\n[exit code: 12]")))
+  (should (equal '(2 nil "SIGINT")
+                 (dsh-emacs-render--shell-status "中文\n[killed by signal: SIGINT]")))
+  (should-not (dsh-emacs-render--shell-status "unchanged output")))
+
 (ert-deftest dsh-emacs-test-render-tool-args-lazy-snapshot-and-settle ()
   :tags '(dsh-unit)
   (with-temp-buffer
@@ -3467,8 +3516,7 @@ so the turn owns a foldable activity."
          (dsh-emacs-test--tool-result-event 2 "custom" nil 0 "tool output"))
         (ert-info ((format "%s" "settled-generic-tool-keeps-args-deferred"))
           (should (= formats 0))
-          (should-not (plist-member (dsh-emacs-render--tool-state "custom")
-                                    :args)))
+          (should-not (dsh-emacs-render--tool-state "custom")))
         (goto-char (car (dsh-emacs-ui-find-block ns "tool-custom")))
         (dsh-emacs-ui-toggle-fragment)
         (ert-info ((format "%s" "expanded-generic-tool-materializes-once"))
@@ -3493,6 +3541,7 @@ so the turn owns a foldable activity."
         (should (= formats 2))
         (let ((body (dsh-emacs-test--tool-block-text ns "tool-custom")))
           (should (string-match-p "second output" body))
+          (should-not (dsh-emacs-render--tool-state "custom"))
           (should (string-match-p "original" body)))))))
 
 ;; Inline Think streaming refreshes only when the preview changes: unchanged

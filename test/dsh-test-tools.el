@@ -45,6 +45,15 @@ Lets a test drive a malformed content value through the result path."
                                                           (vector (list (cons "type" "text")
                                                                         (cons "text" text)))))))))))))
 
+(defun dsh-emacs-test--check-settled-tool (call-id status)
+  "Check that CALL-ID's card has STATUS and its tracking entry is gone."
+  (let ((block (dsh-emacs-ui-find-block
+                (dsh-emacs-render--make-namespace) (concat "tool-" call-id))))
+    (should block)
+    (should (eq status (map-elt (get-text-property (car block) 'dsh-emacs-ui-state)
+                                :status)))
+    (should-not (dsh-emacs-render--tool-state call-id))))
+
 (ert-deftest dsh-emacs-test-tools-tool-call-routes-plan-and-ordinary-cards ()
   :tags '(dsh-unit)
   (with-temp-buffer
@@ -120,9 +129,11 @@ Lets a test drive a malformed content value through the result path."
     (should (= 21 (dsh-emacs-render-tool-result
                    (dsh-emacs-test--tool-result-event
                     21 "ordinary" nil 0 "ordinary output"))))
-    (should (equal "ordinary output"
-                   (plist-get (dsh-emacs-render--tool-state "ordinary")
-                              :result)))
+    (dsh-emacs-test--check-settled-tool "ordinary" 'tool-success)
+    (should (string-match-p
+             "ordinary output"
+             (dsh-emacs-test--tool-block-text
+              (dsh-emacs-render--make-namespace) "tool-ordinary")))
     (let ((before (buffer-string)))
       (should (= 22 (dsh-emacs-render-tool-result
                      (dsh-emacs-test--tool-result-event
@@ -136,12 +147,15 @@ Lets a test drive a malformed content value through the result path."
     (should (= 23 (dsh-emacs-render-tool-result
                    (dsh-emacs-test--tool-result-event
                     23 "plan" nil nil "Plan approved"))))
+    (should-not (dsh-emacs-render--tool-state "plan"))
     (should (string-match-p
              "Approved"
              (dsh-emacs-test--tool-block-text
               (dsh-emacs-render--make-namespace) "tool-plan")))
+    (dsh-emacs-render-tool-call
+     (dsh-emacs-test--tool-call-event 4 "running" "bash" "{\"command\":\"ls\"}"))
     (let ((before (buffer-string))
-          (state (copy-tree (dsh-emacs-render--tool-state "ordinary")))
+          (state (copy-tree (dsh-emacs-render--tool-state "running")))
           ;; This shape reaches the decoder, whose object lookup rejects it.
           (invalid '((type . "tool/result") (seq . 24)
                      (data . ((malformed . t) . invalid)))))
@@ -151,10 +165,10 @@ Lets a test drive a malformed content value through the result path."
       (should-not (dsh-emacs-render-tool-result invalid))
       (should-not (dsh-emacs-render-tool-result
                    (dsh-emacs-test--tool-result-event
-                    25 "ordinary" t 1 "must stay hidden")))
+                    25 "running" t 1 "must stay hidden")))
       (should (equal before (buffer-string)))
-      (should (equal state
-                     (dsh-emacs-render--tool-state "ordinary"))))))
+      (should (eq (plist-get state :state) 'pending))
+      (should (equal state (dsh-emacs-render--tool-state "running"))))))
 
 (ert-deftest dsh-emacs-test-tools-tool-running-keeps-leading-glyph ()
   :tags '(dsh-unit)
@@ -587,7 +601,7 @@ Lets a test drive a malformed content value through the result path."
 ;; failure code.
 (ert-deftest dsh-emacs-test-tools-tool-case-case-keeps-diagnostics ()
   :tags '(dsh-unit)
-  (dolist (case '((error nil) (stopped "interrupted")))
+  (dolist (case '((tool-error nil) (tool-stopped "interrupted")))
     (dolist (name '("read" "edit" "write"))
       (with-temp-buffer
         (dsh-emacs-mode)
@@ -615,12 +629,10 @@ Lets a test drive a malformed content value through the result path."
             (concat "{\"file_path\":\"/a\",\"old_string\":\"old\","
                     "\"new_string\":\"preview\",\"content\":\"preview\"}")))
           (dsh-emacs-render-tool-result event)
-          (let* ((body (dsh-emacs-test--tool-block-text
-                        (dsh-emacs-render--make-namespace) "tool-failed-file"))
-                 (tracked (plist-get
-                           (dsh-emacs-render--tool-state "failed-file") :state)))
-            (ert-info ((format "%s" (format "tool-%s-%s-keeps-diagnostics" name state)))
-              (should (eq state tracked))
+          (let ((body (dsh-emacs-test--tool-block-text
+                       (dsh-emacs-render--make-namespace) "tool-failed-file")))
+            (ert-info ((format "%s-%s-keeps-diagnostics" name state))
+              (dsh-emacs-test--check-settled-tool "failed-file" state)
               (should (string-match-p "diagnostic output" body))
               (should (string-match-p "file_path" body))
               (should (not (string-match-p (regexp-quote "└ +") body)))
@@ -644,7 +656,7 @@ Lets a test drive a malformed content value through the result path."
     (let ((body (dsh-emacs-test--tool-block-text
                  (dsh-emacs-render--make-namespace) "tool-b1")))
       (ert-info ((format "%s" "tool-bash-exit-marker-settles-error"))
-        (should (eq 'error (plist-get (dsh-emacs-render--tool-state "b1") :state)))
+        (dsh-emacs-test--check-settled-tool "b1" 'tool-error)
         (should (string-match-p (regexp-quote "✗ exit 2") body))
         (should (not (string-match-p (regexp-quote "[exit code: 2]") body)))))))
 
@@ -662,7 +674,7 @@ Lets a test drive a malformed content value through the result path."
     (let ((body (dsh-emacs-test--tool-block-text
                  (dsh-emacs-render--make-namespace) "tool-b2")))
       (ert-info ((format "%s" "tool-bash-signal-marker-settles-error"))
-        (should (eq 'error (plist-get (dsh-emacs-render--tool-state "b2") :state)))
+        (dsh-emacs-test--check-settled-tool "b2" 'tool-error)
         (should (string-match-p (regexp-quote "✗ signal SIGTERM") body))
         (should (not (string-match-p
                       (regexp-quote "[killed by signal: SIGTERM]") body)))))))
@@ -685,7 +697,7 @@ Lets a test drive a malformed content value through the result path."
     (let ((body (dsh-emacs-test--tool-block-text
                  (dsh-emacs-render--make-namespace) "tool-j1")))
       (ert-info ((format "%s" "tool-job-output-card"))
-        (should (eq 'success (plist-get (dsh-emacs-render--tool-state "j1") :state)))
+        (dsh-emacs-test--check-settled-tool "j1" 'tool-success)
         (should (string-match-p "step one" body))
         (should (string-match-p (regexp-quote "[status: running]") body))
         (should (not (string-match-p "job_id" body)))
@@ -772,7 +784,7 @@ Lets a test drive a malformed content value through the result path."
     (let ((body (dsh-emacs-test--tool-block-text
                  (dsh-emacs-render--make-namespace) "tool-j4")))
       (ert-info ((format "%s" "tool-job-output-without-status-keeps-iocard"))
-        (should (eq 'error (plist-get (dsh-emacs-render--tool-state "j4") :state)))
+        (dsh-emacs-test--check-settled-tool "j4" 'tool-error)
         (should (string-match-p "unknown job id nope" body))
         (should (string-match-p "job_id" body))
         (should (string-match-p "^  OUT unknown job id nope$" body))))))
@@ -820,7 +832,7 @@ Lets a test drive a malformed content value through the result path."
     (let ((body (dsh-emacs-test--tool-block-text
                  (dsh-emacs-render--make-namespace) "tool-p2")))
       (ert-info ((format "%s" "tool-present-failure-keeps-diagnostic"))
-        (should (eq 'error (plist-get (dsh-emacs-render--tool-state "p2") :state)))
+        (dsh-emacs-test--check-settled-tool "p2" 'tool-error)
         (should (string-match-p "Cannot present missing.txt" body))
         (should (string-match-p "missing.txt" (dsh-emacs-render--first-line body)))
         (should (not (string-match-p "\"files\"" body)))
@@ -848,6 +860,33 @@ Lets a test drive a malformed content value through the result path."
         (should (string-match-p "10: actual window" body))
         (should (string-match-p "file_path" body))
         (should (not (string-match-p "wrong window" body)))))))
+
+(ert-deftest dsh-emacs-test-tools-read-expands-from-numbered-lines-alone ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let* ((dsh-emacs-tool-expand-by-default nil)
+           (text (copy-sequence
+                  "<path>/a</path>\n<type>file</type>\n<content>\n1: first\n</content>"))
+           (meta (list '(offset . 1) '(totalLines . 2)
+                       '(lines . [((number . 1) (text . "first"))])))
+           (ns (dsh-emacs-render--make-namespace)))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event 1 "numbered" "read"
+                                        "{\"file_path\":\"/a\"}"))
+      (dsh-emacs-render--apply-tool-result
+       (dsh-protocol--make-tool-result :call-id "numbered" :text text :meta meta))
+      (should-not (string-match-p "first" (buffer-string)))
+      ;; The deferred formatter must no longer depend on the raw envelope
+      ;; or the metadata alist once the read has been validated.
+      (aset text 0 ?!)
+      (setcdr meta nil)
+      (goto-char (car (dsh-emacs-ui-find-block ns "tool-numbered")))
+      (dsh-emacs-ui-toggle-fragment)
+      (let ((body (dsh-emacs-test--tool-block-text ns "tool-numbered")))
+        (should (string-match-p "  1  first" body))
+        (should (string-match-p "Showing 1 of 2 lines" body))
+        (should-not (string-match-p "<content>" body))))))
 
 ;; A host with a raised read byte cap can return a large, valid envelope.
 ;; Rendering must complete without consuming regexp stack per character.
@@ -878,8 +917,7 @@ Lets a test drive a malformed content value through the result path."
         (let ((body (dsh-emacs-test--tool-block-text
                      (dsh-emacs-render--make-namespace) "tool-large-read")))
           (ert-info ((format "%s" "tool-large-read-completes-numbered-card"))
-            (should (eq 'success (plist-get
-                                  (dsh-emacs-render--tool-state "large-read") :state)))
+            (dsh-emacs-test--check-settled-tool "large-read" 'tool-success)
             (should (string-match-p (concat "  150  " line) body))
             (should (not (string-match-p "<content>" body)))))))))
 
@@ -895,8 +933,8 @@ Lets a test drive a malformed content value through the result path."
                   ("trailing-output" . "<path>/a</path>\n<type>file</type>\n<content>\nx\n</content>extra")
                   ("overlapping-tags" . "<path>/a</path>\n<type>file</type>\n<content>\n</content>")))
     (ert-info ((format "%s" (format "tool-read-rejects-envelope-%s" (car case))))
-      (should (null (dsh-emacs-render--read-card-body
-                     "read" "{\"file_path\":\"/a\"}"
+      (should (null (dsh-emacs-render--read-card-formatter
+                     "{\"file_path\":\"/a\"}"
                      '((path . "/a") (offset . 1) (totalLines . 1)
                        (lines . [((number . 1) (text . "x"))]))
                      (cdr case)))))))
@@ -913,16 +951,14 @@ Lets a test drive a malformed content value through the result path."
       (dsh-emacs-render-tool-call
        (dsh-emacs-test--tool-call-event
         1 "bad-content" "bash" "{\"command\":\"ls\"}"))
-      (let ((label (format "tool-malformed-content-%S" content)))
-        (progn
-          (dsh-emacs-render-tool-result
-           (dsh-emacs-test--tool-result-event-bare 2 "bad-content" content))
-          ;; The event carries no usable tool-result block, so the call still
-          ;; settles, with no result text to show.
-          (ert-info ((format "%s" label))
-            (should (let ((state (dsh-emacs-render--tool-state "bad-content")))
-                      (and (eq 'success (plist-get state :state))
-                           (equal "" (or (plist-get state :result) "")))))))))))
+      (ert-info ((format "tool-malformed-content-%S" content))
+        (dsh-emacs-render-tool-result
+         (dsh-emacs-test--tool-result-event-bare 2 "bad-content" content))
+        (dsh-emacs-test--check-settled-tool "bad-content" 'tool-success)
+        ;; Only the prompt remains under the header, with no output rows.
+        (let ((card (dsh-emacs-test--tool-block-text
+                     (dsh-emacs-render--make-namespace) "tool-bad-content")))
+          (should (equal '("  $ ls") (cdr (split-string card "\n" t)))))))))
 
 ;; Malformed metadata must not leave a completed tool pending.  Exercise
 ;; non-object metadata and non-object array members through the result path.
@@ -957,8 +993,7 @@ Lets a test drive a malformed content value through the result path."
               (let ((body (dsh-emacs-test--tool-block-text
                            (dsh-emacs-render--make-namespace) "tool-bad-meta")))
                 (ert-info ((format "%s" label))
-                  (should (eq 'success (plist-get
-                                        (dsh-emacs-render--tool-state "bad-meta") :state)))
+                  (dsh-emacs-test--check-settled-tool "bad-meta" 'tool-success)
                   (should (if (equal name "write")
                               (string-match-p (regexp-quote "+ written") body)
                             (and (string-match-p
@@ -1358,9 +1393,7 @@ Lets a test drive a malformed content value through the result path."
        (list (list (cons "event" call))
              (list (cons "event" result)))
        nil)
-      (let ((state (dsh-emacs-render--tool-state "history-call")))
-        (ert-info ((format "%s" "history-tool-result-no-spinner"))
-          (should (eq (plist-get state :state) 'success)))))))
+      (dsh-emacs-test--check-settled-tool "history-call" 'tool-success))))
 
 ;; --- Test 56b: tool card state coloring covers only the header line;
 ;; the expanded body (IN/OUT) must not inherit it (generic ioCard such
@@ -1488,14 +1521,19 @@ Lets a test drive a malformed content value through the result path."
     (pcase-let ((`(,name ,args ,formatter) case))
       (with-temp-buffer
         (dsh-emacs-mode)
-        (let ((dsh-emacs-tool-expand-by-default nil)
-              (calls 0))
+        (let* ((dsh-emacs-tool-expand-by-default nil)
+               (file (equal name "read"))
+               (text (and file
+                          "<path>file.txt</path>\n<type>file</type>\n<content>\nx\n</content>"))
+               (meta (and file '((offset . 1) (totalLines . 1)
+                                 (lines . [((number . 1) (text . "x"))]))))
+               (calls 0))
           (cl-letf (((symbol-function formatter)
                      (lambda (&rest _) (format "formatted-%d" (cl-incf calls)))))
             (dsh-emacs-render-tool-call
              (dsh-emacs-test--tool-call-event 1 "lazy" name args))
             (dsh-emacs-render-tool-result
-             (dsh-emacs-test--tool-result-event-meta 2 "lazy" "first result" nil))
+             (dsh-emacs-test--tool-result-event-meta 2 "lazy" (or text "first result") meta))
             (should (= calls 0))
             (let ((block (dsh-emacs-ui-find-block
                           (dsh-emacs-render--make-namespace)
@@ -1509,13 +1547,13 @@ Lets a test drive a malformed content value through the result path."
             (dsh-emacs-ui-toggle-fragment)
             (should (= calls 1))
             (dsh-emacs-render-tool-result
-             (dsh-emacs-test--tool-result-event-meta 3 "lazy" "second result" nil))
+             (dsh-emacs-test--tool-result-event-meta 3 "lazy" (or text "second result") meta))
             (should (= calls 2))
             (should (string-match-p "formatted-2" (buffer-string)))
             (should-not (string-match-p "formatted-1" (buffer-string)))
             (dsh-emacs-ui-toggle-fragment)
             (dsh-emacs-render-tool-result
-             (dsh-emacs-test--tool-result-event-meta 4 "lazy" "third result" nil))
+             (dsh-emacs-test--tool-result-event-meta 4 "lazy" (or text "third result") meta))
             (should (= calls 2))
             (dsh-emacs-ui-toggle-fragment)
             (should (= calls 3))
