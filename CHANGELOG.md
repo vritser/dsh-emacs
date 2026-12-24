@@ -213,6 +213,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Interrupt a running turn with `C-c C-b`.** The binding now invokes an
+  interactive command all the way through instead of failing with
+  `Wrong type argument: commandp`.
+
 - **Show permission cards below their tool calls.** Earlier live output,
   including todo/plan rows, is inserted above a pending approval card that
   has no rendered tool row yet; a request without a `callId` anchors the same

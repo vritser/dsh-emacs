@@ -2310,7 +2310,7 @@ The server stops the agent mid-flight; the partial reply stays in the
 transcript and `turn/end' arrives normally, which clears the spinner.
 The pending-input queue is kept host-side: parked items stay parked
 until the next wake (see `dsh-emacs-list-queue')."
-
+  (interactive)
   (dsh-emacs-subagent-require 'stop)
   (let ((session-id (dsh-emacs--active-session-id)))
     (when (null session-id)

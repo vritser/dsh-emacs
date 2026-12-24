@@ -1422,6 +1422,21 @@ input-area draft (which carries no such property) is not counted."
                                        '("✓ Run finished" "✓ Run finished")
                                      '("✓ Run finished"))))))))))
 
+(ert-deftest dsh-emacs-test-input-interrupt-key-is-a-command ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "interrupt-key")
+    (let (method request)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (m args _callback)
+                   (setq method m request args))))
+        (call-interactively
+         (lookup-key dsh-emacs-mode-map (kbd "C-c C-b")))
+        (should (equal method "session/cancel"))
+        (should (equal (alist-get 'sessionId (alist-get 'request request))
+                       "interrupt-key"))))))
+
 (ert-deftest dsh-emacs-test-input-interrupted-turn-keeps-other-prompt ()
   :tags '(dsh-unit)
   (with-temp-buffer
