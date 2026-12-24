@@ -670,6 +670,27 @@
           (setq dsh-emacs--sessions-buffer old-sessions-buffer)
           (when (buffer-live-p list-buf) (kill-buffer list-buf))))))
 
+(ert-deftest dsh-emacs-test-workspace-order-before-upsert-keeps-known-only ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--workspaces
+         (list (dsh-protocol-workspace--from-alist
+                '((workspaceId . "w-a") (title . "A") (path . "/a")
+                  (sessionIds . []))))))
+    (cl-letf (((symbol-function 'dsh-emacs-events--host-repaint) #'ignore))
+      (dsh-emacs-events--host-reorder-workspaces '("w-b" "w-a"))
+      (ert-info ((format "%s" "order-frames-drop-not-yet-known-workspaces"))
+        (should (equal (mapcar #'dsh-protocol-workspace-workspace-id
+                               dsh-emacs--workspaces)
+                       '("w-a"))))
+      (dsh-emacs-events--host-upsert-workspace
+       (dsh-protocol-workspace--from-alist
+        '((workspaceId . "w-b") (title . "B") (path . "/b")
+          (sessionIds . []))))
+      (ert-info ((format "%s" "late-upsert-appends-after-known-order"))
+        (should (equal (mapcar #'dsh-protocol-workspace-workspace-id
+                               dsh-emacs--workspaces)
+                       '("w-a" "w-b")))))))
+
 (ert-deftest dsh-emacs-test-workspace-session-notices-replay-original-summary ()
   :tags '(dsh-unit)
   (dolist (decoded '(nil t))

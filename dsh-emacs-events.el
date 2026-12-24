@@ -1602,13 +1602,14 @@ Unknown trailing ids (a workspace appearing in the payload before its
                       workspace-ids)
         (push ws rest)))
     (setq dsh-emacs--workspaces
-          (append (mapcar
-                   (lambda (id)
-                     (cl-find-if
-                      (lambda (ws)
-                        (equal id (dsh-protocol-workspace-workspace-id ws)))
-                      dsh-emacs--workspaces))
-                   workspace-ids)
+          (append (delq nil
+                        (mapcar
+                         (lambda (id)
+                           (cl-find-if
+                            (lambda (ws)
+                              (equal id (dsh-protocol-workspace-workspace-id ws)))
+                            dsh-emacs--workspaces))
+                         workspace-ids))
                   (nreverse rest)))
     (dsh-emacs-events--host-repaint)))
 

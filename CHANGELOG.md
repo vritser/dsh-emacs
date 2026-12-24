@@ -213,6 +213,12 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep workspace order frames from injecting `nil` into the cache.** A
+  workspace id that arrives in an `order` frame before its `upsert` is now
+  skipped until the workspace exists, so later list rendering and lookups do
+  not fail on a cached `nil` entry; the late upsert still appends the
+  workspace.
+
 - **Keep `RET` on ordinary transcript text from collapsing an earlier card.**
   Fragment lookup now compares the original point, so between two cards `RET`
   toggles the following foldable fragment (or does nothing after the last one)
