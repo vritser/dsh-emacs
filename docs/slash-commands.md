@@ -7,7 +7,7 @@ text input uses `subagents/prompt`; unsupported commands fail locally. Open
 
 dsh exposes a **host-side command registry** — slash commands are real server
 features, not client-side tricks. dsh-emacs dispatches `/name` lines typed
-after the `❯ ` prompt through the same `commands.execute` RPC the web UI uses:
+after the `❯ ` prompt through the same `commands/execute` RPC the web UI uses:
 the host admits only registered commands (and never feeds them to the model),
 then logs `command/run` + `command/done` session events, which dsh-emacs
 renders as one web-style flow node in the transcript — a leading bash terminal
@@ -37,7 +37,7 @@ A rejected command or a fallback removes only its own row.
 ## Command catalog
 
 The current web profile registers the following (the exact list varies by
-server version; dsh-emacs reads it live from `commands.list`):
+server version; dsh-emacs reads it live from `commands/list`):
 
 | Command | Input hint |
 |---|---|
@@ -90,13 +90,13 @@ instead of falling back silently. `/plan off` still changes the mode directly.
 ## Three ways to run a command
 
 - **Type it**: `/goal set improve the model picker` + `C-c C-c` — dsh-emacs
-  parses the line, calls `commands.execute`, records it in the input history
+  parses the line, calls `commands/execute`, records it in the input history
   and **clears the input immediately** (web-style; no waiting on the RPC round
   trip). If the transport fails the line is restored into the input (only while
   it is still empty) so you can retry. The outcome renders when the
   `command/done` event arrives.
 - **Menu**: `M-x dsh-emacs-command` — reads the live catalogs
-  (`commands.list` and `skills.list`, cached per session), shows both in one
+  (`commands/list` and `skills/list`, cached per session), shows both in one
   `completing-read` (commands first, then skills; user-only skills marked), and
   prompts for the argument when a picked command declares an input hint. A
   picked **skill** instead inserts its `/name ` gesture at point, ready for
@@ -122,7 +122,7 @@ instead of falling back silently. `/plan off` still changes the mode directly.
   defaults, and setting `completion-category-overrides` for
   `dsh-emacs-command` replaces them outright.
   The same list carries the session's **skills** (see [Skills](skills.md)):
-  a skill name is not in the command registry, so `commands.execute` declines
+  a skill name is not in the command registry, so `commands/execute` declines
   it and the line falls back to an ordinary prompt, where the host's skill tool
   expands the `/name` gesture.
   `TAB` is bound to `dsh-emacs-chat-tab` in chat buffers: it completes the
@@ -144,14 +144,15 @@ instead of falling back silently. `/plan off` still changes the mode directly.
 
 ## Catalog prefetch
 
-The catalog is **pre-fetched**: the first open of a session starts a short
-timer-based fetch of `commands.list`, so the first `/` or `TAB` is served from
-cache instead of blocking on a synchronous round trip (disable with
-`dsh-emacs-command-prefetch`; tune the delay with
-`dsh-emacs-command-prefetch-delay`). Switching back to an already-open chat
-reuses its stream and cache. If the host registers new commands while a
-session stays open, run `M-x dsh-emacs-command-catalog-refresh` to re-fetch and
-re-cache the catalog on demand.
+Opening a session schedules separate reads of `commands/list` and
+`skills/list`. If completion loads a catalog before its timer runs, the
+timer skips that request. An empty catalog is also cached. Switching back
+to an already-open chat reuses its stream and both catalogs.
+
+| Catalog | Enable prefetch | Delay in seconds | Refresh with `M-x` |
+|---|---|---|---|
+| Commands | `dsh-emacs-command-prefetch` | `dsh-emacs-command-prefetch-delay` | `dsh-emacs-command-catalog-refresh` |
+| Skills | `dsh-emacs-skill-prefetch` | `dsh-emacs-skill-prefetch-delay` | `dsh-emacs-skill-catalog-refresh` |
 
 Commands that accept inline images (`goal`/`plan` declare `images: true`)
 receive the empty image array from dsh-emacs; image-bearing command input is not

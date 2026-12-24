@@ -128,9 +128,10 @@ Available stats segments:
 - **ctx**: context-window usage percentage (color-coded)
 - **cost**: cumulative cost (USD)
 
-The stats can be toggled with `C-c C-f`, or controlled via the
-`dsh-emacs-modeline-enabled` customization option. The layout and faces are
-documented in [UI Styling](ui-styling.md).
+Press `C-c C-f` to toggle the stats. The echo area reports
+`dsh mode-line shown` or `dsh mode-line hidden`. Customize
+`dsh-emacs-modeline-enabled` to set the default. See
+[UI Styling](ui-styling.md) for the layout and faces.
 
 ## How ctx% is computed
 

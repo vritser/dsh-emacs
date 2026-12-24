@@ -39,6 +39,19 @@ remain controlled by `dsh-emacs-show-tool-calls` and
 `dsh-emacs-tool-expand-by-default`. See
 [decision 122](../postmortem/122-remove-inactive-transcript-options.md).
 
+## Theme settings
+
+Use `M-x customize-group RET dsh-emacs-faces RET` to edit shared faces.
+For message text, customize `dsh-emacs-user-block-face` and
+`dsh-emacs-assistant-body-face`. The graphical rail beside each user
+message uses `dsh-emacs-user-border-face`.
+
+When upgrading to 0.9.0, remove `dsh-emacs-color-user`,
+`dsh-emacs-color-assistant`, `dsh-emacs-color-border`,
+`dsh-emacs-color-border-muted` and their `-dark` variants from your settings.
+These colors applied only to unused faces. See [UI styling](ui-styling.md)
+for the faces used by the transcript, tool cards and session list.
+
 ## Task folding
 
 `dsh-emacs-fold-work-details` defaults to `t`. Once a task completes

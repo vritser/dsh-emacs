@@ -10,6 +10,27 @@ minor) and stay undated until the release is cut.
 
 ### Breaking Changes
 
+- **Remove unused theme settings.** Drop the 15 inactive faces and eight
+  palette options from saved customizations. See
+  [theme settings](docs/customization.md#theme-settings) for the faces
+  that control message text and borders.
+  (rationale: [postmortem/221](postmortem/221-unused-lisp-api.md))
+
+- **Update Lisp consumers of token usage.** The five `dsh-emacs-set-usage-*`
+  functions and `dsh-emacs-subagent-token-total` are gone. Use
+  `dsh-emacs-usage-add` to accumulate usage, or read the four decoded
+  subagent counts individually.
+  (rationale: [postmortem/221](postmortem/221-unused-lisp-api.md))
+
+- **Match decoded projection keys as Lisp symbols.** Known keys returned by
+  `dsh-protocol-projection-key` now include `model-selection`, `agent-team`
+  and `subagent-cell`. For the latter, `dsh-protocol-subagent-cell-key`
+  identifies `catalog`, `identity`, `timing` or `token-usage`. Unknown
+  projection names remain strings. The unused
+  `dsh-protocol-model-selection-result` type has been removed. Restart
+  Emacs when upgrading to clear existing projection caches.
+  (rationale: [postmortem/221](postmortem/221-unused-lisp-api.md))
+
 - **Use `k` or `C-p` to move up in the session list.** The `p` key now
   toggles pinning for the session at point.
   (rationale: [postmortem/206](postmortem/206-session-pinning.md))
@@ -263,6 +284,46 @@ minor) and stay undated until the release is cut.
   intervening line once, reducing delays in long chats.
 
 ### Fixed
+
+- **Confirm mode-line visibility.** `C-c C-f` again reports whether the
+  mode line is shown or hidden.
+
+- **Skip redundant command and skill requests.** If completion fills
+  either catalog before its prefetch timer runs, the timer reuses that
+  result, including an empty catalog.
+  (rationale: [postmortem/222](postmortem/222-shared-module-ownership.md))
+
+- **Read authentication cookies only from response headers.** Explicit
+  connections and draft startup ignore cookie-like text in the body of
+  an HTTP response. A draft reports a response cleanup failure once and
+  disconnect can retry the cleanup.
+  (rationale: [postmortem/223](postmortem/223-authentication-requests.md))
+
+- **Keep long streamed replies responsive.** Code blocks reuse their styling
+  marker across chunks. Markdown passes, completed math previews and
+  transcript resets release their positions, and syntax highlighting clears
+  the temporary code after each block.
+
+- **Use less memory for folded tool cards.** Finished tools leave the active
+  tracking table immediately. Numbered file reads and terminal output with
+  exit details avoid keeping a second copy of the output. Cards still expand,
+  and questions awaiting a late answer still update in place.
+  Restart Emacs when upgrading with open chats so their existing cards and
+  cleanup hooks use the new definitions.
+  (rationale: [postmortem/220](postmortem/220-settled-tool-card-storage.md))
+
+- **Release resources when leaving a chat or session list.** Closing a chat
+  stops its question countdowns and frees its private event buffer. Leaving
+  the list's major mode stops refreshes and prevents later updates from
+  overwriting the buffer.
+
+- **Clean up failed starts.** A local shell command that fails to start
+  releases its output buffer. A failed initial session read stops buffering
+  live updates for replay.
+
+- **Forget deleted sessions' per-session prompt history.** If a session
+  disappears while you browse its prompts, `M-n` restores your draft.
+  Shared cross-session history keeps its usual length limit.
 
 - **Cache an empty slash-command catalog.** A successful `commands/list`
   response with no commands is now stored like any other catalog, so typing

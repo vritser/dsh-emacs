@@ -1,5 +1,7 @@
 # 169 - Notification click returns to the chat
 
+_Delivery ownership superseded by [222](222-shared-module-ownership.md)._
+
 ## Background
 
 Run-finished, ask-question and approval notifications told the user that a

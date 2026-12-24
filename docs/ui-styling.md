@@ -48,8 +48,9 @@ pi-mono):
   `full` style.
 - **Mode-line stats**: a compact status section spliced into the mode line (model, effort, preset,
   permission, context%; cwd, branch, tokens, provider and cost are opt-in)
-- **Session list**: card view showing session title, working directory, branch,
-  and last activity time
+- **Session list** groups sessions by workspace. Session rows show a status
+  dot, a title and the time since the last activity. Subagent rows show
+  activity and mode in the time column.
 
 `dsh-emacs-render-style` chooses between these icons and a single-dot
 `simple` style for every transcript event row. In `simple`, color is reserved
@@ -134,7 +135,7 @@ summary/suffix — for every tool variant, bash included; an expanded body never
 inherits them.  A card body carries its own faces instead (`$` prompt,
 gutter numbers, diff lines, muted footers), and the ioCard body keeps `IN`/`OUT`
 labels in `dsh-emacs-tool-io-face`, its divider in `dsh-emacs-divider-face`,
-and its args/output lines unstyled (`dsh-emacs-tool-output-face` is unused).
+and its argument and output lines unstyled.
 
 Tool rows mimic dsh web's `ToolRow`: each tool call renders as one row of
 **collapsible** cards, with a header of `variant icon + title + summary`;
@@ -444,12 +445,10 @@ the dot for the reminder text. See [reading reminders](customization.md#reading-
 
 | Face | Description |
 |---|---|
+| `dsh-emacs-group-face` | Group heading and session count |
 | `dsh-emacs-session-title-face` | Session title |
-| `dsh-emacs-session-cwd-face` | Working directory |
-| `dsh-emacs-session-branch-face` | Git branch |
-| `dsh-emacs-session-model-face` | Model name |
-| `dsh-emacs-session-id-face` | Session ID |
-| `dsh-emacs-session-status-face` | Status indicator |
+| `dsh-emacs-session-model-face` | Active workspace filter in the list header |
+| `dsh-emacs-status-pending-face` | `[Approval]` beside a session awaiting tool permission |
 
 ## Miscellaneous
 

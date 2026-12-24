@@ -243,9 +243,9 @@ default) draws dsh-web's SVG icons where Emacs can, while `simple` leads every
 event row with one compact dot (state-colored where the row carries state) and
 mutes the rest of the row. In `simple`, the `继续生成` button is text only.
 
-See [Mode line](docs/modeline.md),
-[Reply footer](docs/customization.md#reply-footer), and
-[UI styling](docs/ui-styling.md) for configuration.
+See [Theme settings](docs/customization.md#theme-settings),
+[Mode line](docs/modeline.md), [Reply footer](docs/customization.md#reply-footer),
+and [UI styling](docs/ui-styling.md) for configuration.
 
 ## Server setup
 

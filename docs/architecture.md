@@ -6,12 +6,14 @@ Module ownership:
 dsh-emacs/
 ├── dsh-emacs.el              # Entry point, chat mode and session/submit coordination
 ├── dsh-emacs-protocol.el     # Typed views of dsh RPC payloads (cl-defstruct)
+├── dsh-emacs-directory.el    # Session index, cached summaries, workspace order and membership
 ├── dsh-emacs-ui.el           # Fragment snapshots, folding, faces, completion frontend and xref return navigation
 ├── dsh-emacs-faces.el        # Shared faces and palette defaults
 ├── dsh-emacs-tokens.el       # Token tracking and formatting
 ├── dsh-emacs-markdown.el     # Markdown syntax highlighting
 ├── dsh-emacs-render.el       # Event renderer (user/assistant/tool/thinking)
-├── dsh-emacs-history.el      # Round-based history loading and Imenu index
+├── dsh-emacs-history.el      # Round loading, Imenu, reply boundaries and transcript copying
+├── dsh-emacs-notify.el       # Desktop notification delivery and click actions
 ├── dsh-emacs-events.el       # Event stream: native WebSocket + reconnect
 ├── dsh-emacs-modeline.el     # Mode-line stats and whale-tail playback
 ├── dsh-emacs-queue.el        # Pending-input queue mirror (queue/steer)
@@ -19,19 +21,20 @@ dsh-emacs/
 ├── dsh-emacs-jobs.el         # Background jobs: job/list + job/follow streams, stop
 ├── dsh-emacs-team.el         # Agent teamwork toggle, projection mirror and save guard
 ├── dsh-emacs-plan.el         # Plan documents, asynchronous review and decisions
-├── dsh-emacs-server.el       # HTTP/RPC client, server bootstrap, authentication, configuration entry
+├── dsh-emacs-server.el       # HTTP/RPC, lifecycle, authentication and session ownership checks
 ├── dsh-emacs-provider.el     # Minibuffer provider setup through settings and credential RPCs
 ├── dsh-emacs-model.el        # Model/effort catalog readers, picker options and selection RPCs
 ├── dsh-emacs-interaction.el  # Approval cards, question reader, waits and late answers
 ├── dsh-emacs-attachments.el  # Acquisition, staged attachment state, media setup and file uploads
+├── dsh-emacs-catalog.el      # Per-session command and skill caches and in-flight reads
 ├── dsh-emacs-command.el      # Slash surface: commands/list + commands/execute, "/" completion and menu
 ├── dsh-emacs-skill.el        # Skill catalog (skills/list) and /name gestures
 ├── dsh-emacs-shell.el        # Client-side `!command` shell commands (local execution)
 ├── dsh-emacs-reference.el    # @ file/session/plugin completion, chips and navigation
-├── dsh-emacs-input.el        # Input geometry, editing/undo, completion and prompt history
+├── dsh-emacs-input.el        # Input geometry, vertical motion, editing/undo, completion and recall
 ├── dsh-emacs-composer.el     # Composer chrome: Next Message and Goal rows above the input
 ├── dsh-emacs-reload.el       # Local source reload and bounded presentation refresh
-└── dsh-emacs-session.el      # Session list card view
+└── dsh-emacs-session.el      # Session list, session actions and workspace commands
 ```
 
 ## Source reload
@@ -263,9 +266,13 @@ reuse the cache even after unrelated buffer edits. The cache is published only
 with a successful atomic write, so a failed expansion leaves the old state
 and retry path intact. Formatters must not mutate transcript or session state.
 Tool renderers defer pending card details and settled terminal/read/diff/generic
-bodies through this boundary; protocol decoding, summaries and state transitions
-remain immediate. This does not defer ordinary assistant Markdown or introduce
-a background render queue. See [153](../postmortem/153-lazy-tool-bodies.md).
+bodies through this boundary. After publication, only running calls and
+questions awaiting late answers remain in `dsh-emacs--tool-states`.
+Lazy cards retain the input needed for later approvals and replacement
+results. Valid file reads keep numbered lines and footer fields. Terminal
+cards keep the status suffix offset in a single output string. See
+[153](../postmortem/153-lazy-tool-bodies.md) and
+[220](../postmortem/220-settled-tool-card-storage.md).
 
 Changed updates leave each window's start to move with the text, like a
 marker, for every window showing the buffer. Only two cases adjust it: a
@@ -434,8 +441,12 @@ Layout setup creates the input marker. The coordinator applies subagent
 availability, chooses send timing and decides whether failed input can be
 restored through the input operations.
 
-History state and its mutation live together, including per-session seeding
-from decoded transcript events. Slash and reference modules own their token
+Input seeds per-session history from decoded transcript events. A session
+removal drops its recall entries. After a successful directory refresh and
+live replay, input also drops history for absent sessions with no open chat.
+Archiving leaves the session in the directory. Shared cross-session history
+has its own length limit and survives both removal and disconnect.
+Slash and reference modules own their token
 semantics and frontend adapters. Input installs them alongside its local
 CAPFs. Loading input alone registers definitions and completion categories.
 Mode setup installs editing hooks and boundary advice. Interactive history
@@ -612,7 +623,7 @@ avoids rewriting unchanged rows; resize reflows Next Message even without a
 goal. The input prompt remains a plain `❯ ` run, with no queue-prefix scanning
 or text matching needed to remove stale previews.
 
-## Chat line movement (`dsh-emacs.el`)
+## Chat line movement (`dsh-emacs-input.el`)
 
 `dsh-emacs-mode-map` remaps `next-line` and `previous-line` to
 `dsh-emacs-next-line` and `dsh-emacs-previous-line`, so arrow keys and
@@ -639,8 +650,8 @@ maps the previous wrapper symbol to `next-line` or `previous-line` in
 line-motion chain across directions and `line-move-visual` values. A
 transcript line-start move clears the flag and `temporary-goal-column`, so a
 later move into the draft starts a fresh column chain from the actual point.
-Delegated stock calls catch `beginning-of-buffer` / `end-of-buffer` only to
-normalize point and re-signal.
+When a probe stays in the composer, the stock call runs under
+`unwind-protect` so point is normalized even on a boundary error.
 
 Boundary points are normalized both after line-start moves and before an
 error is signaled: a phantom-line position below the input is pulled back to
@@ -649,13 +660,11 @@ pulled to the edit start. `dsh-emacs--input-end`'s fallback now checks
 `(> (point-max) (point-min))` rather than `(not (bobp))`, so this
 normalization can query it with point on the top row.
 
-`dsh-emacs-line-move-to-line-start` (default `t`) disables the line-start
-behavior; an explicit `goal-column` also delegates to stock motion. The
-commands read the input marker and boundary owned by
-`dsh-emacs-input.el`; that module's other editing hooks, clamps and text
-operations are unchanged.
+Setting `dsh-emacs-line-move-to-line-start` to nil or providing an explicit
+`goal-column` delegates to stock motion. The default is `t`. The movement
+commands and post-command hook share the same input boundary checks.
 
-## Undo (`dsh-emacs.el`)
+## Undo (`dsh-emacs-input.el`)
 
 Undo/redo covers the editable input area only; the transcript is never
 undone.  A chat buffer is a live view of a session, and `undo` itself binds
@@ -795,9 +804,9 @@ file and session reference endpoints share
 `dsh-protocol-reference-query-request` for flat `agentId` / `query` arguments,
 including the empty warm-up query; the parameter-less
 `pluginManager/listBundles` reply decodes through
-`dsh-protocol-plugin-reference-candidate`. Command admission, sync/async
-catalogs, reference generations and callback settlement remain with their
-feature modules.
+`dsh-protocol-plugin-reference-candidate`. The slash command and skill
+modules provide their public operations. `dsh-emacs-catalog.el` owns their
+shared read and cache logic. Reference generations stay in the reference module.
 
 Interaction encoders own the flat `$events/result` envelope, timed wait/late
 answer arguments, answer rows and explicit result/rejected/next outcomes.
@@ -951,12 +960,14 @@ protocol field changes stay in the decoder. Covered payloads:
 - `workspace/follow` baseline → `dsh-protocol-workspace-list` (items,
   archived-session-ids, pinned-session-ids) → `dsh-protocol-workspace`
   (workspaceId, sessionIds, title, path, createdAt, updatedAt)
-- `workspace/create` / `rename` / `delete` / `insertBefore` →
-  `dsh-protocol-workspace-result` (workspace, created)
+- The draft flow reads `dsh-protocol-workspace-result` after
+  `workspace/create`. Workspace commands refresh the directory on success.
+  `workspace/insertBefore` also returns an ordered list of workspace IDs.
 - `models/catalog` → `dsh-protocol-model-directory` → `provider-group` →
   `model-catalog-entry` → `reasoning` → `effort`, plus
   `dsh-protocol-model-selection` for `current`
-- `session/selectModel` → `dsh-protocol-model-selection-result` (selected)
+- On successful `session/selectModel`, the picker shows the requested
+  selection and refreshes the directory. It needs no result payload.
 - `modelSelection.lastUsed` is decoded once to `dsh-protocol-model-selection`
   in session rows, control baselines/increments and follow snapshots. Live
   updates replace the cached row selection and its chat's model/provider/effort
@@ -1076,8 +1087,11 @@ workflow. Both public command autoloads still target `dsh-emacs` so they keep
 their initialized session context. Loading the interaction module alone stays
 silent and does not load the coordinator, events or renderer. Standalone events
 use is limited to cancellation handling. Actual question/approval requests and
-settled projections require the full entry point's session context,
-notification handler and renderer. Session labels can use the raw session id
+settled projections require the full entry point's session context and
+renderer. Plan, interaction and the coordinator use `dsh-emacs-notify.el`
+directly. It can post using cached titles without loading the renderer.
+The coordinator validates a notification click before opening the chat.
+Session labels can use the raw session id
 when the coordinator's name formatter is not loaded. See
 [decision record 175](../postmortem/175-interaction-module-owner.md).
 
@@ -1241,7 +1255,13 @@ The server normalizes UTF-8 response bodies and reads JSON through protocol;
 The server also supplies authentication headers. HTTP requests leave Basic
 credentials in URL userinfo for the URL library and add the package-owned
 cookie; raw WebSocket handshakes request both Basic and Cookie explicitly.
-Readiness and token exchange retain their separate pre-authentication rules.
+Plain HTTP status probes and token exchange share a socket reader that
+scans arriving bytes up to the first status line or complete headers.
+Asynchronous readiness and explicit connect share a single GET operation
+which stops at the first response, reads cookies only from headers and
+releases the response before calling back. Draft startup can reuse a cookie,
+discover a launch token or start a local process. Explicit connect uses
+only its own credentials. See [223](../postmortem/223-authentication-requests.md).
 Synchronous error results, asynchronous callback buffer/lifetime and exception
 handling remain distinct. This is not a generic transport adapter or a new
 retry policy. Required package callbacks use direct calls with declarations
@@ -1277,8 +1297,11 @@ dynamically carry their captured owner through their immediate call chain,
 and request/readiness entries reject an expired caller even in batch mode.
 Command/skill prefetch explicitly captures the origin buffer and owner before
 scheduling; it neither fetches in an unrelated current buffer nor adopts a
-new attempt when its timer fires. Each session's current catalog request is
-identified by its alist cell. Only that cell may publish a response.
+new attempt when its timer fires. The timer rechecks the cache before
+sending. Each catalog is keyed by kind and session ID. An entry with no
+items is a cache hit. Only the current request cell for that key may publish
+a response. Command prefetch may supersede a synchronous read, while skills
+coalesce with either kind of read. An explicit refresh supersedes both.
 Catalog and subagent reads use `dsh-emacs--rpc-cache-read` to release
 shared state on startup failure, origin closure or major mode change.
 See [186](../postmortem/186-server-work-ownership.md) for the initial HTTP
@@ -1916,16 +1939,13 @@ gate in `dsh-emacs-events.el`. See
   goal wake therefore backs up to the preceding user turn. The manual
   `dsh-emacs-history-rounds` target does not affect opening. The live follow
   stream stays gapless. Reconnects do not start another automatic history load.
-- **Reconnect is self-healing**: the reconnect socket pins `no-conversion` — on
-  a reused events buffer the re-inferred process coding system folds the 101
-  response's `\r\n\r\n` to `\n\n`, so the handshake never matched and the
-  health check killed the socket in a 2s reconnect loop, leaving that session
-  silently deaf while other sessions' sockets kept rendering (reproduced live
-  against a real server).  A synchronous connect error (unresolvable host,
-  malformed `dsh-emacs-base-url`) is contained: the reconnect is re-armed and
-  another connect scheduled, instead of a timer-error leaving the chat with no
-  recovery channel.  Reconnecting re-opens the `session/follow` stream, and the
-  fresh snapshot reseeds whatever was missed.
+- **Chat socket lifetime.** Each socket owns a private event buffer.
+  Retiring the socket or failing to open it releases that buffer, even if
+  another chat socket has the same session ID. The shared core buffer has
+  a separate lifetime. Each connection pins `no-conversion` to preserve
+  the HTTP 101 response's `\r\n\r\n` delimiter. Synchronous connection
+  failures schedule a retry. Reconnecting opens a new `session/follow`
+  stream and restores missed events from its snapshot.
 - **Replayed frames never render twice**: on a mid-session reconnect the fresh
   follow snapshot re-sends the transcript tail; the dispatch path
   (`dsh-emacs-events--dispatch-event`) gates every transcript frame on
@@ -2062,7 +2082,8 @@ the turn's `dsh-emacs-round-seq`. A cut keeps that row, moves the exclusive
 page cursor to its sequence and enables loading older rounds. Reconnect
 preserves the existing frontier. After a cut, the UI drops invalid index
 markers and returns surviving fragment keys so the renderer can discard
-settled card data. See [109](../postmortem/109-history-browsing.md) and
+completed command entries and obsolete turn details.
+See [109](../postmortem/109-history-browsing.md) and
 [194](../postmortem/194-reload-trimmed-rounds.md).
 
 `dsh-emacs-render-history-events` accepts a batch and an optional exclusive
@@ -2239,19 +2260,28 @@ snapshots and concurrent prompt exits; the E2E suite exercises live delivery.
 
 ## Session directory refresh
 
+`dsh-emacs-directory.el` owns the session index and workspace cache.
+Event updates and workspace move responses apply the same ordering rule,
+appending any unlisted rows in their previous order. Session actions and
+workspace commands live with the list UI. Chat creation and navigation
+stay with the coordinator. See [222](../postmortem/222-shared-module-ownership.md).
+
 `dsh-emacs--apply-session-list` applies decoded `session/list` rows for
 connection setup, directory refresh and parent availability checks. A full
 directory replaces the cache and invalidates older parent reads. A parent
-read uses a temporary session ID index and merges running and availability
+read uses the session ID index and merges running and availability
 into existing rows. It preserves their projection fields. Live changes
 during that read take precedence for the fields they update.
 
 The event layer tracks when control, workspace and client identity are
 ready. After reconnect it requests one fresh directory for both the list
 and child chats. Live frames replay over the full snapshot before child
-inputs are synchronized and the list repaints. Ordinary refreshes use
-`dsh-emacs--rpc-cache-read` so losing the callback buffer releases the
-refresh even if no HTTP response arrives.
+inputs are synchronized and the list repaints. Initial and subsequent
+directory reads use `dsh-emacs--rpc-cache-read` so losing the callback
+buffer releases the refresh even if no HTTP response arrives. An error
+applying the snapshot also releases the refresh. Leaving session-list
+mode stops its refresh and repaint timers and releases its claim on the
+core connection.
 See [decision 200](../postmortem/200-session-summary-refresh.md).
 
 ## Subagent conversations
@@ -2264,8 +2294,13 @@ Existing Rewind replacements use the ordinary visibility rules.
 
 `dsh-emacs-subagent.el` owns the host-wide four-cell projection store, per-cell
 sequence cuts, cold-read retries and minibuffer child selection. Protocol
-constructors normalize identity/catalog/timing and cumulative token usage; token arithmetic
-stays in `dsh-emacs-tokens.el`. The event layer feeds control deltas/baselines
+constructors give cells the keys `identity`, `catalog`, `timing` and
+`token-usage`. Control deltas dispatch them as `subagent-cell`. Other known
+projection keys are `title`, `context-pressure`, `permissions`, `model-selection`,
+`goal`, `agent-team`, `continuation`, `plan`, `inbox` and `user-questions`.
+Unknown projection names stay strings. The child details view shows input,
+output, cache reads and cache writes separately.
+The event layer feeds control deltas/baselines
 and follow snapshots, and merges summary facts without replacing projection
 hints. Availability can be true, explicitly unavailable or unknown.
 Disconnect invalidates it and a current session summary restores it.
