@@ -1982,6 +1982,10 @@ gate in `dsh-emacs-events.el`. See
   The stream closes when its last owner goes away. Synchronous
   connect failures are reported and retried without aborting chat
   activation, and dropping out of chat mode releases the chat's ownership.
+  Like the chat sockets, the core socket runs a repeating handshake health
+  check and closes a stuck upgrade for reconnect. Frames from a retired
+  `workspace/follow' stream are dropped; an `end' frame only triggers
+  transport recovery for the active `session/control' or `$events' stream.
 
 ## Session reading reminders
 

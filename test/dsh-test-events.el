@@ -3609,5 +3609,101 @@
               (set-process-sentinel process #'ignore) (delete-process process)))
           (when (buffer-live-p stream-buffer) (kill-buffer stream-buffer)))))))
 
+(ert-deftest dsh-emacs-test-events-host-handshake-health-times-out-stuck-socket ()
+  :tags '(dsh-unit)
+  (let* ((process (dsh-test--event-process :name "dsh-host-health" :noquery t))
+         (dsh-emacs-events--host-process process)
+         (dsh-emacs-events--host-ready nil)
+         (dsh-emacs-events--host-health-timer nil))
+    (unwind-protect
+        (progn
+          (process-put process 'dsh-emacs-host-stream t)
+          (set-process-sentinel process #'ignore)
+          (dsh-emacs-events--host-health-start)
+          (ert-info ((format "%s" "core-handshake-health-timer-installed"))
+            (should (timerp dsh-emacs-events--host-health-timer)))
+          (setq dsh-emacs-events--host-ready t)
+          (dsh-emacs-events--host-health-tick)
+          (ert-info ((format "%s" "ready-core-stops-health-check"))
+            (should (process-live-p process))
+            (should-not (timerp dsh-emacs-events--host-health-timer)))
+          (setq dsh-emacs-events--host-ready nil)
+          (dsh-emacs-events--host-health-start)
+          (dsh-emacs-events--host-health-tick)
+          (ert-info ((format "%s" "stuck-core-handshake-deletes-socket"))
+            (should-not (process-live-p process))
+            (should-not (timerp dsh-emacs-events--host-health-timer))))
+      (when (timerp dsh-emacs-events--host-health-timer)
+        (cancel-timer dsh-emacs-events--host-health-timer))
+      (setq dsh-emacs-events--host-health-timer nil
+            dsh-emacs-events--host-process nil)
+      (when (process-live-p process) (delete-process process)))))
+
+(ert-deftest dsh-emacs-test-events-old-workspace-end-keeps-core ()
+  :tags '(dsh-unit)
+  (let* ((process (dsh-test--event-process :name "dsh-old-ws-end" :noquery t))
+         (dsh-emacs-events--host-process process)
+         (dsh-emacs-events--host-ready t)
+         (dsh-emacs-events--host-reconnect-timer nil)
+         (lost 0)
+         (items nil)
+         (messages nil))
+    (unwind-protect
+        (progn
+          (process-put process 'dsh-emacs-host-stream t)
+          (process-put process 'dsh-emacs-host-ws-stream-id "ws-new")
+          (process-put process 'dsh-emacs-host-streams
+                       '(("ws-old" . "workspace/follow")
+                         ("ws-new" . "workspace/follow")
+                         ("ctl" . "session/control")
+                         ("ev" . "$events")))
+          (cl-letf (((symbol-function 'dsh-emacs-events--host-lost)
+                     (lambda (_process) (cl-incf lost)))
+                    ((symbol-function 'dsh-emacs-events--host-item)
+                     (lambda (_process value) (push value items)))
+                    ((symbol-function 'message)
+                     (lambda (format-string &rest args)
+                       (push (apply #'format format-string args) messages))))
+            (dsh-emacs-events--host-dispatch
+             process (dsh-protocol-write-json
+                      '((type . "end") (streamId . "ws-old"))))
+            (dsh-emacs-events--host-dispatch
+             process (dsh-protocol-write-json
+                      '((type . "item") (streamId . "ws-old")
+                        (value . ((type . "order") (workspaceIds . []))))))
+            (dsh-emacs-events--host-dispatch
+             process (dsh-protocol-write-json
+                      '((type . "error") (streamId . "ws-old")
+                        (error . ((message . "stale"))))))
+            (ert-info ((format "%s" "retired-workspace-frames-are-dropped"))
+              (should (process-live-p process))
+              (should dsh-emacs-events--host-ready)
+              (should (zerop lost))
+              (should-not items)
+              (should-not messages))
+            (dsh-emacs-events--host-dispatch
+             process (dsh-protocol-write-json
+                      '((type . "item") (streamId . "ws-new")
+                        (value . ((type . "order") (workspaceIds . []))))))
+            (ert-info ((format "%s" "current-workspace-item-still-delivered"))
+              (should (= 1 (length items))))
+            (dsh-emacs-events--host-dispatch
+             process (dsh-protocol-write-json
+                      '((type . "end") (streamId . "ev"))))
+            (ert-info ((format "%s" "active-core-stream-end-still-recovers"))
+              (should (= lost 1)))
+            ;; An adopted legacy socket has no registry; an unknown logical
+            ;; end still must not be mistaken for transport loss.
+            (setq lost 0)
+            (process-put process 'dsh-emacs-host-streams nil)
+            (dsh-emacs-events--host-dispatch
+             process (dsh-protocol-write-json
+                      '((type . "end") (streamId . "legacy-orphan"))))
+            (ert-info ((format "%s" "unknown-logical-end-is-not-transport-loss"))
+              (should (zerop lost))
+              (should (process-live-p process)))))
+      (setq dsh-emacs-events--host-process nil)
+      (when (process-live-p process) (delete-process process)))))
+
 (provide 'dsh-test-events)
 ;;; dsh-test-events.el ends here

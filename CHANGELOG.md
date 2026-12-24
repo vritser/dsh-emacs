@@ -213,6 +213,18 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Recover the core WebSocket when its handshake stalls.** The client-wide
+  core socket now runs the same repeating handshake health check as chat
+  sockets, closing a `:nowait' socket whose upgrade never completes so the
+  sentinel schedules a fresh connection instead of leaving the session list
+  and every chat without host events.
+
+- **Stop retiring the core connection on stale stream ends.** A
+  `workspace/follow` stream replaced by a re-baseline has its late `item`,
+  `error` and `end` frames dropped instead of tearing down the live core
+  socket; `end` triggers recovery only for the active `session/control` or
+  `$events` stream.
+
 - **Report child model projection errors instead of failing silently.** A
   child model read that receives a `migration-required` projection now shows
   `Failed to read child model: …` as a message and leaves the pending model

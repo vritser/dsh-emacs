@@ -86,6 +86,8 @@ An explicit nil clear is a real update, so it must differ from this value.")
   "Non-nil once the core-stream handshake completed.")
 (defvar dsh-emacs-events--host-reconnect-timer nil
   "Timer scheduling a core-stream reconnect after a drop.")
+(defvar dsh-emacs-events--host-health-timer nil
+  "Timer checking that the core socket completes its WebSocket handshake.")
 
 (defvar dsh-emacs-events--client-id nil
   "clientId of the current `$events' generation (from its `ready' frame).
@@ -1113,6 +1115,7 @@ No repeating timer is needed: a quiet socket stays normally readable."
                               ;; socket (a late handshake from a replaced socket
                               ;; must not take over).
                               (when (eq process dsh-emacs-events--host-process)
+                                (dsh-emacs-events--host-health-stop)
                                 (setq dsh-emacs-events--host-ready t)
                                 (dsh-emacs-events--host-open process))
                             (let ((chat (dsh-emacs-events--chat process)))
@@ -1704,23 +1707,44 @@ Route reading baselines by stream id before the other core streams.
 The control, workspace and event streams send server frames as
 `item' (value = a control/workspace/$events logical frame), `error' or
 `end'; the logical frame `type' routes to the shared caches and chat
-buffers (see `dsh-emacs-events--host-item')."
+buffers (see `dsh-emacs-events--host-item').  Frames from a retired
+`workspace/follow' stream are dropped, and an `end' frame only triggers
+transport recovery when it belongs to the active `session/control' or
+`$events' stream."
   (condition-case err
-      (let ((frame (dsh-protocol-mux-frame--from-alist
-                    (dsh-protocol-read-json json))))
-        (pcase (dsh-protocol-mux-frame-type frame)
+      (let* ((frame (dsh-protocol-mux-frame--from-alist
+                     (dsh-protocol-read-json json)))
+             (type (dsh-protocol-mux-frame-type frame))
+             (stream-id (dsh-protocol-mux-frame-stream-id frame))
+             (endpoint (and (processp process) stream-id
+                            (cdr (assoc stream-id
+                                        (process-get process
+                                                     'dsh-emacs-host-streams))))))
+        (pcase type
           ((guard (and (processp process)
-                       (dsh-protocol-mux-frame-stream-id frame)
+                       stream-id
                        (equal (process-get process 'dsh-reading-stream)
-                              (dsh-protocol-mux-frame-stream-id frame))))
+                              stream-id)))
            (when (eq process dsh-emacs-events--host-process)
              (dsh-emacs-events--reading-frame frame)))
-          ("item" (dsh-emacs-events--host-item
-                   process (dsh-protocol-mux-frame-value frame)))
+          ((guard (and (equal endpoint "workspace/follow")
+                       (not (equal stream-id
+                                   (process-get process
+                                                'dsh-emacs-host-ws-stream-id)))
+                       (member type '("item" "error" "end"))))
+           nil)
+          ("item"
+           (dsh-emacs-events--host-item
+            process (dsh-protocol-mux-frame-value frame)))
           ("error"
            (message "dsh core stream error: %S"
                     (dsh-protocol-mux-frame-error frame)))
-          ("end" (dsh-emacs-events--host-lost process))
+          ("end"
+           ;; A logical stream ending is not socket loss.  Only an active
+           ;; core-critical stream needs transport recovery; retired
+           ;; workspace/follow ends and unknown legacy ends are ignored.
+           (when (member endpoint '("session/control" "$events"))
+             (dsh-emacs-events--host-lost process)))
           (_ nil)))
     (error
      (if (dsh-emacs-events--socket-loss-p process err)
@@ -2031,6 +2055,7 @@ a chat needs the stream."
   (when (dsh-emacs-events--process-current-p process)
     (process-put process 'dsh-emacs-event-retired t)
     (when (eq process dsh-emacs-events--host-process)
+      (dsh-emacs-events--host-health-stop)
       (setq dsh-emacs-events--host-ready nil
             dsh-emacs-events--client-id nil)
       (dsh-emacs-events--reset-readings)
@@ -2128,6 +2153,41 @@ Pending approvals retain the stream even when their chat is closed."
   (unless (dsh-emacs-events--host-needed-p (current-buffer))
     (dsh-emacs-events-host-disconnect)))
 
+(defun dsh-emacs-events--host-health-tick ()
+  "Drop the core socket while its WebSocket handshake stays incomplete.
+A `:nowait' socket can remain `open' while its filter never runs.  Deleting
+it lets the sentinel retire the connection and schedule a fresh connect;
+stop once the handshake is ready or the socket is gone."
+  (condition-case err
+      (let ((process dsh-emacs-events--host-process))
+        (if (and (processp process)
+                 (dsh-emacs-events--process-current-p process)
+                 (process-live-p process)
+                 (not dsh-emacs-events--host-ready))
+            (progn
+              (dsh-emacs-events--host-health-stop)
+              (delete-process process))
+          (dsh-emacs-events--host-health-stop)))
+    (error
+     (message "dsh: core handshake health check error (loop continues): %S" err))))
+
+(defun dsh-emacs-events--host-health-start ()
+  "Start the core connect-handshake health check."
+  (dsh-emacs-events--host-health-stop)
+  (let ((timer nil))
+    (setq timer
+          (run-with-timer
+           2 2 (lambda ()
+                 (when (eq timer dsh-emacs-events--host-health-timer)
+                   (dsh-emacs-events--host-health-tick)))))
+    (setq dsh-emacs-events--host-health-timer timer)))
+
+(defun dsh-emacs-events--host-health-stop ()
+  "Cancel the core connect-handshake health check."
+  (when (timerp dsh-emacs-events--host-health-timer)
+    (cancel-timer dsh-emacs-events--host-health-timer))
+  (setq dsh-emacs-events--host-health-timer nil))
+
 (defun dsh-emacs-events-host-connect ()
   "Connect the client's core stream to dsh's `/api/remote.mux'.
 The core connection is client-wide, not list-owned: the session list or
@@ -2199,7 +2259,8 @@ contract as `dsh-emacs-events-connect'."
                   (set-process-filter process dsh-emacs-events--filter-fn)
                   (set-process-sentinel process dsh-emacs-events--sentinel-fn)
                   (setq dsh-emacs-events--host-process process
-                        dsh-emacs-events--host-ready nil)))))
+                        dsh-emacs-events--host-ready nil)
+                  (dsh-emacs-events--host-health-start)))))
         (error
          (when (and (processp process) (process-live-p process))
            (delete-process process))
@@ -2226,10 +2287,14 @@ re-opening (never two live workspace streams on one socket)."
                    (dsh-emacs--refresh-continuation :reset)
                    (dsh-emacs--session-questions-apply nil))))
              dsh-emacs--chat-buffers)
+    (process-put process 'dsh-emacs-host-streams nil)
     (cl-loop for endpoint in '("session/control" "workspace/follow" "$events"
                                "sessionStatus/follow")
              for stream-id = (dsh-emacs-events--stream-id)
              for json = (dsh-protocol-mux-open-json stream-id endpoint nil)
+             do (process-put process 'dsh-emacs-host-streams
+                             (append (process-get process 'dsh-emacs-host-streams)
+                                     (list (cons stream-id endpoint))))
              when (equal endpoint "workspace/follow")
              do (process-put process 'dsh-emacs-host-ws-stream-id stream-id)
              when (equal endpoint "sessionStatus/follow")
@@ -2267,6 +2332,9 @@ writing mux frames into the unfinished upgrade."
                         stream-id "workspace/follow" nil)))
             (when (dsh-emacs-events--send
                    proc (dsh-emacs-events--frame 1 json))
+              (process-put proc 'dsh-emacs-host-streams
+                           (append (process-get proc 'dsh-emacs-host-streams)
+                                   (list (cons stream-id "workspace/follow"))))
               (process-put proc 'dsh-emacs-host-ws-stream-id stream-id)
               t)))))))
 
@@ -2277,6 +2345,7 @@ the retired process handle so another call can finish cleanup."
   (when (timerp dsh-emacs-events--host-reconnect-timer)
     (cancel-timer dsh-emacs-events--host-reconnect-timer))
   (setq dsh-emacs-events--host-reconnect-timer nil)
+  (dsh-emacs-events--host-health-stop)
   (let ((process dsh-emacs-events--host-process))
     (setq dsh-emacs-events--host-ready nil
           dsh-emacs-events--client-id nil)
