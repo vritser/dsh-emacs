@@ -2050,6 +2050,11 @@ The upward counterpart of `dsh-emacs-next-line'; see
     ;; transcript; the commands keep stock editing motion in the composer.
     (define-key map [remap next-line] #'dsh-emacs-next-line)
     (define-key map [remap previous-line] #'dsh-emacs-previous-line)
+    ;; Delete keys treat a reference chip as an atomic, directional unit
+    ;; only in chat buffers; stock commands stay untouched everywhere else.
+    (define-key map [remap delete-char] #'dsh-emacs-reference-delete-forward)
+    (define-key map [remap delete-backward-char]
+                #'dsh-emacs-reference-delete-backward)
     (define-key map [drag-n-drop] #'dsh-emacs--dnd-attach)
     map)
   "Keymap for chat mode.")

@@ -150,16 +150,21 @@ the same mention as an atomic chip). In the composer the completed mention
 renders as an **atomic chip**: the buffer keeps the short text you picked,
 with the canonical `@[label](dsh-session:…)` / `@[title](dsh-plugin:…)` text
 stored in a text property, and the whole short span is treated as one unit
-for editing (backspace removes it all; `C-k` on the chip removes it too;
-typing on it hops the cursor past it rather than splitting the mention).
+for editing: `DEL` after or inside it and `C-d` at its leading edge or
+inside remove the whole chip, while `C-d` just after it deletes the following
+text and leaves the chip alone; when the chip ends the draft, `C-d` after it
+removes the trailing chip itself. These delete keys take precedence over global
+minor modes that remap stock deletion, such as `hungry-delete-mode`. `C-k` on
+the chip removes it too, and typing on it hops the cursor past it rather than
+splitting the mention.
 RET/mouse-1 on a session chip jumps to that session; a plugin chip has no
 local view, so it stays display-only and the host resolves the package when
 the message is sent. Sending (and the history copy) expands the short text
 back to the canonical mention, so the wire is unchanged — no `display`
 folding hides a long text behind the label, the buffer text is exactly what
 you see. Completed file picks are equally atomic chips that keep their own
-`@path` (already the wire text): a backspace (or `C-k` on it) removes the
-whole mention and RET/mouse-1 opens the file. A mid-drill directory token
+`@path` (already the wire text): the same delete keys remove the whole mention
+and RET/mouse-1 opens the file. A mid-drill directory token
 (`@dir/`) is left plain so typing can descend further.
 
 ## Caching (stale-while-revalidate)

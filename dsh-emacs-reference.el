@@ -80,6 +80,7 @@
 ;; dispatch, which treats a sole non-exact candidate differently.
 (declare-function corfu-auto--complete-deferred "corfu-auto" (&optional tick))
 (declare-function dsh-emacs--active-session-id "dsh-emacs.el" ())
+(declare-function dsh-emacs--composer-boundary "dsh-emacs-input.el" ())
 (declare-function dsh-emacs--sessions-index "dsh-emacs.el" ())
 ;; The session list owns the visible-session rule; @ suggestions mirror it.
 (declare-function dsh-emacs-session--visible-p
@@ -1392,16 +1393,17 @@ character also returns it, so backspace there can delete the whole chip."
 (defun dsh-emacs-reference--editing-command-p (cmd)
   "Whether CMD edits the buffer (and must never split a chip's canonical)."
   (memq cmd '(self-insert-command quoted-insert
-              delete-backward-char backward-delete-char
-              backward-delete-char-untabify delete-char
+              backward-delete-char-untabify
               kill-line kill-region yank yank-pop transpose-chars)))
 
 (defun dsh-emacs-reference--chip-guard-before ()
   "Prevent a chip's canonical mention from being edited in the middle.
 If point rests strictly inside a chip and THIS-COMMAND would edit, hop to
 the chip's end first so the edit lands after it and the wire text stays a
-valid mention.  Deleting at a chip boundary removes the whole chip (handled
-by `dsh-emacs-reference--chip-delete-guard').
+valid mention.  Deleting at or inside a chip removes the whole chip through
+the mode's remapped `dsh-emacs-reference-delete-forward' and
+`dsh-emacs-reference-delete-backward' commands, which handle their own
+direction without this hook moving point.
 
 At the chip's LEADING edge, insertion commands (typing, quoted insert,
 yank) go BEFORE the chip and cannot split it, so they are left alone.
@@ -1432,67 +1434,103 @@ whole chip as one atomic unit (plus any trailing text) — never a fragment."
                          (car chip)
                        (cdr chip))))))))
 
-(defun dsh-emacs-reference--delete-chip-at-boundary ()
-  "Delete the composer chip at whose boundary point sits; return non-nil.
-Covers both the trailing edge (backspace deletes the whole chip) and the
-leading edge (forward-delete removes it).  Independent of the calling delete
-command (does not read `this-command'), so it works interactively and from
-calls."
-  (let* ((region (dsh-emacs-reference--chip-region (point)))
-         (trailing (and region (= (point) (cdr region))))
-         (leading (and region (= (point) (car region))
-                       (get-text-property (point) 'dsh-emacs-reference-chip)
-                       (not (get-text-property (1- (point))
-                                               'dsh-emacs-reference-chip)))))
-    (when (or trailing leading)
+(defun dsh-emacs-reference--delete-chip-at (pos)
+  "Delete the whole chip at POS and return non-nil; nil when POS is not on one."
+  (when (get-text-property pos 'dsh-emacs-reference-chip)
+    (let ((region (dsh-emacs-reference--chip-region pos)))
       (delete-region (car region) (cdr region))
       t)))
 
-(defun dsh-emacs-reference--user-delete-command-p ()
-  "Non-nil when THIS-COMMAND is a user-level delete, or a direct call.
-A compound command can call `delete-char' internally for a single-character
-replacement — `quoted-insert' in overwrite mode does exactly that.  Promoting
-such an internal call to whole-chip deletion would swallow the entire
-reference instead of replacing one character of the text after it."
-  (or (null this-command)
-      (memq this-command
-            '(delete-char delete-forward-char
-              delete-backward-char backward-delete-char
-              backward-delete-char-untabify))))
+(defun dsh-emacs-reference-delete-forward (&optional arg killflag)
+  "Delete the next ARG characters, treating a reference chip as one unit.
+With positive ARG, point at the leading edge of or inside a chip deletes
+the whole chip, then any remaining characters after it.  At the chip's
+trailing edge the chip is behind point and stays; the following character
+is deleted as usual.  When the chip ends the editable input there is no
+following character, so the trailing chip itself is removed.  Ordinary
+deletions go through `delete-forward-char' so the composer's boundary guard
+caps them at the editable input; KILLFLAG is passed through."
+  (interactive "p\nP")
+  (let ((arg (or arg 1)))
+    (if (and (> arg 0)
+             (< (point) (point-max))
+             (or (dsh-emacs-reference--delete-chip-at (point))
+                 (and (= (point) (dsh-emacs--composer-boundary))
+                      (dsh-emacs-reference--delete-chip-at (1- (point))))))
+        (when (> arg 1)
+          (delete-forward-char (1- arg) killflag))
+      (delete-forward-char arg killflag))))
 
-(defun dsh-emacs-reference--chip-delete-backward (orig &optional arg killflag)
-  "`delete-backward-char' advice: backspace at a chip deletes the whole chip.
-Only for a user-level delete; an internal call from a compound command keeps
-its original one-character meaning."
-  (if (and (dsh-emacs-reference--user-delete-command-p)
-           (dsh-emacs-reference--delete-chip-at-boundary))
-      nil
-    (funcall orig arg killflag)))
+(defun dsh-emacs-reference-delete-backward (&optional arg killflag)
+  "Delete the previous ARG characters, treating a reference chip as one unit.
+With positive ARG, point immediately after or inside a chip deletes the
+whole chip, then any remaining characters before it.  At the chip's
+leading edge the chip is after point and stays; the preceding character
+is deleted as usual.  KILLFLAG is passed to `delete-backward-char' for
+ordinary deletions."
+  (interactive "p\nP")
+  (let ((arg (or arg 1)))
+    (if (and (> arg 0)
+             (> (point) (point-min))
+             (dsh-emacs-reference--delete-chip-at (1- (point))))
+        (when (> arg 1)
+          (delete-backward-char (1- arg) killflag))
+      (delete-backward-char arg killflag))))
 
-(defun dsh-emacs-reference--chip-delete-forward (orig &optional arg killflag)
-  "`delete-char' advice: forward-delete at a chip deletes the whole chip.
-Only for a user-level delete; `quoted-insert' in overwrite mode uses the
-original single-character delete."
-  (if (and (dsh-emacs-reference--user-delete-command-p)
-           (dsh-emacs-reference--delete-chip-at-boundary))
-      nil
-    (funcall orig arg killflag)))
+(defvar-local dsh-emacs-reference--delete-keys-active nil
+  "Non-nil in chat buffers whose delete keys outrank global minor modes.")
 
-(defun dsh-emacs-reference--chip-guard-install ()
-  "Install the composer chip editing guards (buffer-local, idempotent)."
-  (add-hook 'pre-command-hook #'dsh-emacs-reference--chip-guard-before nil t)
+(defvar dsh-emacs-reference--delete-keymap
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-d") #'dsh-emacs-reference-delete-forward)
+    (define-key map (kbd "DEL") #'dsh-emacs-reference-delete-backward)
+    (dolist (command '(delete-char delete-forward-char))
+      (define-key map (vector 'remap command)
+                  #'dsh-emacs-reference-delete-forward))
+    (dolist (command '(delete-backward-char backward-delete-char
+                       backward-delete-char-untabify))
+      (define-key map (vector 'remap command)
+                  #'dsh-emacs-reference-delete-backward))
+    map)
+  "Delete keys for chat buffers, overriding global minor-mode remaps.
+`hungry-delete-mode' and similar global modes remap the stock delete
+commands in every buffer, including the composer.  Chat buffers install
+this map in `minor-mode-overriding-map-alist' so the chip-aware,
+boundary-aware commands still win there.")
+
+(defun dsh-emacs-reference--setup-delete-keys ()
+  "Give the current chat buffer's delete keys priority over minor modes."
+  (setq-local dsh-emacs-reference--delete-keys-active t)
+  (setq-local minor-mode-overriding-map-alist
+              (cons (cons 'dsh-emacs-reference--delete-keys-active
+                          dsh-emacs-reference--delete-keymap)
+                    (cl-remove 'dsh-emacs-reference--delete-keys-active
+                               minor-mode-overriding-map-alist
+                               :key #'car))))
+
+(defun dsh-emacs-reference--chip-guard-uninstall-legacy ()
+  "Remove global chip deletion advice installed by earlier revisions.
+Those advices mutated the built-in delete commands in every buffer.  Reloading
+must clear them from the live session, not only stop installing them."
   (pcase-dolist (`(,command . ,guard)
                 '((delete-backward-char . dsh-emacs-reference--chip-delete-backward)
                   (delete-char . dsh-emacs-reference--chip-delete-forward)))
-    (unless (advice-member-p guard command)
-      (advice-add command :around guard))))
+    (when (advice-member-p guard command)
+      (advice-remove command guard))))
+
+(defun dsh-emacs-reference--chip-guard-install ()
+  "Install the composer chip editing guard (buffer-local, idempotent)."
+  (dsh-emacs-reference--chip-guard-uninstall-legacy)
+  (dsh-emacs-reference--setup-delete-keys)
+  (add-hook 'pre-command-hook #'dsh-emacs-reference--chip-guard-before nil t))
 
 (defun dsh-emacs-reference--composer-file-chip (start end path)
   "Wrap a completed file mention START..END as a composer chip.
 Like a session/plugin chip it is one atomic unit: the buffer keeps the
 file's own `@path' text (no `display' collapse — the path already is the
-wire text), a backspace at its boundary removes the whole mention, typing
-on it hops the cursor past it, and RET/mouse opens the file.
+wire text), forward deletion at or inside it and backward deletion after
+it remove the whole mention, typing on it hops the cursor past it, and
+RET/mouse opens the file.
 `rear-nonsticky' stops the style from bleeding onto following typed text."
   (add-text-properties
    start end

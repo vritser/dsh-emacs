@@ -1211,8 +1211,7 @@
       ;; binding `this-command' models the interactive delete, which is the
       ;; only caller allowed to promote the boundary hit to whole-chip removal
       (goto-char (point-max))
-      (let ((this-command 'delete-backward-char))
-        (delete-backward-char 1))
+      (dsh-emacs-reference-delete-backward 1)
       (ert-info ((format "%s" "chip-backspace-deletes-whole-span"))
         (should (string= (buffer-substring-no-properties (point-min) (point-max)) "")))
       ;; typing after the chip must not inherit its link/face style
@@ -2081,18 +2080,195 @@
       (should (equal (mapcar #'car (dsh-emacs-reference--visible-candidates))
                      '("@live" "@blank" "@redo" "@unknown" "@file.txt"))))))
 
-(ert-deftest dsh-emacs-test-reference-chip-guard-repairs-missing-advice ()
+(ert-deftest dsh-emacs-test-reference-chip-delete-keys-use-mode-remaps ()
   :tags '(dsh-unit)
   (with-temp-buffer
-    (dsh-emacs-reference--chip-guard-install)
+    (dsh-emacs-mode)
+    (should (eq (key-binding (kbd "C-d"))
+                #'dsh-emacs-reference-delete-forward))
+    (should (eq (key-binding (kbd "DEL"))
+                #'dsh-emacs-reference-delete-backward)))
+  ;; The built-in delete commands stay unadvised outside the mode.
+  (with-temp-buffer
+    (insert "@foo tail")
+    (add-text-properties (point-min) (+ (point-min) 4)
+                         '(dsh-emacs-reference-chip t))
+    (goto-char (point-min))
+    (delete-char 1)
+    (should (equal (buffer-string) "foo tail")))
+  (with-temp-buffer
+    (insert "@foo tail")
+    (add-text-properties (point-min) (+ (point-min) 4)
+                         '(dsh-emacs-reference-chip t))
+    (goto-char (+ (point-min) 4))
+    (delete-backward-char 1)
+    (should (equal (buffer-string) "@fo tail"))))
+
+(defvar dsh-emacs-test--global-delete-mode nil)
+(defvar dsh-emacs-test--stolen-deletes nil)
+
+(defun dsh-emacs-test--stealing-delete (&optional _arg)
+  "Record that a global minor-mode remap stole a delete key."
+  (interactive "p")
+  (push 'stolen dsh-emacs-test--stolen-deletes))
+
+(defvar dsh-emacs-test--stealing-delete-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [remap delete-char] #'dsh-emacs-test--stealing-delete)
+    (define-key map [remap delete-backward-char]
+                #'dsh-emacs-test--stealing-delete)
+    map))
+
+(ert-deftest dsh-emacs-test-reference-chip-delete-beats-minor-mode-remaps ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-test--global-delete-mode t)
+        (dsh-emacs-test--stolen-deletes nil)
+        (minor-mode-map-alist
+         (cons (cons 'dsh-emacs-test--global-delete-mode
+                     dsh-emacs-test--stealing-delete-map)
+               minor-mode-map-alist)))
+    ;; Baseline: the global minor mode wins in an ordinary buffer.
+    (with-temp-buffer
+      (insert "abc")
+      (goto-char (point-min))
+      (should (eq (key-binding (kbd "C-d"))
+                  #'dsh-emacs-test--stealing-delete))
+      (call-interactively (key-binding (kbd "C-d")))
+      (should (equal dsh-emacs-test--stolen-deletes '(stolen))))
+    (setq dsh-emacs-test--stolen-deletes nil)
+    ;; The chat composer keeps its chip-aware delete commands.
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (dsh-emacs-modeline-setup)
+      (should (eq (key-binding (kbd "C-d"))
+                  #'dsh-emacs-reference-delete-forward))
+      (should (eq (key-binding (kbd "DEL"))
+                  #'dsh-emacs-reference-delete-backward))
+      (goto-char dsh-emacs--input-marker)
+      (insert "see @My Talk")
+      (dsh-emacs-reference--mention-chip
+       (+ dsh-emacs--input-marker 4) (point)
+       "@[My Talk](dsh-session:ab12_CD)" 'session nil)
+      (goto-char (dsh-emacs--input-end))
+      (call-interactively (key-binding (kbd "C-d")))
+      (ert-info ((format "%s" "c-d-deletes-trailing-chip-under-minor-mode"))
+        (should (equal (dsh-emacs--get-input) "see "))
+        (should (eq (char-before (point-max)) ?\n))
+        (should-not dsh-emacs-test--stolen-deletes)))))
+
+(ert-deftest dsh-emacs-test-reference-chip-delete-forward-respects-direction ()
+  :tags '(dsh-unit)
+  (let ((canon "@[My Talk](dsh-session:ab12_CD)"))
+    ;; C-d at the trailing edge deletes the following character, not the chip.
+    (with-temp-buffer
+      (setq-local dsh-emacs--input-marker (point-min-marker))
+      (insert "@My Talk tail")
+      (dsh-emacs-reference--mention-chip (point-min) (+ (point-min) 8) canon 'session nil)
+      (goto-char (+ (point-min) 8))
+      (dsh-emacs-reference-delete-forward 1)
+      (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                     "@My Talktail"))
+      (should (get-text-property (point-min) 'dsh-emacs-reference-chip))
+      (should (string= (dsh-emacs-reference--expanded-text
+                        (point-min) (+ (point-min) 8))
+                       canon)))
+    ;; C-d at the leading edge or inside the chip removes the whole chip.
+    (dolist (offset '(0 2))
+      (with-temp-buffer
+        (setq-local dsh-emacs--input-marker (point-min-marker))
+        (insert "@My Talk tail")
+        (dsh-emacs-reference--mention-chip (point-min) (+ (point-min) 8) canon 'session nil)
+        (goto-char (+ (point-min) offset))
+        (let ((this-command 'dsh-emacs-reference-delete-forward))
+          (dsh-emacs-reference--chip-guard-before))
+        (should (= (point) (+ (point-min) offset)))
+        (dsh-emacs-reference-delete-forward 1)
+        (should (equal (buffer-string) " tail"))
+        (should-not (get-text-property (point-min) 'dsh-emacs-reference-chip))))))
+
+(ert-deftest dsh-emacs-test-reference-delete-forward-removes-trailing-chip ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (dsh-emacs-modeline-setup)
+    (goto-char dsh-emacs--input-marker)
+    (insert "see @My Talk")
+    (dsh-emacs-reference--mention-chip
+     (+ dsh-emacs--input-marker 4) (point)
+     "@[My Talk](dsh-session:ab12_CD)" 'session nil)
+    (goto-char (dsh-emacs--input-end))
+    (call-interactively (key-binding (kbd "C-d")))
+    (ert-info ((format "%s" "c-d-removes-trailing-chip"))
+      (should (equal (dsh-emacs--get-input) "see "))
+      (should (= (point) (dsh-emacs--input-end)))
+      (should (eq (char-before (point-max)) ?\n))
+      (should-not (get-text-property (+ dsh-emacs--input-marker 4)
+                                     'dsh-emacs-reference-chip)))))
+
+(ert-deftest dsh-emacs-test-reference-chip-delete-backward-respects-direction ()
+  :tags '(dsh-unit)
+  (let ((canon "@[My Talk](dsh-session:ab12_CD)"))
+    ;; DEL before the chip deletes the preceding character and keeps the chip.
+    (with-temp-buffer
+      (setq-local dsh-emacs--input-marker (point-min-marker))
+      (insert "hi @My Talk")
+      (dsh-emacs-reference--mention-chip (+ (point-min) 3) (point-max)
+                                         canon 'session nil)
+      (goto-char (+ (point-min) 3))
+      (dsh-emacs-reference-delete-backward 1)
+      (should (equal (buffer-substring-no-properties (point-min) (point-max))
+                     "hi@My Talk"))
+      (should (get-text-property (+ (point-min) 2) 'dsh-emacs-reference-chip))
+      (should (string= (dsh-emacs-reference--expanded-text
+                        (+ (point-min) 2) (point-max))
+                       canon)))
+    ;; DEL inside or after the chip removes the whole chip.
+    (dolist (offset '(2 8))
+      (with-temp-buffer
+        (setq-local dsh-emacs--input-marker (point-min-marker))
+        (insert "@My Talk tail")
+        (dsh-emacs-reference--mention-chip (point-min) (+ (point-min) 8) canon 'session nil)
+        (goto-char (+ (point-min) offset))
+        (let ((this-command 'dsh-emacs-reference-delete-backward))
+          (dsh-emacs-reference--chip-guard-before))
+        (should (= (point) (+ (point-min) offset)))
+        (dsh-emacs-reference-delete-backward 1)
+        (should (equal (buffer-string) " tail"))
+        (should-not (get-text-property (point-min) 'dsh-emacs-reference-chip))))
+    ;; DEL at the buffer start with a chip there stays a normal beginning-of-buffer.
+    (with-temp-buffer
+      (setq-local dsh-emacs--input-marker (point-min-marker))
+      (insert "@My Talk")
+      (dsh-emacs-reference--mention-chip (point-min) (point-max) canon 'session nil)
+      (goto-char (point-min))
+      (let ((this-command 'dsh-emacs-reference-delete-backward))
+        (dsh-emacs-reference--chip-guard-before))
+      (should-error (dsh-emacs-reference-delete-backward 1)
+                    :type 'beginning-of-buffer)
+      (should (equal (buffer-string) "@My Talk"))
+      (should (get-text-property (point-min) 'dsh-emacs-reference-chip)))))
+
+(ert-deftest dsh-emacs-test-reference-chip-guard-removes-legacy-advice ()
+  :tags '(dsh-unit)
+  (cl-letf (((symbol-function 'dsh-emacs-reference--chip-delete-forward)
+             (lambda (orig &rest args) (apply orig args)))
+            ((symbol-function 'dsh-emacs-reference--chip-delete-backward)
+             (lambda (orig &rest args) (apply orig args))))
+    (advice-add 'delete-char :around #'dsh-emacs-reference--chip-delete-forward)
+    (advice-add 'delete-backward-char :around
+                #'dsh-emacs-reference--chip-delete-backward)
     (unwind-protect
         (progn
-          (advice-remove 'delete-char #'dsh-emacs-reference--chip-delete-forward)
           (dsh-emacs-reference--chip-guard-install)
-          (should (advice-member-p #'dsh-emacs-reference--chip-delete-forward
-                                  'delete-char)))
-      (unless (advice-member-p #'dsh-emacs-reference--chip-delete-forward 'delete-char)
-        (advice-add 'delete-char :around #'dsh-emacs-reference--chip-delete-forward)))))
+          (should-not (advice-member-p #'dsh-emacs-reference--chip-delete-forward
+                                       'delete-char))
+          (should-not (advice-member-p #'dsh-emacs-reference--chip-delete-backward
+                                       'delete-backward-char)))
+      (dolist (entry '((delete-char . dsh-emacs-reference--chip-delete-forward)
+                       (delete-backward-char .
+                                             dsh-emacs-reference--chip-delete-backward)))
+        (when (advice-member-p (cdr entry) (car entry))
+          (advice-remove (car entry) (cdr entry)))))))
 
 (provide 'dsh-test-reference)
 ;;; dsh-test-reference.el ends here

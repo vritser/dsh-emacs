@@ -213,6 +213,26 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep `C-d` inside the composer at the end of the draft.** Forward
+  deletion now stops before the structural separator newline instead of
+  removing it and stranding the cursor on the next line; ordinary forward
+  deletion inside the draft works as before. A buffer already damaged by an
+  earlier revision regains its separator on the next command, and reloading
+  clears the stale global chip deletion advice from the running session.
+
+- **Delete `@` reference chips in the right direction.** `C-d` at a chip's
+  trailing edge now deletes the following character instead of the chip
+  behind point, while `C-d` on or inside a chip removes the whole chip and
+  `DEL` after or inside it removes the whole chip without touching the text
+  before it. A chip at the end of the draft has nothing after it, so `C-d`
+  after that chip removes the chip itself. Chip deletion now runs from
+  chat-mode key bindings that outrank global minor-mode remaps such as
+  `hungry-delete-mode`, so `C-d` and `DEL` keep their chip and boundary
+  semantics inside chats; stock `delete-char` and `delete-backward-char` stay
+  unadvised in every other buffer, and `DEL` with a chip at the start of the
+  buffer behaves like the ordinary beginning-of-buffer command instead of
+  signalling `args-out-of-range`.
+
 - **Interrupt a running turn with `C-c C-b`.** The binding now invokes an
   interactive command all the way through instead of failing with
   `Wrong type argument: commandp`.

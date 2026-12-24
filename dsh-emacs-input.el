@@ -138,6 +138,8 @@ hook) independent of the global `dsh-emacs--current-buffer', so it also
 holds in an inactive chat buffer while another session is the
 last-opened one."
   (dsh-emacs--ensure-input-marker)
+  (when (dsh-emacs--repair-composer-separator)
+    (setq this-command 'dsh-emacs--repair-composer-separator))
   (when (and dsh-emacs--input-marker
              (markerp dsh-emacs--input-marker)
              (eq (marker-buffer dsh-emacs--input-marker) (current-buffer)))
@@ -231,7 +233,7 @@ reach the read-only `❯ ' space just before the input marker."
           (funcall orig backward-only))
       (funcall orig backward-only))))
 
-(defun dsh-emacs--composer-delete-forward (orig &optional arg)
+(defun dsh-emacs--composer-delete-forward (orig &optional arg killflag)
   "`delete-forward-char' advice: stop at the composer's structural newline.
 `C-d' at the very end of the input would otherwise delete the separator
 newline (a plain buffer's `C-d' at end-of-line joins lines; here the newline is
@@ -241,8 +243,8 @@ line.  Deletions are capped at the input boundary."
          (boundary (dsh-emacs--composer-boundary))
          (effective (and boundary (min arg (max 0 (- boundary (point)))))))
     (cond ((and boundary (<= effective 0)) nil)
-          ((null boundary) (funcall orig arg))
-          (t (funcall orig effective)))))
+          ((null boundary) (funcall orig arg killflag))
+          (t (funcall orig effective killflag)))))
 
 (defun dsh-emacs--composer-delete-guard-install ()
   "Install the composer deletion boundary guards (global, idempotent).
@@ -252,12 +254,17 @@ word/region kills route through, `delete-forward-char'/`C-d', and
 `delete-region' primitive, because a native-compiled caller can bypass advice
 on the primitive while the interactive command symbols are always reached
 through advice."
+  (dsh-emacs-reference--chip-guard-uninstall-legacy)
   (pcase-dolist (`(,command . ,guard)
                 '((delete-horizontal-space . dsh-emacs--composer-delete-horizontal-space)
                   (kill-region . dsh-emacs--composer-kill-region)
                   (delete-forward-char . dsh-emacs--composer-delete-forward)))
     (unless (advice-member-p guard command)
-      (advice-add command :around guard))))
+      (advice-add command :around guard)))
+  ;; Chat deletion semantics outrank global minor modes that remap the stock
+  ;; delete commands in every buffer, such as `hungry-delete-mode'.  Also
+  ;; reinstalled on reload, which refreshes existing chat buffers through here.
+  (dsh-emacs-reference--setup-delete-keys))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  Undo (scoped to the input area)
@@ -588,6 +595,27 @@ the erase discards any history an earlier layout left behind."
            (eq (char-before (point-max)) ?\n))
       (1- (point-max)))
      (t (point-max)))))
+
+(defun dsh-emacs--repair-composer-separator ()
+  "Restore the composer's structural separator newline if it is missing.
+Earlier revisions removed it with a forward delete at the end of the draft,
+leaving point below the input with the draft still above it.  Only a live
+composer is touched; return non-nil when repaired, with point at the editable
+end on the input line."
+  (when (and dsh-emacs--input-marker
+             (markerp dsh-emacs--input-marker)
+             (eq (marker-buffer dsh-emacs--input-marker) (current-buffer))
+             (overlayp dsh-emacs--modeline-overlay)
+             (eq (overlay-buffer dsh-emacs--modeline-overlay) (current-buffer))
+             (not (eq (char-before (point-max)) ?\n)))
+    (let ((inhibit-read-only t)
+          (buffer-undo-list t))
+      (goto-char (point-max))
+      (insert "\n")
+      (move-overlay dsh-emacs--modeline-overlay (point) (point)
+                    (current-buffer))
+      (goto-char (1- (point)))
+      t)))
 
 (declare-function dsh-emacs-reference--expanded-text "dsh-emacs-reference.el"
                   (start end))
