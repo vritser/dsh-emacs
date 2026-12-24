@@ -213,6 +213,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep composer auto-scroll in its own window.** Typing in a chat now
+  recenters only the selected window when it shows that chat; a chat visible
+  in another window or frame no longer makes typing scroll an unrelated
+  buffer.
+
 - **Harden the HTTPS token exchange.** A timed-out TLS exchange now returns
   no cookie instead of signalling an error, its response and leftover URL
   process buffers are always reclaimed, and only `dsh-auth-*` cookie headers

@@ -122,6 +122,46 @@ input-area draft (which carries no such property) is not counted."
                    (= 0 (or next-screen-context-lines -1))
                    scroll-error-top-bottom)))))
 
+(ert-deftest dsh-emacs-test-input-reveal-scrolls-only-the-chats-window ()
+  :tags '(dsh-unit)
+  (let* ((config (current-window-configuration))
+         (chat (generate-new-buffer " *t-reveal-chat*"))
+         (other (generate-new-buffer " *t-reveal-other*"))
+         calls)
+    (unwind-protect
+        (progn
+          (with-current-buffer chat
+            (dsh-emacs-mode)
+            (dsh-emacs-modeline-setup)
+            (goto-char dsh-emacs--input-marker)
+            (insert "draft"))
+          (set-window-buffer (selected-window) other)
+          (let ((chat-window (split-window (selected-window))))
+            (set-window-buffer chat-window chat)
+            (with-current-buffer chat
+              (let ((this-command 'self-insert-command))
+                (goto-char (dsh-emacs--input-end))
+                (cl-letf (((symbol-function 'pos-visible-in-window-p)
+                           (lambda (&rest _) nil))
+                          ((symbol-function 'recenter)
+                           (lambda (&rest args)
+                             (push (list (current-buffer) (selected-window)
+                                         (window-buffer (selected-window))
+                                         args)
+                                   calls))))
+                  (ert-info ((format "%s"
+                                     "typing-updates-only-a-window-showing-the-chat"))
+                    (dsh-emacs--reveal-input-when-typing)
+                    (should-not calls)
+                    (set-window-buffer (selected-window) chat)
+                    (dsh-emacs--reveal-input-when-typing)
+                    (should (equal calls
+                                   (list (list chat (selected-window) chat
+                                               '(-1)))))))))))
+      (set-window-configuration config)
+      (when (buffer-live-p chat) (kill-buffer chat))
+      (when (buffer-live-p other) (kill-buffer other)))))
+
 ;; --- Test 24: the input anchor occupies its own line (before the bottom
 ;; structural line) ---
 (ert-deftest dsh-emacs-test-input-input-anchor-keeps-own-line ()

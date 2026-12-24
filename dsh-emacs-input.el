@@ -173,19 +173,24 @@ Used with `dsh-emacs--reveal-input-when-typing': typing directly in the\nread-on
     (dsh-emacs-reference--chip-guard-before)))
 
 (defun dsh-emacs--reveal-input-when-typing ()
-  "Immediately scroll the window to the input area when typing (self-insert /\nediting commands).\n
-When the input line is not visible because the window was scrolled up to\nread history, starting to type scrolls the input line\nback to the bottom of the window, so the `❯ ' line being typed is visible."
-  (when (and (window-live-p (get-buffer-window (current-buffer) t))
-             (memq this-command dsh-emacs-composer-typing-commands)
-             dsh-emacs--input-marker
-             (markerp dsh-emacs--input-marker)
-             (eq (marker-buffer dsh-emacs--input-marker) (current-buffer))
-             (>= (point) (marker-position dsh-emacs--input-marker)))
-    (let ((input-pos (marker-position dsh-emacs--input-marker)))
-      (unless (pos-visible-in-window-p input-pos (selected-window))
-        (save-excursion
-          (goto-char input-pos)
-          (recenter -1))))))
+  "Scroll the selected window to the input area when typing there.
+Only act when the selected window shows the current chat buffer, so typing
+never scrolls a window displaying another buffer or another frame.  When the
+input line is not visible because the window was scrolled up to read history,
+starting to type scrolls it back to the bottom of the window, keeping the
+`❯ ' line being typed visible."
+  (let ((window (selected-window)))
+    (when (and (eq (window-buffer window) (current-buffer))
+               (memq this-command dsh-emacs-composer-typing-commands)
+               dsh-emacs--input-marker
+               (markerp dsh-emacs--input-marker)
+               (eq (marker-buffer dsh-emacs--input-marker) (current-buffer))
+               (>= (point) (marker-position dsh-emacs--input-marker)))
+      (let ((input-pos (marker-position dsh-emacs--input-marker)))
+        (unless (pos-visible-in-window-p input-pos window)
+          (save-excursion
+            (goto-char input-pos)
+            (recenter -1)))))))
 
 (defun dsh-emacs--composer-boundary ()
   "Return the editable input's end for the current chat buffer, or nil.
