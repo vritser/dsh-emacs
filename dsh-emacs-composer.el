@@ -49,7 +49,7 @@
 ;; render.el calls back through this seam.  Declare it without requiring
 ;; render here to avoid a cycle.  Input-marker geometry is owned by
 ;; dsh-emacs-input.el; this module only reads the shared variable.
-(declare-function dsh-emacs-render--input-insert-point "dsh-emacs-render" ())
+(declare-function dsh-emacs-render--input-insert-point "dsh-emacs-render" (&optional raw))
 (declare-function dsh-emacs-reference-fontify "dsh-emacs-reference"
                   (string &optional references))
 (declare-function dsh-emacs-queue-next-item "dsh-emacs-queue" ())
@@ -709,7 +709,7 @@ Repeated renders preserve the region when content and width are unchanged."
           (save-excursion
             (dsh-emacs-composer--clear)
             (unless (string-empty-p text)
-              (goto-char (dsh-emacs-render--input-insert-point))
+              (goto-char (dsh-emacs-render--input-insert-point t))
               (let ((beg (point)))
                 (insert (propertize text 'dsh-emacs-composer-chrome t
                                     'read-only t 'rear-nonsticky t))

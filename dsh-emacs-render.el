@@ -949,20 +949,103 @@ explicit nil follows no windows.  Readers outside that list stay untouched."
                       (= (window-point window) target))
             (set-window-point window target)))))))
 
-(defun dsh-emacs-render--input-insert-point ()
-  "Return the start of the editable prompt line, or nil.
-Rendered transcript blocks must be inserted before this line.  Do not move
-back one line: after the first reply that would point inside the previous
-assistant body and reverse the order of subsequent replies.
+(defvar-local dsh-emacs-render--resolved-tool-calls nil
+  "Tool-call IDs whose `tool/call' event has been handled in this buffer.
+A row rendered, was hidden, or became a todo/plan row; approvals for these
+calls no longer wait for a row.")
+
+(defvar-local dsh-emacs-render--approval-row-anchors nil
+  "Alist of tool-call IDs to approval-card row-order anchors.
+Entries are keyed by call ID when known (nil otherwise) but retain each
+card's event ID, so multiple cards may share one call ID.  Each value is a
+plist (:event-id ID :settled BOOL).  A pending card with no rendered tool
+row (including one without a call ID) anchors new live transcript output
+above it; a settled card anchors later tool rows until its row arrives.")
+
+(defun dsh-emacs-render--tool-call-resolved-p (call-id)
+  "Whether CALL-ID's `tool/call' event has already been handled here."
+  (and call-id dsh-emacs-render--resolved-tool-calls
+       (gethash call-id dsh-emacs-render--resolved-tool-calls)))
+
+(defun dsh-emacs-render--resolve-tool-row (call-id)
+  "Mark CALL-ID's tool row handled and release its approval anchor.
+Hidden calls and todo/plan rows resolve too, so no card waits forever for a
+row that cannot arrive."
+  (when call-id
+    (unless dsh-emacs-render--resolved-tool-calls
+      (setq dsh-emacs-render--resolved-tool-calls
+            (make-hash-table :test 'equal)))
+    (puthash call-id t dsh-emacs-render--resolved-tool-calls)
+    (setq dsh-emacs-render--approval-row-anchors
+          (assoc-delete-all call-id dsh-emacs-render--approval-row-anchors))))
+
+(defun dsh-emacs-render--record-approval-anchor (call-id event-id settled)
+  "Anchor live approval card EVENT-ID so earlier output stays above it.
+A pending card with no rendered tool row anchors new live output, even
+without CALL-ID.  SETTLED marks a closed card kept only to place an
+unrendered row, which needs an unresolved CALL-ID.  Nested PTC sub-calls
+(`<parent>:ptc:<n>') have no top-level row, so their settled cards stop
+anchoring; while pending they still anchor earlier output."
+  (when event-id
+    ;; Event IDs identify cards.  Multiple cards can legitimately share a
+    ;; call ID, so replace only this card's previous entry before recording
+    ;; its current call-row relationship.
+    (setq dsh-emacs-render--approval-row-anchors
+          (cl-remove-if
+           (lambda (entry)
+             (equal event-id (plist-get (cdr entry) :event-id)))
+           dsh-emacs-render--approval-row-anchors))
+    (when (or (and (null call-id) (not settled))
+              (and call-id
+                   (not (dsh-emacs-render--tool-call-resolved-p call-id))
+                   (not (and settled (string-match-p ":ptc:" call-id)))))
+      (push (cons call-id (list :event-id event-id :settled settled))
+            dsh-emacs-render--approval-row-anchors))))
+
+(defun dsh-emacs-render--approval-anchor-insert-point (&optional settled-too)
+  "Return the earliest block start of a live approval card anchoring inserts.
+Pending cards awaiting a tool row or without a call ID count; SETTLED-TOO
+also counts cards that closed while still awaiting their tool row.  Drop
+anchors whose card is gone once the buffer is wide."
+  (let (points stale)
+    (dolist (entry dsh-emacs-render--approval-row-anchors)
+      (let* ((anchor (cdr entry))
+             (event-id (plist-get anchor :event-id))
+             (range (dsh-emacs-ui-find-block
+                     "approval" event-id)))
+        (cond
+         (range
+          (when (or settled-too (not (plist-get anchor :settled)))
+            (push (car range) points)))
+         ((not (buffer-narrowed-p))
+          (push event-id stale)))))
+    (when stale
+      (setq dsh-emacs-render--approval-row-anchors
+            (cl-remove-if
+             (lambda (entry)
+               (member (plist-get (cdr entry) :event-id) stale))
+             dsh-emacs-render--approval-row-anchors)))
+    (when points (apply #'min points))))
+
+(defun dsh-emacs-render--forget-approval-anchors ()
+  "Drop every approval row-order anchor at the end of a turn."
+  (setq dsh-emacs-render--approval-row-anchors nil))
+
+(defun dsh-emacs-render--input-insert-point (&optional raw)
+  "Return where a new live transcript block should be inserted, or nil.
+Do not move back one line: after the first reply that would point inside the
+previous assistant body and reverse the order of subsequent replies.
 
 When `dsh-emacs--history-insert-marker' is set, an older-history prepend is
 in progress and it wins: the batch must stack above the oldest block already
-in the buffer, not above the prompt.  Otherwise, when Composer chrome (Goal /
-Next Message) is shown above the input, its marker (`dsh-emacs--composer-top-marker')
-wins so streamed content stays above the chrome; then the live prompt marker
-is preferred; when it is missing or points into another buffer, the anchor is
-located again by the prompt face so messages can never be appended below the
-input area."
+in the buffer, not above the prompt.  Otherwise a pending live approval card
+anchors transcript inserts above itself so earlier output stays before the
+card.  RAW skips that approval anchor for bottom chrome and approval cards
+themselves.  When Composer chrome (Goal / Next Message) is shown above the
+input, its marker (`dsh-emacs--composer-top-marker') wins so streamed content
+stays above the chrome; then the live prompt marker is preferred; when it is
+missing or points into another buffer, the anchor is located again by the
+prompt face so messages can never be appended below the input area."
   (or
    ;; 0. Older-history prepend: stack above the loaded transcript.
    (when (and (boundp 'dsh-emacs--history-insert-marker)
@@ -972,7 +1055,12 @@ input area."
      (save-excursion
        (goto-char (marker-position dsh-emacs--history-insert-marker))
        (line-beginning-position)))
-   ;; 1. Composer chrome top: transcript must insert above it so the
+   ;; 1. Pending approval card: earlier follow output must land above it so
+   ;; the card stays below its tool call.  RAW skips this for bottom chrome
+   ;; and the approval cards themselves.
+   (unless raw
+     (dsh-emacs-render--approval-anchor-insert-point))
+   ;; 2. Composer chrome top: transcript must insert above it so the
    ;; chrome never separates from the editable input.
    (when (and (boundp 'dsh-emacs--composer-top-marker)
               (markerp dsh-emacs--composer-top-marker)
@@ -981,7 +1069,7 @@ input area."
      (save-excursion
        (goto-char (marker-position dsh-emacs--composer-top-marker))
        (line-beginning-position)))
-   ;; 2. Live marker pointing into the current buffer.
+   ;; 3. Live marker pointing into the current buffer.
    (let ((m (and (boundp 'dsh-emacs--input-marker)
                  (markerp dsh-emacs--input-marker)
                  dsh-emacs--input-marker)))
@@ -989,7 +1077,7 @@ input area."
        (save-excursion
          (goto-char (marker-position m))
          (line-beginning-position))))
-   ;; 3. Last prompt-face run: the anchor itself.
+   ;; 4. Last prompt-face run: the anchor itself.
    (when-let* ((anchor (dsh-emacs-render--input-anchor-pos)))
      (save-excursion
        (goto-char anchor)
@@ -1146,6 +1234,16 @@ one definition of \"this render belongs to a settled page, not to the live
 turn\" means the marker stays a positioning concern."
   (and (boundp 'dsh-emacs--history-page) dsh-emacs--history-page))
 
+(defun dsh-emacs-render--tool-row-insert-point ()
+  "Return the insertion position for a live tool, todo or plan row.
+Rows go above any live approval card still awaiting its own row, including
+a card that settled before the row arrived.  On an older-history page the
+history insertion point wins."
+  (if (dsh-emacs-render--history-page-p)
+      (dsh-emacs-render--input-insert-point t)
+    (or (dsh-emacs-render--approval-anchor-insert-point t)
+        (dsh-emacs-render--input-insert-point t))))
+
 (defvar-local dsh-emacs--markdown-timer nil
   "One-shot idle timer for this buffer's pending Markdown.")
 
@@ -1230,6 +1328,8 @@ takes it over.")
         dsh-emacs--streaming-thinking nil
         dsh-emacs--streamed-step nil
         dsh-emacs--tool-states (make-hash-table :test 'equal)
+        dsh-emacs-render--resolved-tool-calls (make-hash-table :test 'equal)
+        dsh-emacs-render--approval-row-anchors nil
         dsh-emacs-render--approval-audits nil
         dsh-emacs--command-blocks (make-hash-table :test 'equal)
         dsh-emacs--pending-command nil
@@ -2623,7 +2723,7 @@ spread the rows apart (each todo is one line)."
 Like a tool card, each `todo_write' snapshot gets its own collapsible row in
 the transcript; a nil/empty LIST or `dsh-emacs-show-todos' nil renders nothing."
   (when (and dsh-emacs-show-todos list (car list))
-    (let* ((insert-point (dsh-emacs-render--input-insert-point))
+    (let* ((insert-point (dsh-emacs-render--tool-row-insert-point))
            (summary-only dsh-emacs-todo-summary-only)
            (sum (dsh-emacs-render--todo-summary list))
            (body (unless summary-only (dsh-emacs-render--todo-body list)))
@@ -2831,7 +2931,9 @@ Freeze the last displayed details when a live card closes."
         :non-foldable (if active t (seq-empty-p body))
         :padding-above (and active (not (eq dsh-emacs-render-style 'simple))))
        :reset-fold just-closed
-       :insert-before (dsh-emacs-render--input-insert-point))
+       :insert-before (dsh-emacs-render--input-insert-point t))
+      (unless history
+        (dsh-emacs-render--record-approval-anchor call-id id (not active)))
       command)))
 
 (defun dsh-emacs-render--approval-audit-merge (request prior)
@@ -2913,7 +3015,7 @@ previously recorded fields."
       :label-left link :label-right (or status "Open plan")
       :body detail :style 'minimal :non-foldable t)
      :create-new (null status) :expanded t
-     :insert-before (dsh-emacs-render--input-insert-point))))
+     :insert-before (dsh-emacs-render--tool-row-insert-point))))
 
 (defun dsh-emacs-render--pending-tool-body
     (variant name args body-text questions)
@@ -2924,6 +3026,17 @@ previously recorded fields."
         ((member variant '("write" "edit"))
          (or (dsh-emacs-render--diff-card-body name args nil 'pending) body-text))
         (t body-text)))
+
+(defun dsh-emacs-render--refresh-approvals-for-call (call-id)
+  "Re-render queued live approval cards for CALL-ID after its row rendered.
+Only queued cards refresh: a card that settled earlier keeps its frozen
+body.  The row now supplies the command facts the active card lacked."
+  (when call-id
+    (dolist (frame (bound-and-true-p dsh-emacs--approval-queue))
+      (when (and (eq (plist-get frame :chat) (current-buffer))
+                 (equal call-id (dsh-protocol-approval-request-call-id
+                                 (plist-get frame :request))))
+        (dsh-emacs-render-approval frame)))))
 
 (defun dsh-emacs-render-tool-call (event)
   "Render a `tool/call' EVENT and return its seq, or nil when hidden.
@@ -2937,13 +3050,21 @@ Todo snapshots still apply when ordinary tool cards are hidden."
     (cond
      (plan-text
       (dsh-emacs-render--plan-card call-id plan-text)
+      (dsh-emacs-render--resolve-tool-row call-id)
+      (dsh-emacs-render--refresh-approvals-for-call call-id)
       seq)
      ((equal name "todo_write")
       (setq dsh-emacs--todo-list (dsh-protocol-todos--from-alist args))
       (dsh-emacs-render--todo-row dsh-emacs--todo-list
                                   (or call-id (format "seq-%s" seq)))
+      (dsh-emacs-render--resolve-tool-row call-id)
+      (dsh-emacs-render--refresh-approvals-for-call call-id)
       seq)
-     ((not dsh-emacs-show-tool-calls) nil)
+     ((not dsh-emacs-show-tool-calls)
+      ;; No row will arrive for this call; release any waiting approval
+      ;; anchor so later rows append normally below the card.
+      (dsh-emacs-render--resolve-tool-row call-id)
+      nil)
      (t
       (let* ((variant-info (dsh-emacs-render--tool-variant name))
              (variant (car variant-info))
@@ -2967,7 +3088,7 @@ Todo snapshots still apply when ordinary tool cards are hidden."
               (apply-partially #'dsh-emacs-render--pending-tool-body
                                variant name args body-text ask-questions))
              (ns (dsh-emacs-render--make-namespace))
-             (insert-point (dsh-emacs-render--input-insert-point))
+             (insert-point (dsh-emacs-render--tool-row-insert-point))
              (ts (dsh-emacs-render--event-time event))
              (label-left (concat icon " "
                                  (propertize title
@@ -2997,13 +3118,10 @@ Todo snapshots still apply when ordinary tool cards are hidden."
          :expanded dsh-emacs-tool-expand-by-default
          :insert-before insert-point)
         ;; The host stream can deliver a permission request before the
-        ;; session stream supplies its command.
-        (when call-id
-          (dolist (frame (bound-and-true-p dsh-emacs--approval-queue))
-            (when (and (eq (plist-get frame :chat) (current-buffer))
-                       (equal call-id (dsh-protocol-approval-request-call-id
-                                       (plist-get frame :request))))
-              (dsh-emacs-render-approval frame)))))
+        ;; session stream supplies its command; now that the row exists,
+        ;; release the anchor and refresh matching queued cards.
+        (dsh-emacs-render--resolve-tool-row call-id)
+        (dsh-emacs-render--refresh-approvals-for-call call-id))
       seq))))
 
 ;;; ---------------------------------------------------------------------------
@@ -4623,6 +4741,7 @@ where the backend supports notification actions: D-Bus on GNU/Linux, or
 (defun dsh-emacs-render-turn-end (event)
   "Close the transcript for a turn ending in EVENT and show any failure."
   (dsh-emacs-render--flush-stream nil t)
+  (dsh-emacs-render--forget-approval-anchors)
   (let* ((execution (dsh-protocol--struct
                      #'dsh-protocol-execution-event-p
                      #'dsh-protocol-execution-event--from-alist event))

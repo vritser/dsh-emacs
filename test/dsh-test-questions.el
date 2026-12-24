@@ -1737,7 +1737,13 @@
       (dsh-emacs-render-tool-call
        (dsh-emacs-test--tool-call-event 1 "call" "bash" "{\"command\":\"pwd\"}"))
       (dsh-emacs-render--trim-buffer)
-      (pcase-let ((`(,start . ,end) (dsh-emacs-ui-find-block "approval" "id")))
+      (pcase-let
+          ((`(,start . ,end) (dsh-emacs-ui-find-block "approval" "id"))
+           (`(,tool-start . ,_)
+            (dsh-emacs-ui-find-block
+             (plist-get (dsh-emacs-render--tool-state "call") :ns)
+             (dsh-emacs-render--tool-call-block-id "call"))))
+        (should (< tool-start start))
         (should (string-match-p (regexp-quote "$ pwd")
                                 (buffer-substring-no-properties start end)))
         (should (eq (get-text-property
@@ -1745,6 +1751,261 @@
                      'face)
                     'dsh-emacs-tool-bash-prompt-face))
         (should (equal (button-label (next-button start)) "[Allow once]"))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-waits-below-earlier-rows ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "id" "s"
+       '((toolName . "bash") (reason . "why") (callId . "call-a")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        1 "call-b" "bash" "{\"command\":\"pwd\"}"))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        2 "call-a" "bash" "{\"command\":\"ls\"}"))
+      (let ((row-start
+             (lambda (call-id)
+               (car (dsh-emacs-ui-find-block
+                     (plist-get (dsh-emacs-render--tool-state call-id) :ns)
+                     (dsh-emacs-render--tool-call-block-id call-id))))))
+        (should (< (funcall row-start "call-b")
+                   (funcall row-start "call-a")
+                   (car (dsh-emacs-ui-find-block "approval" "id"))))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-same-call-keeps-all-anchors ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil))
+      (dsh-emacs--approval-requested
+       (current-buffer) "approval-a" "s"
+       '((toolName . "bash") (reason . "first") (callId . "same-call")))
+      (dsh-emacs--approval-requested
+       (current-buffer) "approval-b" "s"
+       '((toolName . "bash") (reason . "second") (callId . "same-call")))
+      (dsh-emacs-render-info "Notice" "detail" "notice")
+      (let ((notice (save-excursion
+                      (goto-char (point-min))
+                      (search-forward "Notice")
+                      (match-beginning 0)))
+            (card-a (dsh-emacs-ui-find-block "approval" "approval-a"))
+            (card-b (dsh-emacs-ui-find-block "approval" "approval-b")))
+        (should notice)
+        (should card-a)
+        (should card-b)
+        (should (< notice (car card-a)))
+        (should (< notice (car card-b)))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-row-above-settled-card ()
+  :tags '(dsh-unit)
+  (dolist (state '(approved rejected cancelled expired sending failed))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (let ((dsh-emacs--approval-queue nil)
+            (dsh-emacs-enable-notifications nil)
+            (dsh-emacs-show-tool-calls t))
+        (dsh-emacs--approval-requested
+         (current-buffer) "id" "s"
+         '((toolName . "bash") (reason . "why") (callId . "call-a")))
+        (dsh-emacs--approval-update (dsh-emacs--approval-find "id") state)
+        (dsh-emacs-render-tool-call
+         (dsh-emacs-test--tool-call-event
+          1 "call-a" "bash" "{\"command\":\"ls\"}"))
+        (let ((row (dsh-emacs-ui-find-block
+                    (plist-get (dsh-emacs-render--tool-state "call-a") :ns)
+                    (dsh-emacs-render--tool-call-block-id "call-a")))
+              (card (dsh-emacs-ui-find-block "approval" "id")))
+          (ert-info ((format "state=%s" state))
+            (should row)
+            (should card)
+            (should (< (car row) (car card)))))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-orders-todo-and-plan-rows ()
+  :tags '(dsh-unit)
+  ;; An earlier todo row in the follow backlog lands above the waiting card.
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t)
+          (dsh-emacs-show-todos t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "id" "s"
+       '((toolName . "bash") (reason . "why") (callId . "call-a")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        1 "call-todo" "todo_write"
+        "{\"todos\":[{\"content\":\"step\",\"status\":\"pending\"}]}"))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        2 "call-a" "bash" "{\"command\":\"ls\"}"))
+      (let ((todo (dsh-emacs-ui-find-block dsh-emacs--todo-namespace "call-todo"))
+            (row (dsh-emacs-ui-find-block
+                  (plist-get (dsh-emacs-render--tool-state "call-a") :ns)
+                  (dsh-emacs-render--tool-call-block-id "call-a")))
+            (card (dsh-emacs-ui-find-block "approval" "id")))
+        (should todo)
+        (should row)
+        (should card)
+        (should (< (car todo) (car row) (car card))))))
+  ;; An approval requested for todo_write itself gets its todo row first;
+  ;; once that row exists, later rows append below the card.
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t)
+          (dsh-emacs-show-todos t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "todo-id" "s"
+       '((toolName . "todo_write") (reason . "why") (callId . "call-todo")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        1 "call-todo" "todo_write"
+        "{\"todos\":[{\"content\":\"step\",\"status\":\"pending\"}]}"))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        2 "call-b" "bash" "{\"command\":\"pwd\"}"))
+      (let ((todo (dsh-emacs-ui-find-block dsh-emacs--todo-namespace "call-todo"))
+            (card (dsh-emacs-ui-find-block "approval" "todo-id"))
+            (row-b (dsh-emacs-ui-find-block
+                    (plist-get (dsh-emacs-render--tool-state "call-b") :ns)
+                    (dsh-emacs-render--tool-call-block-id "call-b"))))
+        (should todo)
+        (should card)
+        (should row-b)
+        (should (< (car todo) (car card) (car row-b))))))
+  ;; exit_plan_mode renders a plan card through its own row path.
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "plan-id" "s"
+       '((toolName . "exit_plan_mode") (reason . "why") (callId . "call-plan")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        1 "call-plan" "exit_plan_mode" "{\"plan\":\"# Plan\\n\\nDo things\"}"))
+      (let ((row (dsh-emacs-ui-find-block
+                  (plist-get (dsh-emacs-render--tool-state "call-plan") :ns)
+                  (dsh-emacs-render--tool-call-block-id "call-plan")))
+            (card (dsh-emacs-ui-find-block "approval" "plan-id")))
+        (should row)
+        (should card)
+        (should (< (car row) (car card)))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-stays-below-earlier-info ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "id" "s"
+       '((toolName . "bash") (reason . "why") (callId . "call-a")))
+      (let ((info (dsh-emacs-render-info "Notice" "detail" "info-1")))
+        (dsh-emacs-render-tool-call
+         (dsh-emacs-test--tool-call-event
+          1 "call-a" "bash" "{\"command\":\"ls\"}"))
+        (let ((row (dsh-emacs-ui-find-block
+                    (plist-get (dsh-emacs-render--tool-state "call-a") :ns)
+                    (dsh-emacs-render--tool-call-block-id "call-a")))
+              (card (dsh-emacs-ui-find-block "approval" "id")))
+          (should info)
+          (should row)
+          (should card)
+          (should (< (car info) (car row) (car card))))))))
+
+(ert-deftest dsh-emacs-test-questions-approval-hidden-and-ptc-release-anchor ()
+  :tags '(dsh-unit)
+  ;; A hidden call never renders a row; re-enabling rows must not jump above
+  ;; the still-pending approval card.
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "hidden-id" "s"
+       '((toolName . "bash") (reason . "why") (callId . "call-hidden")))
+      (let ((dsh-emacs-show-tool-calls nil))
+        (dsh-emacs-render-tool-call
+         (dsh-emacs-test--tool-call-event
+          1 "call-hidden" "bash" "{\"command\":\"ls\"}")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        2 "call-b" "bash" "{\"command\":\"pwd\"}"))
+      (let ((card (dsh-emacs-ui-find-block "approval" "hidden-id"))
+            (row-b (dsh-emacs-ui-find-block
+                    (plist-get (dsh-emacs-render--tool-state "call-b") :ns)
+                    (dsh-emacs-render--tool-call-block-id "call-b"))))
+        (should card)
+        (should row-b)
+        (should (< (car card) (car row-b))))))
+  ;; A nested PTC sub-call approval has no top-level row: it anchors an
+  ;; earlier outer row while pending, then stops anchoring once settled.
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "ptc-id" "s"
+       '((toolName . "bash") (reason . "why") (callId . "call-root:ptc:1")))
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        1 "call-root" "bash" "{\"command\":\"echo root\"}"))
+      (dsh-emacs--approval-update (dsh-emacs--approval-find "ptc-id") 'approved)
+      (dsh-emacs-render-tool-call
+       (dsh-emacs-test--tool-call-event
+        2 "call-b" "bash" "{\"command\":\"pwd\"}"))
+      (let ((outer (dsh-emacs-ui-find-block
+                    (plist-get (dsh-emacs-render--tool-state "call-root") :ns)
+                    (dsh-emacs-render--tool-call-block-id "call-root")))
+            (card (dsh-emacs-ui-find-block "approval" "ptc-id"))
+            (row-b (dsh-emacs-ui-find-block
+                    (plist-get (dsh-emacs-render--tool-state "call-b") :ns)
+                    (dsh-emacs-render--tool-call-block-id "call-b"))))
+        (should outer)
+        (should card)
+        (should row-b)
+        (should (< (car outer) (car card) (car row-b)))))))
+
+
+(ert-deftest dsh-emacs-test-questions-approval-without-call-id-anchors-live-output ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--approval-queue nil)
+          (dsh-emacs-enable-notifications nil)
+          (dsh-emacs-show-tool-calls t))
+      (dsh-emacs--approval-requested
+       (current-buffer) "id" "s"
+       '((toolName . "bash") (reason . "why")))
+      (dsh-emacs-render-info "Notice" "detail" "info-1")
+      (let ((card (dsh-emacs-ui-find-block "approval" "id")))
+        (should card)
+        (should (save-excursion
+                  (goto-char (point-min))
+                  (search-forward "Notice" (car card) t))))
+      (dsh-emacs--approval-update (dsh-emacs--approval-find "id") 'approved)
+      (dsh-emacs-render-info "Later" "detail" "info-2")
+      (let ((card (dsh-emacs-ui-find-block "approval" "id"))
+            (later (save-excursion
+                     (goto-char (point-min))
+                     (search-forward "Later")
+                     (match-beginning 0))))
+        (should card)
+        (should later)
+        (should (< (cdr card) later))))))
 
 (ert-deftest dsh-emacs-test-questions-approval-retry-withdraw-and-reconnect ()
   :tags '(dsh-unit)

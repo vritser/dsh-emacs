@@ -1092,9 +1092,20 @@ Its `:state` is `pending`, `sending` or `failed` until the delivery retires.
 Only `pending` and `failed` accept a decision. Historical cards use the same
 renderer with source `history` and an audit ID. They never enter the queue.
 The renderer keys each live fragment by event ID and keeps it open while pending,
-updating command details if the tool call arrives later. Buttons carry the
-delivery identity so an obsolete callback cannot settle a replacement
-with the same ID.
+updating command details if the tool call arrives later. A live request
+delivered before its tool row stays at the input. While a pending card
+still awaits its tool row, new live transcript blocks — ordinary, todo and
+plan tool rows as well as assistant and info output — are inserted above it,
+preserving session-stream row order. A request without a `callId` has no row
+to await; its pending card anchors the same way by event ID until settled.
+A card awaiting its call row also keeps anchoring later live
+tool/todo/plan rows above it after it settles, so a card that settles before
+its row still ends up below that row; the row's call-id releases the anchor
+even when the call is hidden or rendered as a todo/plan card. Pending nested
+PTC sub-call approvals anchor earlier output too, but they have no top-level
+row and stop anchoring once settled; turn end clears remaining anchors.
+Buttons carry the delivery identity so an obsolete callback cannot settle a
+replacement with the same ID.
 A pending send disables the actions until acknowledgement. Errors restore
 them for manual retry. The session list derives its marker from these records
 independently of reading reminders. Closing a chat clears its buffer

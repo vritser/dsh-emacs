@@ -203,6 +203,12 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Show permission cards below their tool calls.** Earlier live output,
+  including todo/plan rows, is inserted above a pending approval card that
+  has no rendered tool row yet; a request without a `callId` anchors the same
+  way until settled. A card that is answered or expires before its row
+  arrives still remains below that call.
+
 - **Show a running slash command once.** The pending row now hands over to
   the live `command/run` event before `commands/execute` replies, so a slow
   command such as `/compact` no longer appears as two pending rows.
