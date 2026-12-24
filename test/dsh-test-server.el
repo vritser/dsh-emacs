@@ -4,6 +4,17 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-server-plain-get-preserves-buffer-endpoint ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-base-url "http://default.example:3000"))
+    (with-temp-buffer
+      (setq-local dsh-emacs-base-url "http://local.example:4000")
+      (cl-letf (((symbol-function 'open-network-stream)
+                 (lambda (_name _buffer host port &rest _)
+                   (throw 'endpoint (list host port)))))
+        (should (equal (catch 'endpoint (dsh-emacs--server-get-plain))
+                       '("local.example" 4000)))))))
+
 (ert-deftest dsh-emacs-test-server-stop-invalidates-pending-readiness ()
   :tags '(dsh-unit)
   (dolist (code '(200 303 401 nil))
@@ -882,7 +893,7 @@
         (noninteractive nil))
     (cl-letf (((symbol-function 'dsh-emacs--server-probe-https)
                (lambda () t))
-              ((symbol-function 'dsh-emacs--server-probe-plain)
+              ((symbol-function 'dsh-emacs--server-get-plain)
                (lambda () (error "plain probe must not run for https"))))
       (ert-info ((format "%s" "server-probe-https-dispatch"))
         (should (dsh-emacs--server-probe))))))
@@ -890,13 +901,21 @@
 (ert-deftest dsh-emacs-test-server-server-probe-http-dispatch ()
   :tags '(dsh-unit)
   (let ((dsh-emacs-base-url "http://probe.example:3080")
-        (noninteractive nil))
+        (noninteractive nil)
+        status)
     (cl-letf (((symbol-function 'dsh-emacs--server-probe-https)
                (lambda () (error "https probe must not run for http")))
-              ((symbol-function 'dsh-emacs--server-probe-plain)
-               (lambda () t)))
-      (ert-info ((format "%s" "server-probe-http-dispatch"))
-        (should (dsh-emacs--server-probe))))))
+              ((symbol-function 'dsh-emacs--server-get-plain)
+               (lambda () status)))
+      (setq status "200")
+      (should (dsh-emacs--server-probe))
+      (should-not (dsh-emacs--server-auth-required-p))
+      (setq status "401")
+      (should (dsh-emacs--server-probe))
+      (should (dsh-emacs--server-auth-required-p))
+      (setq status "503")
+      (should-not (dsh-emacs--server-probe))
+      (should-not (dsh-emacs--server-auth-required-p)))))
 
 ;; --- Test 84h: https probe has a bounded timeout; empty return keeps the buffer ---
 ;;
@@ -1231,18 +1250,27 @@
 
 ;; --- Test 93d: token → cookie exchange parses Set-Cookie and caches it, no
 ;; repeated mint ---
-;; exchange goes through `dsh-emacs--server-auth-exchange-plain' (raw TCP): dsh's
+;; The plain HTTP exchange uses a raw TCP connection.  A typical
 ;; successful exchange is 303 + Set-Cookie, so the first 303's headers must be
 ;; read and redirects must not be followed (url-retrieve follows to / and drops
 ;; the header). The unit test feeds a real 303 response through a mock socket.
 (ert-deftest dsh-emacs-test-server-auth-raw-exchange-hits-token-query ()
   :tags '(dsh-unit)
   (let ((dsh-emacs-base-url "http://alice:secret@127.0.0.1:3080")
-        (filter nil)
-        (sent nil)
-        (cookie-header "Set-Cookie: dsh-auth-HASH=eyJ2MSJ9.sig; Path=/\r\n"))
+        (read-all (symbol-function 'buffer-string))
+        (copies 0)
+        (chunks '("HTTP/1.1 303 See Other\r\nLocation: /\r\n"
+                  "Set-Cookie: proxy-route=backend-1; Path=/\r\n"
+                  "Set-Cookie: dsh-auth-HASH=eyJ2MSJ9.sig; Path=/\r" "\n\r" "\n"))
+        response filter sent)
     (cl-letf (((symbol-function 'open-network-stream)
-               (lambda (&rest _) 'fake-sock))
+               (lambda (_name buffer &rest _)
+                 (setq response buffer)
+                 'fake-sock))
+              ((symbol-function 'buffer-string)
+               (lambda ()
+                 (when (eq response (current-buffer)) (cl-incf copies))
+                 (funcall read-all)))
               ((symbol-function 'set-process-query-on-exit-flag)
                (lambda (&rest _) nil))
               ((symbol-function 'set-process-filter)
@@ -1251,14 +1279,10 @@
                (lambda (_proc string) (setq sent string)))
               ((symbol-function 'accept-process-output)
                (lambda (&rest _)
-                 (funcall filter 'fake-sock
-                          (concat "HTTP/1.1 303 See Other\r\nLocation: /\r\n"
-                                  "Set-Cookie: proxy-route=backend-1; Path=/\r\n"
-                                  cookie-header "\r\n"))))
+                 (funcall filter 'fake-sock (or (pop chunks) (error "Extra poll")))))
               ((symbol-function 'process-live-p) (lambda (&rest _) t))
               ((symbol-function 'delete-process) (lambda (&rest _) nil)))
-      (let ((cookie (dsh-emacs--server-auth-exchange-plain
-                     "http://127.0.0.1:3080/?token=TokD")))
+      (let ((cookie (dsh-emacs--server-auth-exchange dsh-emacs-base-url "TokD")))
         (ert-info ((format "%s" "auth-raw-exchange-hits-token-query"))
           (should (string-match-p "GET /\\?token=TokD HTTP/1.0" sent)))
         (ert-info ((format "%s" "auth-raw-exchange-carries-configured-basic-auth"))
@@ -1268,10 +1292,12 @@
                    sent)))
         (ert-info ((format "%s" "auth-raw-exchange-parses-303-set-cookie"))
           (should (equal "dsh-auth-HASH=eyJ2MSJ9.sig" cookie))))
-      (setq cookie-header "")
-      (ert-info ((format "%s" "auth-raw-exchange-rejects-unrelated-cookie"))
-        (should (null (dsh-emacs--server-auth-exchange-plain
-                       "http://127.0.0.1:3080/?token=TokD")))))))
+      (should-not (buffer-live-p response))
+      (setq chunks '("HTTP/1.0 303 See Other\nSet-Cookie: proxy-route=other\n"
+                     "\nSet-Cookie: dsh-auth-HASH=body\n"))
+      (should-not (dsh-emacs--server-auth-exchange dsh-emacs-base-url "TokD"))
+      (should-not (buffer-live-p response))
+      (should (zerop copies)))))
 
 ;; --- Test 93d2: for an https base the token exchange goes through url-retrieve
 ;; and parses the 303 Set-Cookie ---
@@ -1568,7 +1594,7 @@ received, RESULT is FN's return value."
       (pcase-let ((`(,probe-request . ,probe-alive)
                    (raw-socket-server
                     "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
-                    #'dsh-emacs--server-probe-plain)))
+                    #'dsh-emacs--server-probe)))
         (ert-info ((format "%s" "raw-probe-request-keeps-crlf-under-dos-coding"))
           (should (string-match-p "GET / HTTP/1.0\r\nHost: 127\\.0\\.0\\.1:[0-9]+\r\n\r\n"
                                   probe-request))
@@ -1578,7 +1604,7 @@ received, RESULT is FN's return value."
       (pcase-let ((`(,auth-request . ,auth-required)
                    (raw-socket-server
                     "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n"
-                    #'dsh-emacs--server-auth-required-plain)))
+                    #'dsh-emacs--server-auth-required-p)))
         (ert-info ((format "%s" "raw-auth-probe-request-keeps-crlf-under-dos-coding"))
           (should (not (string-match-p "\r\r\n" auth-request))))
         (ert-info ((format "%s" "raw-auth-probe-detects-401-under-dos-coding"))
@@ -1589,8 +1615,8 @@ received, RESULT is FN's return value."
                             "Set-Cookie: dsh-auth-HASH=v1.body.sig; Path=/; HttpOnly\r\n"
                             "\r\n")
                     (lambda ()
-                      (dsh-emacs--server-auth-exchange-plain
-                       (concat dsh-emacs-base-url "/?token=TokDos"))))))
+                      (dsh-emacs--server-auth-exchange
+                       dsh-emacs-base-url "TokDos")))))
         (ert-info ((format "%s" "raw-exchange-request-keeps-crlf-under-dos-coding"))
           (should (string-match-p "GET /\\?token=TokDos HTTP/1.0" exchange-request))
           (should (not (string-match-p "\r\r\n" exchange-request))))

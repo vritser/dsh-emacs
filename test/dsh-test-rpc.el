@@ -17,10 +17,7 @@
                (dsh-emacs--server-process nil)
                (dsh-emacs--server-alive-check nil)
                (dsh-emacs--server-auth-cookie "same-cookie")
-               (dsh-emacs--command-fetch-inflight nil)
-               (dsh-emacs--command-fetch-stamps nil)
-               (dsh-emacs--skill-fetch-inflight nil)
-               (dsh-emacs--skill-fetch-stamps nil)
+               (dsh-emacs-catalog--requests nil)
                (response (generate-new-buffer " *dsh-stopped-response*"))
                (calls 0) (sent 0) received result)
           (unwind-protect
@@ -58,8 +55,7 @@
                                 (should-error
                                  (dsh-emacs-skill-catalog-fetch "old-session")
                                  :type 'user-error)
-                                (should-not dsh-emacs--command-fetch-inflight)
-                                (should-not dsh-emacs--skill-fetch-inflight)))
+                                (should-not dsh-emacs-catalog--requests)))
                     (if (eq kind 'upload)
                         (dsh-emacs--http-post
                          "http://old.example/upload" "application/octet-stream"

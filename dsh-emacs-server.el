@@ -40,6 +40,7 @@
 (require 'url)
 (require 'url-parse)
 (require 'dsh-emacs-protocol)
+(require 'dsh-emacs-directory)
 
 (declare-function dsh-emacs-ui-navigate "dsh-emacs-ui"
                   (departure function &rest arguments))
@@ -155,7 +156,6 @@ cannot start requests or readiness work on behalf of a newer attempt.")
 (declare-function dsh-emacs--connection-preflight "dsh-emacs" (buffers))
 (declare-function dsh-emacs--connection-cleanup "dsh-emacs" ())
 (declare-function dsh-emacs--connection-initialize "dsh-emacs" (callback))
-(defvar dsh-emacs--sessions)
 (defvar dsh-emacs-events--host-ready)
 (defvar dsh-emacs-events--host-process)
 
@@ -205,6 +205,29 @@ cannot start requests or readiness work on behalf of a newer attempt.")
            :error dsh-emacs--connection-error
            :cleanup-needed dsh-emacs--connection-cleanup-needed))))
 
+(defvar dsh-emacs--current-session nil
+  "Last opened session ID, used outside chats and pending drafts.")
+
+(defvar-local dsh-emacs--buffer-session nil
+  "The chat's own session ID for event routing and interactive commands.")
+;; Opening a session sets its identity before entering the major mode.
+(put 'dsh-emacs--buffer-session 'permanent-local t)
+
+(defun dsh-emacs--active-session-id ()
+  "Resolve the command target after checking connection ownership.
+Use the chat's own ID before the last opened session.  Pending drafts
+have no target until the host accepts them."
+  (unless (derived-mode-p 'dsh-emacs-draft-mode)
+    (dsh-emacs--server-capture-owner)
+    (or dsh-emacs--buffer-session dsh-emacs--current-session)))
+
+(defun dsh-emacs-current-session ()
+  "Return this buffer's active session id, or the last selected id.
+Return nil for an unconnected client or a pending draft.  Retired buffer
+contexts signal `user-error'; this accessor never starts network work."
+  (unless (memq dsh-emacs--connection-status '(disconnected disconnecting failed))
+    (dsh-emacs--active-session-id)))
+
 (defun dsh-emacs-session-snapshot ()
   "Return an independent local session directory without network access."
   (dsh-emacs--connection-copy
@@ -214,9 +237,8 @@ cannot start requests or readiness work on behalf of a newer attempt.")
                         dsh-emacs--sessions)
          :error dsh-emacs--connection-error)))
 
-(declare-function dsh-emacs-subagent--value "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--cell "dsh-emacs-subagent" (id key))
-(declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
+
 (defun dsh-emacs-session-exists-p (session-id &optional address)
   "Whether SESSION-ID exists in the ready local directory.
 ADDRESS is a `dsh-protocol-subagent-address' for a child directory.
@@ -227,7 +249,7 @@ Signal `dsh-emacs-session-state-unavailable' when the directory is unknown."
                   dsh-emacs--connection-session-status)))
   (if address
       (let* ((parent (dsh-protocol-subagent-address-parent address))
-             (cell (dsh-emacs-subagent--cell parent 'subagentCatalog))
+             (cell (dsh-emacs-subagent--cell parent 'catalog))
              (catalog (and cell (dsh-protocol-subagent-cell-value cell))))
         (unless (and cell (dsh-protocol-subagent-cell-present cell))
           (signal 'dsh-emacs-session-state-unavailable
@@ -302,11 +324,11 @@ HTTP Host header needs."
     (cons (or (url-host parsed) "127.0.0.1")
           (or (url-port parsed) 80))))
 
-(defun dsh-emacs--server-host-name ()
-  "Return the base URL's host without IPv6 brackets (\"::1\" for \"[::1]\").
+(defun dsh-emacs--server-host-name (&optional host)
+  "Return HOST or the base URL's host without IPv6 brackets.
 For sockets (`open-network-stream') and host comparisons: the bracket form
 is valid only inside URLs / Host headers, not as an address to resolve."
-  (let ((host (car (dsh-emacs--server-host-port))))
+  (let ((host (or host (car (dsh-emacs--server-host-port)))))
     (if (and (> (length host) 2)
              (eq (aref host 0) ?\[)
              (eq (aref host (1- (length host))) ?\]))
@@ -343,7 +365,8 @@ unparseable URL, resolution failure, or a wedged socket all read as
     (if (equal (url-type (url-generic-parse-url (dsh-emacs--server-base-url)))
                "https")
         (dsh-emacs--server-probe-https)
-      (dsh-emacs--server-probe-plain))))
+      (pcase (dsh-emacs--server-get-plain)
+        ((or "200" "401") t)))))
 
 (defun dsh-emacs--server-probe-https ()
   "Probe an `https' base URL via `url-retrieve' (TLS path).
@@ -366,60 +389,55 @@ server is alive; it must not ask for Basic credentials."
                 (or (equal code "200") (equal code "401")))))
         (kill-buffer buf)))))
 
-(defun dsh-emacs--server-probe-plain ()
-  "Probe a plain-http base URL with a raw TCP `GET /' (no URL machinery)."
-  (let* ((host-port (dsh-emacs--server-host-port))
-         (host (dsh-emacs--server-host-name))
-         ;; Host header needs the bracket form for IPv6 ("[::1]:3080"),
-         ;; the socket address must not have them ("::1").
-         (host-header (car host-port))
-         (port (cdr host-port))
-         (auth (dsh-emacs-server--basic-auth-header))
-         (buf (generate-new-buffer " *dsh-server-probe*"))
-         (result nil))
-    (unwind-protect
-        ;; A raw HTTP request must reach the wire byte-for-byte: `:coding
-        ;; 'binary' pins both directions so the ambient
-        ;; `default-process-coding-system' cannot re-encode it.  On Windows its
-        ;; ENCODING cdr is a `-dos' coding system (`locale-coding-system'
-        ;; carries DOS line endings), which rewrites every `\n' written to a
-        ;; process as `\r\n' and so turns the request's `\r\n' into `\r\r\n';
-        ;; dsh's HTTP parser then answers 400 Bad Request, the probe only
-        ;; accepts 200/401, and a live server reads as down (empty
-        ;; `*dsh-sessions*', `new-session' timing out with "did not become
-        ;; ready").  Same byte-exactness requirement as the WebSocket sockets
-        ;; in `dsh-emacs-events.el'.
-        (let ((proc (open-network-stream "dsh-server-probe" buf
-                                         host port :type 'plain :coding 'binary)))
-          (set-process-query-on-exit-flag proc nil)
-          (set-process-filter
-           proc (lambda (_proc string)
-                  (with-current-buffer buf
-                    (goto-char (point-max))
-                    (insert string))))
-          (process-send-string
-           proc (concat (format "GET / HTTP/1.0\r\nHost: %s:%d\r\n"
-                                host-header port)
-                        (if auth
-                            (format "%s: %s\r\n" (car auth) (cdr auth))
-                          "")
-                        "\r\n"))
-          (let ((deadline (+ (float-time) 2.0)))
-            (while (and (process-live-p proc)
-                        (with-current-buffer buf
-                          (not (string-match-p "\r?\n" (buffer-string))))
-                        (< (float-time) deadline))
-              (accept-process-output proc 0.2)))
+(defun dsh-emacs--server-get-plain (&optional exchange-path)
+  "Return the HTTP status of a raw GET / without following redirects.
+With EXCHANGE-PATH, GET that path and return the first response's dsh
+cookie instead.  Probes need only the status line and wait two seconds.
+The token exchange waits up to three seconds for complete headers."
+  (pcase-let* ((`(,host . ,port) (dsh-emacs--server-host-port))
+               (auth (dsh-emacs-server--basic-auth-header))
+               (separator (if exchange-path "\r?\n\r?\n" "\n")))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      ;; Binary coding preserves literal CRLF even under a DOS default.
+      ;; Keep IPv6 brackets for Host but drop them for the socket address.
+      (let ((buffer (current-buffer))
+            (proc (open-network-stream "dsh-http" (current-buffer)
+                                       (dsh-emacs--server-host-name host) port
+                                       :type 'plain :coding 'binary))
+            complete)
+        (unwind-protect
+            (progn
+              (set-process-query-on-exit-flag proc nil)
+              (set-process-filter
+               proc (lambda (_proc chunk)
+                      (with-current-buffer buffer
+                        ;; A split CRLF CRLF can leave at most three bytes
+                        ;; of the separator in the previous chunk.
+                        (unless complete
+                          (let ((from (max (point-min) (- (point-max) 3))))
+                            (goto-char (point-max))
+                            (insert chunk)
+                            (goto-char from)
+                            (setq complete
+                                  (re-search-forward separator nil t)))))))
+              (process-send-string
+               proc (concat (format "GET %s HTTP/1.0\r\nHost: %s:%d\r\n"
+                                    (or exchange-path "/") host port)
+                            (when auth
+                              (format "%s: %s\r\n" (car auth) (cdr auth)))
+                            "\r\n"))
+              (let ((deadline (+ (float-time) (if exchange-path 3.0 2.0))))
+                (while (and (not complete) (process-live-p proc)
+                            (< (float-time) deadline))
+                  (accept-process-output proc (if exchange-path 0.1 0.2))))
+              (goto-char (point-min))
+              (if exchange-path
+                  (dsh-emacs--server-auth-response-cookie)
+                (when (looking-at "HTTP/1\\.[01] \\([0-9]+\\)")
+                  (match-string 1))))
           (when (process-live-p proc)
-            (delete-process proc))
-          (with-current-buffer buf
-            (when (string-match "^HTTP/1\\.[01] \\([0-9]+\\)"
-                                (buffer-string))
-              (let ((code (match-string 1 (buffer-string))))
-                (setq result (or (equal code "200")
-                                 (equal code "401")))))))
-      (kill-buffer buf))
-    result))
+            (delete-process proc)))))))
 
 (defun dsh-emacs--server-alive-p ()
   "Return non-nil when the dsh server answers at the base URL.
@@ -661,7 +679,7 @@ must start with `dsh-auth-', so proxy cookies and body text are ignored."
     (when (re-search-forward
            "^Set-Cookie:[ \t]*\\(dsh-auth-[_A-Za-z0-9-]+=[^;\r\n]+\\)"
            headers-end t)
-      (match-string 1))))
+      (match-string-no-properties 1))))
 
 (defun dsh-emacs--server-auth-discard-abandoned (url before)
   "Discard the process buffer a timed-out URL retrieval leaves behind.
@@ -687,7 +705,7 @@ HTTP 303 carrying the `Set-Cookie' header; the cookie MUST be read off that
 first 303.  `url-retrieve' would follow the 303 to `/' and return that
 follow-on response (a 401 when unauthenticated), dropping the header — hence
 a plain-http BASE is exchanged over a raw TCP socket (no redirect handling,
-see `dsh-emacs--server-auth-exchange-plain'), and an https BASE through the
+see `dsh-emacs--server-get-plain'), and an https BASE through the
 `url' library with redirects disabled (`url-max-redirections' bound to 0).
 Returns the cookie string, else nil."
   (let ((url (concat base "/?token=" token)))
@@ -711,54 +729,7 @@ Returns the cookie string, else nil."
             (if (buffer-live-p response)
                 (kill-buffer response)
               (dsh-emacs--server-auth-discard-abandoned url before))))
-      (dsh-emacs--server-auth-exchange-plain url))))
-
-(defun dsh-emacs--server-auth-exchange-plain (url)
-  "Send raw `GET URL' and return the `dsh-auth-*' cookie from its headers.
-Reuses the socket probe's pattern (`dsh-emacs--server-probe-plain'): hand-write
-the request with configured Basic credentials and read the response headers.
-Deliberately does NOT follow location redirects — dsh's token exchange answers
-with a 303 whose header is the only place the minted cookie appears."
-  (let* ((parsed (url-generic-parse-url url))
-         (pq (url-path-and-query parsed))
-         (req-path (concat (or (car pq) "/")
-                           (and (cdr pq) (concat "?" (cdr pq)))))
-         (host-port (dsh-emacs--server-host-port))
-         (host (dsh-emacs--server-host-name))
-         (host-header (car host-port))
-         (port (cdr host-port))
-         (auth (dsh-emacs-server--basic-auth-header))
-         (buf (generate-new-buffer " *dsh-auth-exchange*"))
-         (cookie nil))
-    (unwind-protect
-        ;; Hand-written CRLF request: keep it byte-exact despite the ambient
-        ;; process coding (see `dsh-emacs--server-probe-plain').
-        (let ((proc (open-network-stream "dsh-auth-exchange" buf
-                                         host port :type 'plain :coding 'binary)))
-          (set-process-query-on-exit-flag proc nil)
-          (set-process-filter
-           proc (lambda (_proc string)
-                  (with-current-buffer buf
-                    (goto-char (point-max))
-                    (insert string))))
-          (process-send-string
-           proc (concat (format "GET %s HTTP/1.0\r\nHost: %s:%d\r\n"
-                                req-path host-header port)
-                        (when auth
-                          (format "%s: %s\r\n" (car auth) (cdr auth)))
-                        "\r\n"))
-          (let ((deadline (+ (float-time) 3.0)))
-            (while (and (process-live-p proc)
-                        (with-current-buffer buf
-                          (not (string-match-p "\r?\n\r?\n" (buffer-string))))
-                        (< (float-time) deadline))
-              (accept-process-output proc 0.1)))
-          (when (process-live-p proc)
-            (delete-process proc))
-          (with-current-buffer buf
-            (setq cookie (dsh-emacs--server-auth-response-cookie))))
-      (kill-buffer buf))
-    cookie))
+      (dsh-emacs--server-get-plain (url-filename (url-generic-parse-url url))))))
 
 (defun dsh-emacs--server-auth-header (&optional raw)
   "Return authentication headers for an established server connection.
@@ -782,52 +753,7 @@ trying to avoid, so an https target's token is expected from configuration."
     (and (not (equal (url-type (url-generic-parse-url
                                 (dsh-emacs--server-base-url)))
                      "https"))
-         (dsh-emacs--server-auth-required-plain))))
-
-(defun dsh-emacs--server-auth-required-plain ()
-  "Return non-nil when a raw `GET /' to the plain-http base answers 401.
-Mirrors `dsh-emacs--server-probe-plain' but reports only the auth-required
-signal (status 401), reading the response over a hand-written TCP request so
-no `url' machinery (and no username/password prompt) is involved."
-  (let* ((host-port (dsh-emacs--server-host-port))
-         (host-header (car host-port))
-         (port (cdr host-port))
-         (auth (dsh-emacs-server--basic-auth-header))
-         (buf (generate-new-buffer " *dsh-auth-probe*"))
-         (result nil))
-    (unwind-protect
-        ;; Hand-written CRLF request: keep it byte-exact despite the ambient
-        ;; process coding (see `dsh-emacs--server-probe-plain').
-        (let ((proc (open-network-stream "dsh-auth-probe" buf
-                                         (dsh-emacs--server-host-name)
-                                         port :type 'plain :coding 'binary)))
-          (set-process-query-on-exit-flag proc nil)
-          (set-process-filter
-           proc (lambda (_proc string)
-                  (with-current-buffer buf
-                    (goto-char (point-max))
-                    (insert string))))
-          (process-send-string
-           proc (concat (format "GET / HTTP/1.0\r\nHost: %s:%d\r\n"
-                                host-header port)
-                        (if auth
-                            (format "%s: %s\r\n" (car auth) (cdr auth))
-                          "")
-                        "\r\n"))
-          (let ((deadline (+ (float-time) 2.0)))
-            (while (and (process-live-p proc)
-                        (with-current-buffer buf
-                          (not (string-match-p "\r?\n\r?\n" (buffer-string))))
-                        (< (float-time) deadline))
-              (accept-process-output proc 0.2)))
-          (when (process-live-p proc)
-            (delete-process proc))
-          (with-current-buffer buf
-            (when (string-match "^HTTP/1\\.[01] \\([0-9]+\\)"
-                                (buffer-string))
-              (setq result (equal (match-string 1 (buffer-string)) "401")))))
-      (kill-buffer buf))
-    result))
+         (equal (dsh-emacs--server-get-plain) "401"))))
 
 (defun dsh-emacs--server-auth-remember-token (token)
   "Persist TOKEN as the configured `dsh-emacs-server-auth-token'.
@@ -1531,6 +1457,55 @@ the unauthenticated request pop `url''s Basic username/password box."
                   (url callback &optional cbargs silent inhibit-cookies))
 (defvar url-http-response-status)
 
+(defun dsh-emacs--server-auth-release (record)
+  "Cancel RECORD's pending GET, retaining ownership if cleanup fails."
+  (when-let* ((response (plist-get record :response))
+              ((buffer-live-p response)))
+    (when-let* ((process (get-buffer-process response)))
+      (delete-process process))
+    (unless (kill-buffer response)
+      (error "Authentication response buffer refused cleanup")))
+  (setf (plist-get record :response) nil))
+
+(defun dsh-emacs--server-auth-get (record base token callback &optional cookie basic)
+  "Issue one authentication GET for RECORD at BASE without following redirects.
+Use only the supplied credentials.  COOKIE takes precedence over TOKEN.
+BASIC is an optional HTTP header pair.  CALLBACK receives the outcome
+and the minted cookie after cleanup.  The outcome is `ready', an HTTP
+error status, nil on transport failure or `cleanup-failed'.  Callers
+check ownership before installing credentials or deciding to retry."
+  (let ((url-request-method "GET")
+        (url-request-data nil)
+        (url-request-noninteractive t)
+        (url-max-redirections 0)
+        (url-request-extra-headers
+         (delq nil (list (and cookie (cons "Cookie" cookie)) basic)))
+        received)
+    (cl-labels
+        ((receive (_status)
+           (setq received t)
+           (let ((code (bound-and-true-p url-http-response-status))
+                 (minted (dsh-emacs--server-auth-response-cookie)))
+             (setf (plist-get record :response) (current-buffer))
+             (let ((outcome
+                    (condition-case err
+                        (progn
+                          (dsh-emacs--server-auth-release record)
+                          (if (or (eq code 200) (and minted (eq code 303)))
+                              'ready code))
+                      ((error quit)
+                       (message "dsh authentication cleanup: %s"
+                                (error-message-string err))
+                       'cleanup-failed))))
+               (funcall callback outcome minted)))))
+      (let ((response
+             (url-retrieve
+              (concat base "/" (and token (not cookie)
+                                    (concat "?token=" (url-hexify-string token))))
+              #'receive nil t t)))
+        ;; A synchronous callback may already have started the next GET.
+        (unless received (setf (plist-get record :response) response))))))
+
 (defun dsh-emacs-server-ensure-async (callback)
   "Ensure readiness without blocking, then call CALLBACK with nil or an error.
 Run CALLBACK in the calling buffer, if it still exists.  Probe, launch-token
@@ -1549,21 +1524,21 @@ an unknown authentication token still require the usual user interaction."
           (launched nil)
           (done nil)
           (notified nil)
-          (response nil)
           (timer nil)
           (retry nil)
-          (record (list :origin (current-buffer) :write nil)))
+          (record (list :origin (current-buffer) :write nil :response nil)))
       (cl-labels
           ((finish (reason)
              (setq done t)
              (when timer (cancel-timer timer))
              (when retry (cancel-timer retry))
-             (when (buffer-live-p response)
-               (when-let* ((process (get-buffer-process response))) (delete-process process))
-               (unless (kill-buffer response)
-                 (error "Readiness response buffer refused cleanup")))
-             (setq dsh-emacs--server-requests
-                   (delq record dsh-emacs--server-requests))
+             ;; A refused kill has already run the buffer's query hooks.
+             ;; Report it once and leave the request for disconnect to retry.
+             (if (eq reason 'cleanup-failed)
+                 (setq reason "Authentication response cleanup failed")
+               (dsh-emacs--server-auth-release record)
+               (setq dsh-emacs--server-requests
+                     (delq record dsh-emacs--server-requests)))
              (when (and (not notified) (buffer-live-p origin))
                (setq notified t)
                (with-current-buffer origin
@@ -1582,107 +1557,83 @@ an unknown authentication token still require the usual user interaction."
                (finish "Server startup cancelled or endpoint changed"))
               (t
                (condition-case err
-                   (let* ((url-request-method "GET")
-                          (url-request-data nil)
-                          (url-request-noninteractive t)
-                          (url-max-redirections 0)
-                          (url-request-extra-headers
-                           (append
-                            (when dsh-emacs--server-auth-cookie
-                              (list (cons "Cookie" dsh-emacs--server-auth-cookie)))
-                            (when-let* ((auth (dsh-emacs-server--basic-auth-header)))
-                              (list auth)))))
-                     ;; A replacement process can publish its token between
-                     ;; polls.  Only a user-entered token overrides the source.
+                   (progn
+                     ;; Startup can publish a fresh token between polls.
                      (setq token (or (and prompted token)
                                      (dsh-emacs--server-auth-token)
                                      (dsh-emacs--server-auth-token-from-url
-                                      (dsh-emacs--server-base-url-raw))))
-                     (setq used-cookie dsh-emacs--server-auth-cookie)
-                     (setq response
-                           (url-retrieve
-                            (concat base "/"
-                                    (when (and token
-                                               (not dsh-emacs--server-auth-cookie))
-                                      (concat "?token=" (url-hexify-string token))))
-                            #'received nil t t)))
+                                      (dsh-emacs--server-base-url-raw)))
+                           used-cookie dsh-emacs--server-auth-cookie)
+                     (dsh-emacs--server-auth-get
+                      record base token #'received used-cookie
+                      (dsh-emacs-server--basic-auth-header)))
                  ((error quit) (finish (error-message-string err)))))))
-           (received (_status)
-             (let ((code (bound-and-true-p url-http-response-status))
-                   (cookie (progn
-                             (goto-char (point-min))
-                             (when (re-search-forward
-                                    "^Set-Cookie: \\(dsh-auth-[_A-Za-z0-9-]+=[^;\r\n]+\\)"
-                                    nil t)
-                               (match-string-no-properties 1)))))
-               (kill-buffer (current-buffer))
-               (setq response nil)
-               (unless done
-                 (condition-case err
+           (received (code cookie)
+             (unless done
+               (condition-case err
+                   (cond
+                    ((eq code 'cleanup-failed) (finish code))
+                    ((not (buffer-live-p origin)) (finish "Session draft closed"))
+                    ((not (dsh-emacs--server-current-p generation base))
+                     (finish "Server startup cancelled or endpoint changed"))
+                    ((eq code 'ready)
+                     (when cookie
+                       (setq dsh-emacs--server-auth-cookie cookie)
+                       (when prompted (dsh-emacs--server-auth-remember-token token)))
+                     (setq dsh-emacs--server-alive-check (list base t (float-time)))
+                     (finish nil))
+                    ((eq code 401)
+                     (setq dsh-emacs--server-auth-cookie nil)
                      (cond
-                      ((not (buffer-live-p origin)) (finish "Session draft closed"))
-                      ((not (dsh-emacs--server-current-p generation base))
-                       (finish "Server startup cancelled or endpoint changed"))
-                      ((or (= (or code 0) 200) (and cookie (eq code 303)))
-                       (when cookie
-                         (setq dsh-emacs--server-auth-cookie cookie)
-                         (when prompted
-                           (dsh-emacs--server-auth-remember-token token)))
-                       (setq dsh-emacs--server-alive-check
-                             (list base t (float-time)))
-                       (finish nil))
-                      ((eq code 401)
-                       (setq dsh-emacs--server-auth-cookie nil)
-                       (cond
-                        ((and used-cookie token) (request))
-                        (prompted (finish "Authentication failed"))
-                        (t
-                         (setq prompted t
-                               token (with-current-buffer origin
-                                       (read-string "dsh launch token: " token)))
-                         (if (string-empty-p token)
-                             (finish "No launch token given")
-                           (request)))))
-                      (code (finish (format "Server returned HTTP %s" code)))
-                      ((not (and (dsh-emacs--server-local-host-p)
-                                 dsh-emacs-server-auto-start))
-                       (finish "dsh server is not reachable"))
-                      ((and launched
-                            (not (and dsh-emacs--server-process
-                                      (process-live-p dsh-emacs--server-process))))
-                       (finish "dsh server exited during startup; see *dsh-server*"))
-                      ((and (process-live-p dsh-emacs--server-process)
-                            (not (dsh-emacs--server-managed-p)))
-                       (finish "A managed dsh server belongs to another endpoint; stop it explicitly first"))
-                      ((>= (float-time) deadline)
-                       (finish "dsh server did not become ready before timeout"))
+                      ((and used-cookie token) (request))
+                      (prompted (finish "Authentication failed"))
                       (t
-                       (let ((bin (unless (and dsh-emacs--server-process
-                                               (process-live-p dsh-emacs--server-process))
-                                    (or (dsh-emacs--server-bin)
-                                        (dsh-emacs--server-ensure-installed)))))
-                         ;; Installation yields to timers and user input.
-                         ;; Recheck ownership before any startup side effect.
-                         (cond
-                          (done nil)
-                          ((not (buffer-live-p origin))
-                           (finish "Session draft closed"))
-                          ((not (dsh-emacs--server-current-p generation base))
-                           (finish "Server startup cancelled or endpoint changed"))
-                          ((and (process-live-p dsh-emacs--server-process)
-                                (not (dsh-emacs--server-managed-p)))
-                           (finish "A managed dsh server belongs to another endpoint; stop it explicitly first"))
-                          ((>= (float-time) deadline)
-                           (finish "dsh server did not become ready before timeout"))
-                          (t
-                           (unless (and dsh-emacs--server-process
-                                        (process-live-p dsh-emacs--server-process))
-                             (let ((host-port (dsh-emacs--server-host-port)))
-                               (dsh-emacs--server-launch bin (car host-port)
-                                                         (cdr host-port)))
-                             (setq launched t))
-                           (setq retry (run-at-time 0.1 nil #'request)))))))
-                   ((error quit) (finish (error-message-string err))))))))
+                       (setq prompted t
+                             token (with-current-buffer origin
+                                     (read-string "dsh launch token: " token)))
+                       (if (string-empty-p token)
+                           (finish "No launch token given")
+                         (request)))))
+                    (code (finish (format "Server returned HTTP %s" code)))
+                    ((not (and (dsh-emacs--server-local-host-p)
+                               dsh-emacs-server-auto-start))
+                     (finish "dsh server is not reachable"))
+                    ((and launched
+                          (not (and dsh-emacs--server-process
+                                    (process-live-p dsh-emacs--server-process))))
+                     (finish "dsh server exited during startup; see *dsh-server*"))
+                    ((and (process-live-p dsh-emacs--server-process)
+                          (not (dsh-emacs--server-managed-p)))
+                     (finish "A managed dsh server belongs to another endpoint; stop it explicitly first"))
+                    ((>= (float-time) deadline)
+                     (finish "dsh server did not become ready before timeout"))
+                    (t
+                     (let ((bin (unless (and dsh-emacs--server-process
+                                             (process-live-p dsh-emacs--server-process))
+                                  (or (dsh-emacs--server-bin)
+                                      (dsh-emacs--server-ensure-installed)))))
+                       ;; Installation yields to timers and user input.
+                       ;; Recheck ownership before any startup side effect.
+                       (cond
+                        (done nil)
+                        ((not (buffer-live-p origin))
+                         (finish "Session draft closed"))
+                        ((not (dsh-emacs--server-current-p generation base))
+                         (finish "Server startup cancelled or endpoint changed"))
+                        ((and (process-live-p dsh-emacs--server-process)
+                              (not (dsh-emacs--server-managed-p)))
+                         (finish "A managed dsh server belongs to another endpoint; stop it explicitly first"))
+                        ((>= (float-time) deadline)
+                         (finish "dsh server did not become ready before timeout"))
+                        (t
+                         (unless (and dsh-emacs--server-process
+                                      (process-live-p dsh-emacs--server-process))
+                           (let ((host-port (dsh-emacs--server-host-port)))
+                             (dsh-emacs--server-launch bin (car host-port)
+                                                       (cdr host-port)))
+                           (setq launched t))
+                         (setq retry (run-at-time 0.1 nil #'request)))))))
+                 ((error quit) (finish (error-message-string err)))))))
         (setf (plist-get record :cancel)
               (lambda () (finish "Connection disconnected")))
         (push record dsh-emacs--server-requests)
@@ -1775,11 +1726,7 @@ user never sees a freeze at startup."
   "Release ATTEMPT's timers, authentication request and origin hook."
   (setf (plist-get attempt :done) t)
   (when-let* ((timer (plist-get attempt :timer))) (cancel-timer timer))
-  (when-let* ((response (plist-get attempt :response))
-              ((buffer-live-p response)))
-    (when-let* ((process (get-buffer-process response))) (delete-process process))
-    (unless (kill-buffer response)
-      (error "Authentication response buffer refused cleanup")))
+  (dsh-emacs--server-auth-release attempt)
   (when-let* ((origin (plist-get attempt :origin)) ((buffer-live-p origin)))
     (with-current-buffer origin
       (remove-hook 'kill-buffer-hook #'dsh-emacs--connection-origin-closed t)))
@@ -1916,8 +1863,7 @@ TOKEN never falls back to saved or managed-server credentials."
     (let* ((origin (current-buffer))
            (owner (cons dsh-emacs--server-generation base))
            (attempt (list :origin origin :callback callback :done nil :notified nil
-                          :owner owner :timer nil :response nil))
-           (prompted nil))
+                          :owner owner :timer nil :response nil)))
       (setq dsh-emacs--connection-attempt attempt)
       (add-hook 'kill-buffer-hook #'dsh-emacs--connection-origin-closed nil t)
       (cl-labels
@@ -1930,59 +1876,39 @@ TOKEN never falls back to saved or managed-server credentials."
                   (dsh-emacs--server-current-p (car owner) base)))
            (request ()
              (when (current-p)
-               (let ((url-request-method "GET") (url-request-data nil)
-                     (url-request-extra-headers nil)
-                     (url-request-noninteractive t) (url-max-redirections 0))
-                 (condition-case err
-                     (setf (plist-get attempt :response)
-                           (url-retrieve
-                            (concat base "/" (when auth-token
-                                               (concat "?token=" (url-hexify-string auth-token))))
-                            #'received nil t t))
-                   ((error quit)
-                    (if (plist-get attempt :done) (signal (car err) (cdr err))
-                      (dsh-emacs--connection-finish attempt 'transport)))))))
-           (received (_status)
-             (let ((code (bound-and-true-p url-http-response-status))
-                   (cookie (progn
-                             (goto-char (point-min))
-                             (when (re-search-forward
-                                    "^Set-Cookie: \\(dsh-auth-[_A-Za-z0-9-]+=[^;\r\n]+\\)" nil t)
-                               (match-string-no-properties 1)))))
-               ;; Keep ownership until cleanup succeeds, including when a
-               ;; buffer query refuses or a cleanup hook signals an error.
-               (setf (plist-get attempt :response) (current-buffer))
-               (if (not (condition-case nil
-                            (kill-buffer (current-buffer))
-                          ((error quit) nil)))
-                   (dsh-emacs--connection-finish attempt 'cleanup-failed)
-                 (setf (plist-get attempt :response) nil)
+               (condition-case err
+                   (dsh-emacs--server-auth-get attempt base auth-token #'received)
+                 ((error quit)
+                  (if (plist-get attempt :done) (signal (car err) (cdr err))
+                    (dsh-emacs--connection-finish attempt 'transport))))))
+           (received (code cookie)
+             (when (current-p)
+               (cond
+                ((eq code 'cleanup-failed)
+                 (dsh-emacs--connection-finish attempt 'cleanup-failed))
+                ((eq code 'ready)
+                 (setq dsh-emacs--server-auth-cookie cookie)
+                 (with-current-buffer origin
+                   (let ((dsh-emacs--server-work-owner owner))
+                     (condition-case err
+                         (dsh-emacs--connection-initialize
+                          (lambda (ok)
+                            (when (current-p)
+                              (dsh-emacs--connection-finish attempt (unless ok 'initialization)))))
+                       ((error quit)
+                        (if (plist-get attempt :done) (signal (car err) (cdr err))
+                          (dsh-emacs--connection-finish attempt 'initialization)))))))
+                ((and (eq code 401) (not auth-token) (not noninteractive))
+                 (condition-case nil
+                     (setq auth-token (with-current-buffer origin
+                                        (read-passwd "dsh launch token: ")))
+                   (quit (dsh-emacs--connection-finish attempt 'cancelled)))
                  (when (current-p)
-                   (cond
-                    ((or (eq code 200) (and (eq code 303) cookie))
-                     (setq dsh-emacs--server-auth-cookie cookie)
-                     (with-current-buffer origin
-                       (let ((dsh-emacs--server-work-owner owner))
-                         (condition-case err
-                             (dsh-emacs--connection-initialize
-                              (lambda (ok)
-                                (when (current-p)
-                                  (dsh-emacs--connection-finish attempt (unless ok 'initialization)))))
-                           ((error quit)
-                            (if (plist-get attempt :done) (signal (car err) (cdr err))
-                              (dsh-emacs--connection-finish attempt 'initialization)))))))
-                    ((and (eq code 401) (not auth-token) (not prompted) (not noninteractive))
-                     (setq prompted t)
-                     (condition-case _err
-                         (setq auth-token (with-current-buffer origin
-                                            (read-passwd "dsh launch token: ")))
-                       (quit (dsh-emacs--connection-finish attempt 'cancelled)))
-                     (when (current-p)
-                       (if (or (null auth-token) (string-empty-p auth-token))
-                           (dsh-emacs--connection-finish attempt 'authentication)
-                         (request))))
-                    (t (dsh-emacs--connection-finish
-                        attempt (if (eq code 401) 'authentication 'transport)))))))))
+                   (if (or (null auth-token) (string-empty-p auth-token))
+                       (dsh-emacs--connection-finish attempt 'authentication)
+                     (request))))
+                (t (dsh-emacs--connection-finish
+                    attempt (if (eq code 401) 'authentication 'transport)))))))
         (setf (plist-get attempt :timer)
               (run-at-time 0.1 0.1 #'dsh-emacs--connection-check attempt
                            (+ (float-time) dsh-emacs-server-wait-seconds)))
