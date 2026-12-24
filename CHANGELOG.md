@@ -213,6 +213,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep `RET` on ordinary transcript text from collapsing an earlier card.**
+  Fragment lookup now compares the original point, so between two cards `RET`
+  toggles the following foldable fragment (or does nothing after the last one)
+  instead of jumping back to the preceding card.
+
 - **Keep `C-d` inside the composer at the end of the draft.** Forward
   deletion now stops before the structural separator newline instead of
   removing it and stranding the cursor on the next line; ordinary forward

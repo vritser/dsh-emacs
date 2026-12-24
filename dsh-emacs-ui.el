@@ -916,21 +916,22 @@ Silent no-op when no fragment exists at or after point."
   "Return position of the nearest enclosing fragment, or nil."
   (if (get-text-property (point) 'dsh-emacs-ui-state)
       (point)
-    (save-mark-and-excursion
-      (or (when-let* ((match (text-property-search-backward
-                              'dsh-emacs-ui-state nil
-                              (lambda (_ state) (and state t))
-                              t))
-                      (start (prop-match-beginning match))
-                      (end (prop-match-end match))
-                      ((>= (point) start))
-                      ((<= (point) end)))
-            start)
-          (when-let* ((match (text-property-search-forward
-                              'dsh-emacs-ui-state nil
-                              (lambda (_ state) (and state t))
-                              t)))
-            (prop-match-beginning match))))))
+    (let ((origin (point)))
+      (save-mark-and-excursion
+        (or (when-let* ((match (text-property-search-backward
+                                'dsh-emacs-ui-state nil
+                                (lambda (_ state) (and state t))
+                                t))
+                        (start (prop-match-beginning match))
+                        (end (prop-match-end match))
+                        ((>= origin start))
+                        ((< origin end)))
+              start)
+            (when-let* ((match (text-property-search-forward
+                                'dsh-emacs-ui-state nil
+                                (lambda (_ state) (and state t))
+                                t)))
+              (prop-match-beginning match)))))))
 
 (defun dsh-emacs-ui--set-work-details-expanded (overlay expanded)
   "Set OVERLAY's work-detail visibility to EXPANDED."

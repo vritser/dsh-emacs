@@ -1019,6 +1019,7 @@ Lets a test drive a malformed content value through the result path."
                      (string-match-p "list" block))))
       ;; Expanding should restore the terminal card body ($ prompt line + output; no
       ;; ✓ footer on a clean exit), and collapsing again returns to a single line
+      (goto-char (car (dsh-emacs-ui-find-block ns "tool-x1")))
       (dsh-emacs-ui-toggle-fragment)
       (let* ((expanded (dsh-emacs-test--tool-block-text ns "tool-x1")))
         (ert-info ((format "%s" "tool-bash-expand-restores-terminal-card"))
@@ -1027,6 +1028,7 @@ Lets a test drive a malformed content value through the result path."
                        (string-match-p "file-a" expanded)
                        (not (string-match-p (regexp-quote "✓ exit 0") expanded))
                        (not (string-match-p "IN" expanded)))))
+        (goto-char (car (dsh-emacs-ui-find-block ns "tool-x1")))
         (dsh-emacs-ui-toggle-fragment)
         (let ((recollapsed (dsh-emacs-test--tool-block-text ns "tool-x1")))
           (ert-info ((format "%s" "tool-recollapse-single-line"))

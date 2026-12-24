@@ -1189,6 +1189,48 @@ both followers' prompts above their viewports."
                              neighbor (buffer-substring (car next) (cdr next))))))))
             (set-marker boundary nil)))))))
 
+(ert-deftest dsh-emacs-test-ui-ret-between-fragments-toggles-next ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-ui-mode 1)
+    (dsh-emacs-ui-update-fragment
+     (dsh-emacs-ui-make-fragment
+      :namespace-id "ret-between" :block-id "above" :style 'minimal
+      :label-left "Above" :body "alpha")
+     :expanded t)
+    (let ((inhibit-read-only t))
+      (goto-char (point-max))
+      (insert "\nbetween\n"))
+    (dsh-emacs-ui-update-fragment
+     (dsh-emacs-ui-make-fragment
+      :namespace-id "ret-between" :block-id "below" :style 'minimal
+      :label-left "Below" :body "beta")
+     :expanded t)
+    (goto-char (point-min))
+    (search-forward "between")
+    (goto-char (match-beginning 0))
+    (should-not (get-text-property (point) 'dsh-emacs-ui-state))
+    (should (string-match-p "alpha" (buffer-string)))
+    (should (string-match-p "beta" (buffer-string)))
+    (call-interactively (key-binding (kbd "RET")))
+    (let ((above (dsh-emacs-ui-find-block "ret-between" "above"))
+          (below (dsh-emacs-ui-find-block "ret-between" "below")))
+      (ert-info ((format "%s" "plain-text-ret-toggles-next-fragment"))
+        (should-not (map-elt (get-text-property (car above) 'dsh-emacs-ui-state)
+                             :collapsed))
+        (should (map-elt (get-text-property (car below) 'dsh-emacs-ui-state)
+                         :collapsed))
+        (should (string-match-p "alpha" (buffer-string)))
+        (should-not (string-match-p "beta" (buffer-string))))
+      ;; Point after the final fragment's exclusive end is outside every card.
+      (goto-char (point-max))
+      (call-interactively (key-binding (kbd "RET")))
+      (let ((below (dsh-emacs-ui-find-block "ret-between" "below")))
+        (ert-info ((format "%s" "ret-after-final-fragment-is-no-op"))
+          (should (map-elt (get-text-property (car below) 'dsh-emacs-ui-state)
+                           :collapsed))
+          (should-not (string-match-p "beta" (buffer-string))))))))
+
 ;; Rendering and insertion failures preserve text, properties and input markers.
 (ert-deftest dsh-emacs-test-ui-fragment-failed-case-case-rolls-back ()
   :tags '(dsh-unit)
