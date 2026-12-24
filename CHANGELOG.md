@@ -167,6 +167,24 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Keep history loading, large transcripts and streaming replies responsive.**
+  Batch history loading now defers per-fragment viewport checks and recenters
+  to one final follow instead of running them for every fragment. Reply footer
+  reconciliation and buffer trimming scan the affected region once instead of
+  rescanning the whole buffer per turn, and trimming always releases
+  work-details markers for discarded turns. Tool arguments stay raw until a
+  visible card actually formats them. Inline thinking streams keep their
+  accumulated text once and skip rebuilding a collapsed row when its visible
+  preview did not change; re-expanding a Think row after unseen deltas shows
+  the current body rather than an earlier expanded snapshot.
+
+- **Render large Markdown tables and code blocks faster.** Table pixel
+  measurements reuse one hidden probe buffer instead of creating a temporary
+  buffer per measured string, italics detection scans delimiters linearly
+  without backtracking over long whitespace runs, and source-block styling
+  pairs fences with a linear line scan instead of a backtracking regexp.
+  Non-graphical terminals skip image path regexp and file probing.
+
 - **Handle large snapshots, bursts and uploads with less copying.** WebSocket
   frame input accumulates chunks and joins them only when a frame is complete,
   pending message dispatch appends in constant time, and HTTP responses are

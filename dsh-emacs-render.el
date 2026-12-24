@@ -670,6 +670,13 @@ closing blank line is still in flight and contributes nothing; bold markers
       (truncate-string-to-width latest dsh-emacs-thinking-preview-max
                                 nil nil "..."))))
 
+(defun dsh-emacs-render--thinking-stream-text (state)
+  "Return STATE's full accumulated reasoning text, concatenating on demand."
+  (or (plist-get state :text)
+      (let ((text (apply #'concat (reverse (plist-get state :all)))))
+        (setf (plist-get state :text) text)
+        text)))
+
 (defun dsh-emacs-render--thinking-preview (text)
   "Return the collapse-time preview for reasoning TEXT.
 The preview is the first sentence, truncated to `dsh-emacs-thinking-preview-max'
@@ -702,6 +709,15 @@ there is no previewable content."
       (let ((json-encoding-pretty-print t))
         (json-encode parsed)))
      (t (or (dsh-protocol-tool-arguments-raw args) "")))))
+
+(defun dsh-emacs-render--tool-args-text (args args-raw)
+  "Return formatted argument text from cached ARGS or raw ARGS-RAW JSON.
+ARGS is an optional preformatted string from a fixture or earlier settle;
+live calls keep only ARGS-RAW and format it when a card actually prints it."
+  (or args
+      (when (stringp args-raw)
+        (dsh-emacs-render--tool-body-text
+         (dsh-protocol-tool-arguments--from-alist args-raw)))))
 
 (defun dsh-emacs-render--tool-result-preview (text)
   "Format TEXT as the one-line preview of a settled tool result.
@@ -829,9 +845,11 @@ The body between :start and :end contains the painted transcript.")
 
 (defvar-local dsh-emacs--streaming-thinking nil
   "Current live reasoning/Think block stream state, or nil.
-The plist contains :key, :index, :start, :end, :chunks, :all, :ns, :block-id and
-:timer.  Pending deltas are collected in reverse order (…:chunks) and inserted
-every 100ms; :all keeps every delta of the block for finalization.  Reasoning
+The plist contains :key, :index, :start, :end, :chunks, :all, :text, :ns,
+:block-id and :timer.  Pending deltas are collected in reverse order
+(…:chunks) and inserted every 100ms; :all keeps every delta of the block for
+finalization and :text caches its concatenation until the next delta.  Inline
+streams also cache their last rendered preview in :preview.  Reasoning
 deltas grow a raw body below the \"✶ Think\" header; when the block ends
 (text resumes, a new block index or `assistant/message') the raw region is
 replaced by the collapsible Think fragment.")
@@ -1248,7 +1266,10 @@ history insertion point wins."
   "One-shot idle timer for this buffer's pending Markdown.")
 
 (defvar-local dsh-emacs--tool-states (make-hash-table :test 'equal)
-  "Map from toolCallId -> plist (:state :variant :title :summary :args :result).")
+  "Map from toolCallId to tool-card state plist.
+Fields include :state :variant :title :summary :args-raw :result.  Live calls
+and settled calls keep only :args-raw and format it on demand; :args is read
+only as an optional preformatted fixture value.")
 
 (defvar-local dsh-emacs-render--approval-audits nil
   "Unpaired approval records by audit id across history page boundaries.")
@@ -1784,10 +1805,28 @@ rendered in full."
         (setf (plist-get state :timer) nil)
         (let ((windows (dsh-emacs-render--following-windows)))
           (if (plist-get state :inline)
-              (dsh-emacs-render--render-thinking-block
-               (plist-get state :ns) (plist-get state :block-id)
-               (apply #'concat (reverse (plist-get state :all)))
-               nil t t)
+              (let* ((ns (plist-get state :ns))
+                     (block-id (plist-get state :block-id))
+                     (block (dsh-emacs-ui-find-block ns block-id))
+                     (displayed (and block
+                                     (get-text-property
+                                      (car block) 'dsh-emacs-ui-state)))
+                     (preview (dsh-emacs-render--thinking-live-preview
+                               (dsh-emacs-render--thinking-stream-text state))))
+                ;; An unchanged collapsed row has no visible work to do;
+                ;; leave its snapshot in place and wait for the next preview
+                ;; change, expansion, or final reconciliation.  A cached body
+                ;; from an earlier expansion is the exception: refresh once so
+                ;; the stored live body replaces it before later deltas skip.
+                (unless (and displayed
+                             (map-elt displayed :collapsed)
+                             (null (map-elt displayed :body-cache))
+                             (equal (plist-get state :preview) preview)
+                             (equal (map-elt displayed :label-right) preview))
+                  (setf (plist-get state :preview) preview)
+                  (dsh-emacs-render--render-inline-thinking
+                   state nil t (and displayed
+                                    (not (map-elt displayed :collapsed))))))
             (let ((text (apply #'concat (reverse (plist-get state :chunks))))
                   (inhibit-read-only t)
                   (buffer-undo-list t))
@@ -1816,6 +1855,7 @@ advances its paragraph preview while the model thinks."
   (if state
       (progn
         (push text (plist-get state :all))
+        (setf (plist-get state :text) nil)
         (unless (plist-get state :timer)
           (setf (plist-get state :timer)
                 (run-at-time 0.1 nil #'dsh-emacs-render--flush-thinking
@@ -1827,13 +1867,15 @@ advances its paragraph preview while the model thinks."
     (let* ((insert-point (dsh-emacs-render--input-insert-point))
            (windows (dsh-emacs-render--following-windows))
            (ns (dsh-emacs-render--make-namespace))
-           (block-id (dsh-emacs-render--make-block-id event)))
-      (dsh-emacs-render--render-thinking-block
-       ns block-id text insert-point nil t)
-      (setq state (list :key key :index index :inline t
-                        :all (list text) :timer nil
-                        :ns ns :block-id block-id))
-      (setq dsh-emacs--streaming-thinking state)
+           (block-id (dsh-emacs-render--make-block-id event))
+           (new-state (list :key key :index index :inline t
+                            :all (list text) :text nil :timer nil
+                            :ns ns :block-id block-id
+                            :preview (dsh-emacs-render--thinking-live-preview
+                                      text))))
+      (dsh-emacs-render--render-inline-thinking new-state insert-point)
+      (setq state new-state
+            dsh-emacs--streaming-thinking state)
       (dsh-emacs-render--follow-stream windows)
       state)))
 
@@ -1861,14 +1903,14 @@ it."
                   (closed (cl-find index (plist-get step :thinking-regions)
                                    :key (lambda (entry) (plist-get entry :index)))))
         (push text (plist-get closed :all))
+        (setf (plist-get closed :text) nil)
         (dsh-emacs-render--render-thinking-block
          (plist-get closed :ns) (plist-get closed :block-id)
-         (apply #'concat (reverse (plist-get closed :all)))
+         (dsh-emacs-render--thinking-stream-text closed)
          nil t)
         (setf (plist-get step :reasoning)
               (mapconcat
-               (lambda (entry)
-                 (apply #'concat (reverse (plist-get entry :all))))
+               #'dsh-emacs-render--thinking-stream-text
                (reverse (plist-get step :thinking-regions)) "\n"))
         (cl-return-from dsh-emacs-render--start-thinking-stream closed))
       ;; An active stream keeps the shape it opened with: the option picks
@@ -1920,7 +1962,7 @@ it."
           (setq state (list :key key :index index
                             :start (copy-marker start nil)
                             :end end :chunks nil :timer nil
-                            :all (list text)
+                            :all (list text) :text nil
                             :ns (dsh-emacs-render--make-namespace)
                             :block-id (dsh-emacs-render--make-block-id event))
                 dsh-emacs--streaming-thinking state
@@ -1929,6 +1971,7 @@ it."
       (when (and state (not new-state))
         (push text (plist-get state :chunks))
         (push text (plist-get state :all))
+        (setf (plist-get state :text) nil)
         (unless (plist-get state :timer)
           (setf (plist-get state :timer)
                 (run-at-time 0.1 nil #'dsh-emacs-render--flush-thinking
@@ -1968,7 +2011,7 @@ stream is finalized."
   (when-let* ((state dsh-emacs--streaming-thinking))
     (dsh-emacs-render--flush-thinking)
     (let* ((step (dsh-emacs-render--step-record (plist-get state :key)))
-           (streamed (apply #'concat (reverse (plist-get state :all))))
+           (streamed (dsh-emacs-render--thinking-stream-text state))
            (committed (plist-get step :reasoning)))
       (plist-put step :reasoning
                  (if (string-empty-p committed) streamed
@@ -2602,12 +2645,13 @@ submission was pending.  Reply text and per-turn facts remain unchanged."
     (setq dsh-emacs--streamed-step nil)
     seq))
 
-(defun dsh-emacs-render--render-thinking-block
-    (namespace-id block-id text insert-point &optional update running)
-  "Render a collapsible <details>-style thinking block.
-UPDATE refreshes the existing block while preserving its fold state.
-RUNNING selects the live preview (latest completed paragraph); otherwise the
-settled preview names the first sentence.  A new row starts collapsed."
+(defun dsh-emacs-render--update-thinking-fragment
+    (namespace-id block-id label-right body &optional update insert-point)
+  "Render or refresh the Think fragment for NAMESPACE-ID and BLOCK-ID.
+LABEL-RIGHT is the optional summary shown after the title; BODY is a string
+or a zero-arg function.  UPDATE refreshes an existing block while preserving
+its fold state, and INSERT-POINT places a new block.  A new row starts
+collapsed."
   (dsh-emacs-ui-update-fragment
    (dsh-emacs-ui-make-fragment
     :namespace-id namespace-id
@@ -2624,15 +2668,10 @@ settled preview names the first sentence.  A new row starts collapsed."
                              'face (dsh-emacs-render--row-label-face
                                     'dsh-emacs-thinking-face)))
     ;; No clock fallback: dsh web's row is the label alone without a preview.
-    :label-right (if running
-                    (dsh-emacs-render--thinking-live-preview text)
-                  (dsh-emacs-render--thinking-preview text))
+    :label-right label-right
     ;; A deferred body keeps a collapsed live row cheap: minimal fragments do
     ;; not render a function body until the reader expands it.
-    :body (if running
-              (let ((running-text text))
-                (lambda () running-text))
-            text)
+    :body body
     :style 'minimal
     :status 'thinking
     ;; Reasoning text is muted in both styles: the header chrome (separator +
@@ -2642,6 +2681,39 @@ settled preview names the first sentence.  A new row starts collapsed."
     :body-face 'dsh-emacs-thinking-body-face)
    :create-new (not update)
    :insert-before insert-point))
+
+(defun dsh-emacs-render--render-thinking-block
+    (namespace-id block-id text insert-point &optional update running)
+  "Render a collapsible <details>-style thinking block.
+UPDATE refreshes the existing block while preserving its fold state.
+RUNNING selects the live preview (latest completed paragraph); otherwise the
+settled preview names the first sentence.  A new row starts collapsed."
+  (dsh-emacs-render--update-thinking-fragment
+   namespace-id block-id
+   (if running
+       (dsh-emacs-render--thinking-live-preview text)
+     (dsh-emacs-render--thinking-preview text))
+   (if running
+       (let ((running-text text))
+         (lambda () running-text))
+     text)
+   update insert-point))
+
+(defun dsh-emacs-render--render-inline-thinking
+    (state insert-point &optional update expanded)
+  "Render or refresh STATE's live inline Think row.
+The preview is STATE's cached live preview.  A collapsed row keeps a body
+function that reads the accumulated text only when expanded; an EXPANDED row
+captures the current text as an immutable snapshot so later deltas invalidate
+the fragment's cached body and repaint it."
+  (dsh-emacs-render--update-thinking-fragment
+   (plist-get state :ns) (plist-get state :block-id)
+   (plist-get state :preview)
+   (if expanded
+       (let ((text (dsh-emacs-render--thinking-stream-text state)))
+         (lambda () text))
+     (lambda () (dsh-emacs-render--thinking-stream-text state)))
+   update insert-point))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Renderer: todo plan rows (one line per event, like a tool card)
@@ -2803,7 +2875,8 @@ transcript; they are removed with the buffer on a session reset/replay."
   "Describe CALL-ID from this chat's tool state, if already available."
   (when-let* ((state (and call-id (dsh-emacs-render--tool-state call-id))))
     (let ((title (plist-get state :title))
-          (args (plist-get state :args)))
+          (args (dsh-emacs-render--tool-args-text
+                 (plist-get state :args) (plist-get state :args-raw))))
       (cond
        ((and (stringp args) (string-prefix-p "$ " args)) args)
        ((and (stringp args) (not (string-empty-p args)))
@@ -3018,14 +3091,18 @@ previously recorded fields."
      :insert-before (dsh-emacs-render--tool-row-insert-point))))
 
 (defun dsh-emacs-render--pending-tool-body
-    (variant name args body-text questions)
-  "Format a pending card from VARIANT, NAME, ARGS, BODY-TEXT and QUESTIONS."
+    (variant name args-raw questions)
+  "Format a pending card from VARIANT, NAME, ARGS-RAW and QUESTIONS.
+Structured cards and the questionnaire use ARGS-RAW directly; the formatted
+generic argument body is materialized only for the branches that print it."
   (cond (questions (dsh-emacs-render--ask-body questions nil nil))
         ((equal variant "bash")
-         (or (dsh-emacs-render--bash-card-body body-text) body-text))
+         (let ((text (dsh-emacs-render--tool-args-text nil args-raw)))
+           (or (dsh-emacs-render--bash-card-body text) text)))
         ((member variant '("write" "edit"))
-         (or (dsh-emacs-render--diff-card-body name args nil 'pending) body-text))
-        (t body-text)))
+         (or (dsh-emacs-render--diff-card-body name args-raw nil 'pending)
+             (dsh-emacs-render--tool-args-text nil args-raw)))
+        (t (dsh-emacs-render--tool-args-text nil args-raw))))
 
 (defun dsh-emacs-render--refresh-approvals-for-call (call-id)
   "Re-render queued live approval cards for CALL-ID after its row rendered.
@@ -3069,8 +3146,11 @@ Todo snapshots still apply when ordinary tool cards are hidden."
       (let* ((variant-info (dsh-emacs-render--tool-variant name))
              (variant (car variant-info))
              (icon (cdr variant-info))
+             ;; Snapshot the wire string so a deferred formatter cannot observe
+             ;; later mutations of the event alist or its string.
+             (raw-args (if (stringp args) (copy-sequence args) args))
              (arguments (dsh-protocol-tool-arguments--from-alist
-                         args name variant))
+                         raw-args name variant))
              (header (dsh-emacs-render--tool-header name variant arguments))
              (title (car header))
              ;; An ask call's questions were decoded from its arguments:
@@ -3078,15 +3158,15 @@ Todo snapshots still apply when ordinary tool cards are hidden."
              ;; body is the questionnaire (see the ask card section).  The
              ;; variant is the gate, like the bash and write/edit cards.
              (ask-questions (and (equal variant "question")
-                                 (dsh-protocol-ask-questions--from-alist args)))
+                                 (dsh-protocol-ask-questions--from-alist
+                                  raw-args)))
              (summary (or (and ask-questions
                                (dsh-emacs-render--ask-summary
                                 nil nil nil))
                           (cdr header)))
-             (body-text (dsh-emacs-render--tool-body-text arguments))
-             (display-body
-              (apply-partially #'dsh-emacs-render--pending-tool-body
-                               variant name args body-text ask-questions))
+             (display-body (apply-partially
+                            #'dsh-emacs-render--pending-tool-body
+                            variant name raw-args ask-questions))
              (ns (dsh-emacs-render--make-namespace))
              (insert-point (dsh-emacs-render--tool-row-insert-point))
              (ts (dsh-emacs-render--event-time event))
@@ -3099,7 +3179,7 @@ Todo snapshots still apply when ordinary tool cards are hidden."
         ;; Track state for later (tool/result will update this block).
         (dsh-emacs-render--set-tool-state
          call-id :state 'pending :variant variant :icon icon :title title
-         :name name :args body-text :args-raw args
+         :name name :args-raw raw-args
          :summary summary :call-time ts :ns ns)
         (dsh-emacs-ui-update-fragment
          (dsh-emacs-ui-make-fragment
@@ -3843,14 +3923,16 @@ everything else `success'."
   "Format a settled tool body from captured card facts at the current width."
   (or (and (equal variant "bash")
            (dsh-emacs-render--bash-card-body
-            args out-text state exit-code signal error-reason))
+            (dsh-emacs-render--tool-args-text args args-raw)
+            out-text state exit-code signal error-reason))
       (and (eq state 'success)
            (dsh-emacs-render--read-card-body name args-raw meta text))
       (and (member variant '("write" "edit"))
            (dsh-emacs-render--diff-card-body name args-raw diffs state))
       (dsh-emacs-render--present-card-body name text)
       (dsh-emacs-render--job-card-body name text)
-      (dsh-emacs-render--tool-body-io args text status-text)))
+      (dsh-emacs-render--tool-body-io
+       (dsh-emacs-render--tool-args-text args args-raw) text status-text)))
 
 (cl-defun dsh-emacs-render--apply-tool-result (result)
   "Update an existing tool card from decoded RESULT.
@@ -3871,7 +3953,7 @@ tracking belongs to `dsh-emacs-render-tool-result'."
         (cl-return-from dsh-emacs-render--apply-tool-result nil))
       (let* ((title (or (plist-get prev :title) "Tool"))
              (name (or (plist-get prev :name) ""))
-             (args (or (plist-get prev :args) ""))
+             (args (plist-get prev :args))
              (args-raw (or (plist-get prev :args-raw) ""))
              (summary (or (plist-get prev :summary) ""))
              (icon (or (plist-get prev :icon) ""))
@@ -4042,7 +4124,7 @@ tracking belongs to `dsh-emacs-render-tool-result'."
         ;; the same result path and needs the original arguments.
         (dsh-emacs-render--set-tool-state
          call-id :state state :result full-text :exit-code exit-code
-         :variant variant :title title :name name :args args
+         :variant variant :title title :name name
          :args-raw args-raw :icon icon :summary summary
          :call-time (plist-get prev :call-time) :ns (plist-get prev :ns)))))
   nil)
@@ -4221,16 +4303,14 @@ STATE.  Build the propertized string without accessing transcript state."
 (defun dsh-emacs-render--reply-footer (turn state)
   "Paint TURN's footer from STATE, after its final transcript content."
   (when (and (plist-get state :end-seq) (plist-get state :reply-seq))
-    (let ((pos (point-min))
-          (seq (plist-get state :reply-seq))
-          end)
-      ;; A reply may have several text segments separated by Think cards.
-      ;; Find its final segment without treating the toolbar as reply text.
-      (while (setq pos (text-property-any pos (point-max)
-                                          'dsh-emacs-message-seq seq))
-        (setq end (next-single-property-change pos 'dsh-emacs-message-seq
-                                               nil (point-max))
-              pos end))
+    (let* ((seq (plist-get state :reply-seq))
+           ;; A reply may have several text segments separated by Think cards.
+           ;; Find its final segment without treating the toolbar as reply text.
+           (match (save-excursion
+                    (goto-char (point-max))
+                    (text-property-search-backward
+                     'dsh-emacs-message-seq seq #'eql)))
+           (end (and match (prop-match-end match))))
       ;; Hidden wakeups can finish several turns between human messages.
       ;; Reconcile only their chrome, using rendered boundaries so optimistic
       ;; echoes and history pages behave exactly like live canonical input.
@@ -4242,19 +4322,37 @@ STATE.  Build the propertized string without accessing transcript state."
                (limit (or (text-property-not-all
                            end (point-max) 'dsh-emacs-user-message nil)
                           (point-max)))
+               (inside (make-hash-table :test 'eql))
+               (after nil)
                older superseded)
+          ;; Collect the message sequences present in this human-message
+          ;; region in one property-run pass, then reconcile turns through
+          ;; O(1) lookups instead of rescanning the region for every turn.
+          (let ((pos start))
+            (while (< pos limit)
+              (let ((value (get-text-property pos 'dsh-emacs-message-seq)))
+                (when value (puthash value t inside))
+                (setq pos (next-single-property-change
+                           pos 'dsh-emacs-message-seq nil limit)))))
+          ;; A continuation group has more than its own reply in the region;
+          ;; only then inspect the text after LIMIT for a straddling reply.
+          (when (> (hash-table-count inside) 1)
+            (setq after (make-hash-table :test 'eql))
+            (let ((pos limit))
+              (while (< pos (point-max))
+                (let ((value (get-text-property pos 'dsh-emacs-message-seq)))
+                  (when value (puthash value t after))
+                  (setq pos (next-single-property-change
+                             pos 'dsh-emacs-message-seq nil (point-max)))))))
           (maphash
            (lambda (other-turn other-state)
              (let ((other-seq (plist-get other-state :reply-seq)))
                (when (and other-seq (/= other-turn turn)
                           (plist-get other-state :end-seq)
-                          (text-property-any start limit
-                                             'dsh-emacs-message-seq other-seq)
+                          (gethash other-seq inside)
                           ;; A streamed reply can straddle human input;
                           ;; only its final segment assigns its group.
-                          (not (text-property-any
-                                limit (point-max)
-                                'dsh-emacs-message-seq other-seq)))
+                          (not (and after (gethash other-seq after))))
                  (if (> other-seq seq)
                      (setq superseded t)
                    (push (format "reply-footer-%s" other-turn) older)))))
@@ -5906,35 +6004,35 @@ REFERENCES supplies session links for a replayed user message."
 
 (defvar dsh-emacs--history-loading)
 
-(defun dsh-emacs-render--prune-cards ()
+(defun dsh-emacs-render--prune-cards (live)
   "Release settled cards outside the retained transcript.
+LIVE is the surviving fragment-key set from `dsh-emacs-ui--prune-index'.
 Keep the state needed by running calls and late question answers."
-  (let ((live (dsh-emacs-ui--prune-index)))
-    (maphash
-     (lambda (id card)
-       (when (and (plist-get card :state)
-                  (not (eq (plist-get card :state) 'pending))
-                  (not (gethash (cons (plist-get card :ns)
-                                      (dsh-emacs-render--tool-call-block-id id))
-                                live))
-                  (not (and (equal (plist-get card :variant) "question")
-                            (dsh-protocol-ask-pending--from-alist
-                             (plist-get card :result)))))
-         (remhash id dsh-emacs--tool-states)))
-     dsh-emacs--tool-states)
-    (maphash
-     (lambda (id entry)
-       (when (and (nth 4 entry)
-                  (not (gethash (cons (car entry) (cadr entry)) live)))
-         (remhash id dsh-emacs--command-blocks)))
-     dsh-emacs--command-blocks)))
+  (maphash
+   (lambda (id card)
+     (when (and (plist-get card :state)
+                (not (eq (plist-get card :state) 'pending))
+                (not (gethash (cons (plist-get card :ns)
+                                    (dsh-emacs-render--tool-call-block-id id))
+                              live))
+                (not (and (equal (plist-get card :variant) "question")
+                          (dsh-protocol-ask-pending--from-alist
+                           (plist-get card :result)))))
+       (remhash id dsh-emacs--tool-states)))
+   dsh-emacs--tool-states)
+  (maphash
+   (lambda (id entry)
+     (when (and (nth 4 entry)
+                (not (gethash (cons (car entry) (cadr entry)) live)))
+       (remhash id dsh-emacs--command-blocks)))
+   dsh-emacs--command-blocks))
 
-(defun dsh-emacs-render--tail-state-visible-p (turn)
-  "Return non-nil when TURN still has any rendered tail row or footer."
+(defun dsh-emacs-render--tail-state-visible-p (turn live)
+  "Return non-nil when TURN still has any rendered tail row or footer in LIVE."
   (let ((namespace (dsh-emacs-render--make-namespace)))
-    (or (dsh-emacs-ui-find-block namespace (format "changes-%s" turn))
-        (dsh-emacs-ui-find-block namespace (format "deliverables-%s" turn))
-        (dsh-emacs-ui-find-block namespace (format "reply-footer-%s" turn)))))
+    (or (gethash (cons namespace (format "changes-%s" turn)) live)
+        (gethash (cons namespace (format "deliverables-%s" turn)) live)
+        (gethash (cons namespace (format "reply-footer-%s" turn)) live))))
 
 (defun dsh-emacs-render--trim-buffer ()
   "Trim old transcript content when the buffer exceeds `dsh-emacs-max-buffer-size'.
@@ -5986,38 +6084,38 @@ and unsent input intact even when the buffer exceeds the soft limit."
                  (set-marker position nil)
                  (remhash turn dsh-emacs-render--attempt-turns))))
            dsh-emacs-render--attempt-turns))
-        (when dsh-emacs-render--reply-turns
-          (maphash
-           (lambda (turn state)
-             (when-let* ((start (plist-get state :work-start))
-                         ((or (not frontier)
-                              (< (or (plist-get state :work-start-seq) -1) frontier)))
-                         ((<= start (point-min))))
-               (dsh-emacs-render--release-work-details state))
-             (when (and (plist-get state :end-seq)
-                        (null (plist-get state :work-start))
-                        (not (plist-get state :changes-pending))
-                        (not (dsh-emacs-render--tail-state-visible-p turn))
-                        (or (null (plist-get state :reply-seq))
-                            (not (text-property-any
-                                  (point-min) (point-max) 'dsh-emacs-message-seq
-                                  (plist-get state :reply-seq)))))
-               (remhash turn dsh-emacs-render--reply-turns))
-             (when (and (null (plist-get state :work-start))
-                        (not (plist-get state :changes-pending))
-                        (let ((anchor (plist-get state :tail-anchor)))
-                          (or (and anchor (<= anchor (point-min)))
-                              (and (null anchor)
-                                   (plist-get state :end-seq))))
-                        (or (null (plist-get state :reply-seq))
-                            (not (text-property-any
-                                  (point-min) (point-max) 'dsh-emacs-message-seq
-                                  (plist-get state :reply-seq))))
-                        (not (dsh-emacs-render--tail-state-visible-p turn)))
-               (dsh-emacs-render--release-work-details state)
-               (remhash turn dsh-emacs-render--reply-turns)))
-           dsh-emacs-render--reply-turns))
-        (dsh-emacs-render--prune-cards)))))
+        ;; Reuse the UI index scan for tail-row visibility and card pruning,
+        ;; and collect rendered message sequences once for the reply states.
+        (let ((live (dsh-emacs-ui--prune-index))
+              (messages (make-hash-table :test 'eql)))
+          (let ((pos (point-min)))
+            (while (< pos (point-max))
+              (when-let* ((seq (get-text-property pos 'dsh-emacs-message-seq)))
+                (puthash seq t messages))
+              (setq pos (next-single-property-change
+                         pos 'dsh-emacs-message-seq nil (point-max)))))
+          (when dsh-emacs-render--reply-turns
+            (maphash
+             (lambda (turn state)
+               (when-let* ((start (plist-get state :work-start))
+                           ((or (not frontier)
+                                (< (or (plist-get state :work-start-seq) -1) frontier)))
+                           ((<= start (point-min))))
+                 (dsh-emacs-render--release-work-details state))
+               (let ((anchor (plist-get state :tail-anchor)))
+                 (when (and (null (plist-get state :work-start))
+                            (not (plist-get state :changes-pending))
+                            (or (plist-get state :end-seq)
+                                (and anchor (<= anchor (point-min))))
+                            (or (null (plist-get state :reply-seq))
+                                (not (gethash (plist-get state :reply-seq) messages)))
+                            (not (dsh-emacs-render--tail-state-visible-p turn live)))
+                   ;; A dropped turn owns no visible tail; release its header,
+                   ;; overlays and boundary markers before forgetting it.
+                   (dsh-emacs-render--release-work-details state)
+                   (remhash turn dsh-emacs-render--reply-turns))))
+             dsh-emacs-render--reply-turns))
+          (dsh-emacs-render--prune-cards live))))))
 
 (defun dsh-emacs-render--note-history-window (entries has-more)
   "Record the pagination frontier of a freshly seeded history tail.
@@ -6060,6 +6158,13 @@ Otherwise catch up from a follow snapshot above the live sequence anchor.
 Both batches must finish even when input arrives.  The caller advances the
 snapshot cursor on return and cannot recover a dropped tail."
   (let* ((inhibit-redisplay t)
+         (dsh-emacs-ui--defer-viewport t)
+         ;; Capture the followers before any batch edit: per-fragment recentering
+         ;; is deferred, so the post-batch check must keep the same windows.
+         (following (and (not before-seq)
+                         (unless (or (plist-get dsh-emacs--streaming-assistant :timer)
+                                     (plist-get dsh-emacs--streaming-thinking :timer))
+                           (dsh-emacs-render--following-windows))))
          (entries (if (vectorp events) (append events nil) events))
          (dsh-emacs-render--footer-batch (current-buffer))
          (dsh-emacs-render--footer-dirty nil)
@@ -6124,7 +6229,7 @@ snapshot cursor on return and cannot recover a dropped tail."
         (dsh-emacs-render--reply-footer turn state)
         (dsh-emacs-render--work-details turn state)))
     (when (and (> rendered 0) (not before-seq))
-      (dsh-emacs-render--follow-stream)
+      (dsh-emacs-render--follow-stream following)
       (dsh-emacs-render--trim-buffer))
     rendered))
 

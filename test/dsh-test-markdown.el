@@ -104,6 +104,55 @@
         (should (equal (dsh-emacs-markdown--pad-table-string
                         :str "中" :width 4 :window window) "中 "))))))
 
+;; Complete fences are found by a single forward line scan without regexp
+;; backtracking through a large body; mismatched closer widths stay literal.
+(ert-deftest dsh-emacs-test-markdown-source-block-large-linear-scan ()
+  :tags '(dsh-unit)
+  (let* ((body (apply #'concat (make-list 50000 "line\n")))
+         (source (concat "```text\n" body "```\n")))
+    (with-temp-buffer
+      (insert source)
+      (let ((start (float-time)))
+        (dsh-emacs-markdown--style-source-blocks :highlight-blocks nil)
+        (let ((out (buffer-string)))
+          (ert-info ((format "%s" "source-block-large-linear-scan"))
+            (should-not (string-match-p "`" out))
+            (should (string-match-p "text ⧉" out))
+            (let* ((body-start (string-match "line" out))
+                   (extracted (substring out body-start
+                                         (+ body-start (length body)))))
+              (should (equal extracted body))
+              (should (get-text-property 0
+                                         'dsh-emacs-markdown-source-block-body
+                                         extracted))
+              (should (get-text-property
+                       (- (length extracted) 2)
+                       'dsh-emacs-markdown-source-block-body extracted)))
+            (should (< (- (float-time) start) 2.0)))))))
+  (with-temp-buffer
+    (insert "```text\nbody\n````\n")
+    (dsh-emacs-markdown--style-source-blocks :highlight-blocks nil)
+    (should (equal (buffer-string) "```text\nbody\n````\n"))))
+
+;; Streaming still renders an open fence immediately and finalizes its body
+;; through the card path rather than the complete-block scanner.
+(ert-deftest dsh-emacs-test-markdown-source-block-stream-state-preserved ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((state (list :scan nil :pending nil :kind nil :watermark nil)))
+      (insert "```elisp\n")
+      (dsh-emacs-markdown-replace-markup :stream-state state)
+      (should (plist-get state :open-block))
+      (should (string-match-p "elisp ⧉" (buffer-string)))
+      (goto-char (point-max))
+      (insert "(message \"hi\")\n```\n")
+      (dsh-emacs-markdown-replace-markup :stream-state state :final t)
+      (should-not (plist-get state :open-block))
+      (should-not (string-match-p "```" (buffer-string)))
+      (should (string-match-p "(message \"hi\")" (buffer-string)))
+      (should (get-text-property (string-match "message" (buffer-string))
+                                 'dsh-emacs-markdown-source-block-body)))))
+
 ;; Font measurements are shared within one table, never across renders.
 (ert-deftest dsh-emacs-test-markdown-table-metrics-use-current-render-fonts ()
   :tags '(dsh-unit)
@@ -237,6 +286,110 @@
               (should buffer-read-only))
             (set-marker end nil)))))))
 
+;; A table render reuses one hidden pixel-probe buffer instead of allocating
+;; a temporary buffer for every cell or line-height measurement.
+(ert-deftest dsh-emacs-test-markdown-table-measure-reuses-probe-buffer ()
+  :tags '(dsh-unit)
+  (let ((probe-name " *dsh-emacs-markdown-measure*"))
+    (when (get-buffer probe-name) (kill-buffer probe-name))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (setq-local face-remapping-alist
+                        '((default (:height 1.5) default)))
+            (let* ((source (current-buffer))
+                   (window (split-window-right))
+                   (emacs-major-version 28)
+                   (orig-generate (symbol-function 'generate-new-buffer))
+                   (created 0)
+                   (seen nil))
+              (set-window-buffer window source)
+              (cl-letf (((symbol-function 'generate-new-buffer)
+                         (lambda (&rest args)
+                           (cl-incf created)
+                           (apply orig-generate args)))
+                        ((symbol-function 'window-text-pixel-size)
+                         (lambda (_window from to &optional x-limit &rest _)
+                           (should (eq x-limit t))
+                           (let ((text (buffer-substring-no-properties from to)))
+                             (push (list text (current-buffer)
+                                         (buffer-local-value
+                                          'face-remapping-alist (current-buffer)))
+                                   seen)
+                             (cons (* 10 (length text)) 16))))
+                        ((symbol-function 'buffer-text-pixel-size)
+                         (lambda (_buffer _window &optional x-limit _y)
+                           (should (eq x-limit t))
+                           (let ((text (buffer-substring-no-properties
+                                        (point-min) (point-max))))
+                             (push (list text (current-buffer)
+                                         (buffer-local-value
+                                          'face-remapping-alist (current-buffer)))
+                                   seen)
+                             (cons (* 10 (length text)) 24)))))
+                (should (= (dsh-emacs-markdown--table-measure-string
+                            "ab" window)
+                           20))
+                (should (= (dsh-emacs-markdown--table-measure-string
+                            "c" window)
+                           10))
+                (should (= (dsh-emacs-markdown--table-measure-line-height
+                            window "中")
+                           24))
+                (let ((probe (get-buffer probe-name)))
+                  (ert-info ((format "%s" "table-measure-reuses-probe-buffer"))
+                    (should (= created 0))
+                    (should (buffer-live-p probe))
+                    (should (equal (buffer-local-value
+                                    'face-remapping-alist probe)
+                                   '((default (:height 1.5) default))))
+                    (should (eq (window-buffer window) source))
+                    (should (equal (nreverse seen)
+                                   (list (list "ab" probe
+                                               '((default (:height 1.5) default)))
+                                         (list "c" probe
+                                               '((default (:height 1.5) default)))
+                                         (list "中" probe
+                                               '((default (:height 1.5) default))))))))))))
+      (when (get-buffer probe-name) (kill-buffer probe-name)))))
+
+;; A nested measurement gets a private buffer so it cannot clobber the outer
+;; probe contents mid-measurement.
+(ert-deftest dsh-emacs-test-markdown-table-measure-reentrant-safe ()
+  :tags '(dsh-unit)
+  (let ((probe-name " *dsh-emacs-markdown-measure*"))
+    (when (get-buffer probe-name) (kill-buffer probe-name))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (let* ((source (current-buffer))
+                   (window (split-window-right))
+                   (emacs-major-version 28)
+                   (outer-saw nil)
+                   (nested nil))
+              (set-window-buffer window source)
+              (cl-letf (((symbol-function 'window-text-pixel-size)
+                         (lambda (_window from to &optional _x-limit &rest _)
+                           ;; Nested height probe while the outer width
+                           ;; probe is still on the stack.
+                           (setq nested
+                                 (dsh-emacs-markdown--table-measure-line-height
+                                  window "nested"))
+                           (let ((text (buffer-substring-no-properties from to)))
+                             (setq outer-saw text)
+                             (cons (* 10 (length text)) 16))))
+                        ((symbol-function 'buffer-text-pixel-size)
+                         (lambda (_buffer _window &optional _x-limit _y)
+                           (let ((text (buffer-substring-no-properties
+                                        (point-min) (point-max))))
+                             (cons (* 10 (length text)) 70)))))
+                (should (= (dsh-emacs-markdown--table-measure-string
+                            "outer-long" window)
+                           100))
+                (should (= nested 70))
+                (should (equal outer-saw "outer-long"))))))
+      (when (get-buffer probe-name) (kill-buffer probe-name)))))
+
 (ert-deftest dsh-emacs-test-markdown-emphasis-keeps-real-left-context-case ()
   :tags '(dsh-unit)
   (dolist (text '("word*literal*" "word_underscore_" "word__literal__"
@@ -246,6 +399,70 @@
       (dsh-emacs-markdown-replace-markup)
       (ert-info ((format "%s" (format "emphasis-keeps-real-left-context-%s" text)))
         (should (equal (buffer-substring-no-properties (point-min) (point-max)) text))))))
+
+;; A long whitespace run is skipped in one bounded step, not revisited from
+;; every position.  The wall-clock check is only a generous sanity bound; the
+;; operation counter covers the actual skip/search work deterministically.
+(ert-deftest dsh-emacs-test-markdown-italic-whitespace-scan-is-linear ()
+  :tags '(dsh-unit)
+  ;; Warm lazy editing and primitive-override support so the sanity timer
+  ;; measures only this scan.
+  (with-temp-buffer
+    (insert "*warm*")
+    (let ((skip (symbol-function 'skip-chars-forward))
+          (search (symbol-function 'search-forward)))
+      (cl-letf (((symbol-function 'skip-chars-forward)
+                 (lambda (&rest args) (apply skip args)))
+                ((symbol-function 'search-forward)
+                 (lambda (&rest args) (apply search args))))
+        (dsh-emacs-markdown--replace-italics))))
+  (let ((spaces (make-string 8000 ?\s)))
+    (with-temp-buffer
+      (insert spaces "plain *yes* and _ok_\n")
+      (let ((operations 0)
+            (start (float-time))
+            (skip (symbol-function 'skip-chars-forward))
+            (search (symbol-function 'search-forward)))
+        (cl-letf (((symbol-function 'skip-chars-forward)
+                   (lambda (&rest args)
+                     (cl-incf operations)
+                     (apply skip args)))
+                  ((symbol-function 'search-forward)
+                   (lambda (&rest args)
+                     (cl-incf operations)
+                     (apply search args))))
+          (dsh-emacs-markdown--replace-italics)
+          (ert-info ((format "%s" "italic-whitespace-scan"))
+            (should (equal (substring-no-properties (buffer-string))
+                           (concat spaces "plain yes and ok\n")))
+            (should (< (- (float-time) start) 1.0))
+            (should (<= operations 20))
+            (let ((rendered (buffer-string)))
+              (should (eq (get-text-property (string-match "yes" rendered)
+                                             'face rendered)
+                          'dsh-emacs-markdown-italic))
+              (should (eq (get-text-property (string-match "ok" rendered)
+                                             'face rendered)
+                          'dsh-emacs-markdown-italic)))))))
+    (with-temp-buffer
+      (insert spaces "plain text")
+      (let ((operations 0)
+            (start (float-time))
+            (skip (symbol-function 'skip-chars-forward))
+            (search (symbol-function 'search-forward)))
+        (cl-letf (((symbol-function 'skip-chars-forward)
+                   (lambda (&rest args)
+                     (cl-incf operations)
+                     (apply skip args)))
+                  ((symbol-function 'search-forward)
+                   (lambda (&rest args)
+                     (cl-incf operations)
+                     (apply search args))))
+          (dsh-emacs-markdown--replace-italics)
+          (ert-info ((format "%s" "italic-whitespace-unclosed"))
+            (should (equal (buffer-string) (concat spaces "plain text")))
+            (should (< (- (float-time) start) 1.0))
+            (should (<= operations 2))))))))
 
 ;; Plain text needs no emphasis passes, and repeated formatting is write-free.
 (ert-deftest dsh-emacs-test-markdown-markdown-plain-text-skips-emphasis-passes ()
@@ -481,39 +698,62 @@
   :tags '(dsh-unit)
   (let ((dsh-emacs-markdown--image-path-regexp nil)
         (image-file-name-extensions (list "zzimg")))
-    (with-temp-buffer
-      (dsh-emacs-markdown--replace-image-file-paths)
-      (let ((cached dsh-emacs-markdown--image-path-regexp))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+      (with-temp-buffer
         (dsh-emacs-markdown--replace-image-file-paths)
-        (let ((reused (eq cached dsh-emacs-markdown--image-path-regexp)))
-          (setq image-file-name-extensions (list "yyimg"))
+        (let ((cached dsh-emacs-markdown--image-path-regexp))
           (dsh-emacs-markdown--replace-image-file-paths)
-          (ert-info ((format "%s" "markdown-image-path-regexp-cache"))
-            (should reused)
-            (should (string-match-p "zzimg" (cdr cached)))
-            (should (string-match-p "yyimg" (cdr dsh-emacs-markdown--image-path-regexp)))
-            (should (not (string-match-p
-                          "zzimg" (cdr dsh-emacs-markdown--image-path-regexp))))))))))
+          (let ((reused (eq cached dsh-emacs-markdown--image-path-regexp)))
+            (setq image-file-name-extensions (list "yyimg"))
+            (dsh-emacs-markdown--replace-image-file-paths)
+            (ert-info ((format "%s" "markdown-image-path-regexp-cache"))
+              (should reused)
+              (should (string-match-p "zzimg" (cdr cached)))
+              (should (string-match-p "yyimg" (cdr dsh-emacs-markdown--image-path-regexp)))
+              (should (not (string-match-p
+                            "zzimg" (cdr dsh-emacs-markdown--image-path-regexp)))))))))))
 
 (ert-deftest dsh-emacs-test-markdown-markdown-image-path-regexp-cache-tracks-edits ()
   :tags '(dsh-unit)
   (let ((dsh-emacs-markdown--image-path-regexp nil)
         (image-file-name-extensions (list "qqimg" "wwimg")))
-    (dsh-emacs-markdown--replace-image-file-paths)   ; warm the cache
-    (let ((first (cdr dsh-emacs-markdown--image-path-regexp)))
-      ;; Ordinary configuration: a new list object with the same contents.
-      (setq image-file-name-extensions (list "qqimg" "wwimg"))
-      (dsh-emacs-markdown--replace-image-file-paths)
-      ;; In-place mutation of the very list the cache was built from: the
-      ;; variable still reads `qqimg', so keying the cache on identity would
-      ;; serve the regexp above and never learn about `eeimg'.
-      (setcar (cdr image-file-name-extensions) "eeimg")
-      (dsh-emacs-markdown--replace-image-file-paths)
-      (let ((rebuilt (cdr dsh-emacs-markdown--image-path-regexp)))
-        (ert-info ((format "%s" "markdown-image-path-regexp-cache-tracks-edits"))
-          (should (and (string-match-p rebuilt "/tmp/pic.qqimg") t))
-          (should (not (string-match-p rebuilt "/tmp/pic.wwimg")))
-          (should (and (string-match-p rebuilt "/tmp/pic.eeimg") t)))))))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t)))
+      (dsh-emacs-markdown--replace-image-file-paths)   ; warm the cache
+      (let ((first (cdr dsh-emacs-markdown--image-path-regexp)))
+        ;; Ordinary configuration: a new list object with the same contents.
+        (setq image-file-name-extensions (list "qqimg" "wwimg"))
+        (dsh-emacs-markdown--replace-image-file-paths)
+        ;; In-place mutation of the very list the cache was built from: the
+        ;; variable still reads `qqimg', so keying the cache on identity would
+        ;; serve the regexp above and never learn about `eeimg'.
+        (setcar (cdr image-file-name-extensions) "eeimg")
+        (dsh-emacs-markdown--replace-image-file-paths)
+        (let ((rebuilt (cdr dsh-emacs-markdown--image-path-regexp)))
+          (ert-info ((format "%s" "markdown-image-path-regexp-cache-tracks-edits"))
+            (should (and (string-match-p rebuilt "/tmp/pic.qqimg") t))
+            (should (not (string-match-p rebuilt "/tmp/pic.wwimg")))
+            (should (and (string-match-p rebuilt "/tmp/pic.eeimg") t))))))))
+
+;; Terminals that cannot display images skip the bare-path regex and stat work.
+(ert-deftest dsh-emacs-test-markdown-image-path-skips-without-graphic-display ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-markdown--image-path-regexp nil))
+    (with-temp-buffer
+      (insert "/tmp/dsh-not-an-image.png\n")
+      (let ((before (buffer-string)))
+        (cl-letf (((symbol-function 'display-graphic-p)
+                   (lambda (&rest _) nil))
+                  ((symbol-function 'dsh-emacs-markdown--resolve-image-url)
+                   (lambda (_url)
+                     (ert-fail "Non-graphic image path must not be statted")))
+                  ((symbol-function 'image-supported-file-p)
+                   (lambda (_file)
+                     (ert-fail "Non-graphic image path must not be probed"))))
+          (ert-info ((format "%s" "image-path-skips-without-graphic-display"))
+            (should-not (dsh-emacs-markdown--replace-image-file-paths :final t))
+            (should (equal-including-properties (buffer-string) before))
+            (should-not dsh-emacs-markdown--image-path-regexp)
+            (should-not (get-text-property (point-min) 'display))))))))
 
 ;; --- Test 72: markdown parsing layer pure-function reinforcement (coverage
 ;; report class A blind spots) ---

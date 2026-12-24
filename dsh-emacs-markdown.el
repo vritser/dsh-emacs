@@ -901,26 +901,48 @@ untouched.  Returns non-nil if at least one replacement was made.
 
 For example, the buffer \"hello *world*.\" becomes \"hello
 world.\" with face `dsh-emacs-markdown-italic' on \"world\"."
-  (let ((case-fold-search nil)
-        (changed nil))
-    (goto-char (point-min))
-    (while (re-search-forward
-            (rx (or (group (or bol (one-or-more (any "\n \t")))
-                           (group "*")
-                           (group (one-or-more (not (any "\n*")))) "*")
-                    (group (or bol (one-or-more (any "\n \t")))
-                           (group "_")
-                           (group (one-or-more (not (any "\n_")))) "_")))
-            nil t)
-      (let* ((markup-start (or (match-beginning 2) (match-beginning 5)))
-             (markup-end (match-end 0))
-             (avoid (dsh-emacs-markdown--avoid-emphasis
-                     markup-start markup-end avoid-ranges)))
-        (if avoid
-            (goto-char (cdr avoid))
-          (dsh-emacs-markdown--style-delimited
-           markup-start markup-end 1 'dsh-emacs-markdown-italic)
-          (setq changed t))))
+  (let ((changed nil)
+        (scan-start (point-min))
+        limit)
+    (goto-char scan-start)
+    ;; Scan delimiter candidates linearly.  A regexp with a leading
+    ;; whitespace run backtracks quadratically over long indentation.
+    (while (< (point) (point-max))
+      (setq limit (point-max))
+      (skip-chars-forward "^*_" limit)
+      (when (< (point) limit)
+        (let* ((markup-start (point))
+               (delimiter (char-after))
+               (close (save-excursion
+                        (forward-char 1)
+                        (when (search-forward
+                               (if (eq delimiter ?*) "*" "_")
+                               (line-end-position) t)
+                          (1- (point)))))
+               (eligible
+                (or (save-excursion (goto-char markup-start) (bolp))
+                    ;; The opener needs whitespace after the scan start,
+                    ;; not merely before it in the buffer.
+                    (and (> markup-start scan-start)
+                         (memq (char-before markup-start) '(?\n ?\s ?\t))))))
+          (cond
+           ((not eligible)
+            (forward-char 1))
+           ((and close (> close (1+ markup-start)))
+            (let* ((markup-end (1+ close))
+                   (avoid (dsh-emacs-markdown--avoid-emphasis
+                           markup-start markup-end avoid-ranges)))
+              (if avoid
+                  (progn
+                    (goto-char (cdr avoid))
+                    (setq scan-start (point)))
+                (dsh-emacs-markdown--style-delimited
+                 markup-start markup-end 1 'dsh-emacs-markdown-italic)
+                ;; Resume after the styled body, as the regexp match did.
+                (setq changed t
+                      scan-start (- markup-end 2))
+                (goto-char scan-start))))
+           (t (forward-char 1))))))
     changed))
 
 (cl-defun dsh-emacs-markdown--replace-strikethroughs (&key avoid-ranges)
@@ -1259,7 +1281,12 @@ untouched, as are unresolvable paths.  FINAL also accepts a last line
 without a newline; a streaming partial line must not freeze early.
 
 For example, a buffer line containing just `/abs/path/img.png'
-renders the image in place of that text."
+renders the image in place of that text.
+
+Terminal displays cannot show images, so they skip path expansion and
+stat calls entirely."
+  (unless (display-graphic-p)
+    (cl-return-from dsh-emacs-markdown--replace-image-file-paths nil))
   (let ((case-fold-search t)
         (regex (cdr dsh-emacs-markdown--image-path-regexp)))
     ;; `regexp-opt' would otherwise run on every streamed flush.
@@ -1621,34 +1648,58 @@ rendered eagerly: its card chrome is written before any body line has been
 displayed, and the body streams raw inside it (see `--open-source-block').
 The open block then belongs to the stream state — `replace-markup' styles its
 body and finalizes it — so this pass only ever sees the opening fence."
-  (let ((case-fold-search nil))
-    (goto-char (point-min))
-    ;; Group 2 captures the opening backtick run; `backref' on the
-    ;; closer matches the same literal run, so a 4-backtick outer
-    ;; fence requires a 4-backtick close — a 3-backtick line inside
-    ;; is just body.  Note this is slightly tighter than CommonMark
-    ;; (which permits close > open), but every-LLM-I've-seen emits
-    ;; matched counts, so the simplification is worth it.
-    (while (re-search-forward
-            (rx (group bol (zero-or-more blank)
-                       (group (>= 3 "`"))
-                       (zero-or-more blank)
-                       (group (zero-or-more (or alphanumeric "-" "+" "#")))
-                       (zero-or-more blank) "\n")
-                (group (*? anychar))
-                "\n"
-                (group bol (zero-or-more blank)
-                       (backref 2)
-                       (zero-or-more blank) (or "\n" eol)))
-                nil t)
-      (let* ((open-start (match-beginning 1))
-             (open-end (match-end 1))
-             (lang (buffer-substring-no-properties (match-beginning 3)
-                                                   (match-end 3)))
-             (body-start (copy-marker (match-beginning 4)))
-             (body-end (copy-marker (match-end 4)))
-             (close-start (match-beginning 5))
-             (close-end (match-end 5))
+  (let ((case-fold-search nil)
+        (opening (rx bol (zero-or-more blank)
+                     (group (>= 3 "`"))
+                     (zero-or-more blank)
+                     (group (zero-or-more (or alphanumeric "-" "+" "#")))
+                     (zero-or-more blank) "\n"))
+        (fence-line (rx bol (zero-or-more blank) (group (>= 3 "`"))
+                        (zero-or-more not-newline)))
+        (blocks '())
+        (open-start nil)
+        (open-end nil)
+        (open-count nil)
+        (open-lang nil))
+    ;; Pair opening and closing fence lines in one forward pass so large
+    ;; bodies never go through a non-greedy `anychar' regexp.  The closing
+    ;; run must match the opener's count exactly, like the old backref.
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward fence-line nil t)
+        (let ((line-start (match-beginning 0))
+              (line-end (match-end 0))
+              (count (- (match-end 1) (match-beginning 1))))
+          (if open-count
+              (when (and (= count open-count)
+                         (> line-start open-end)
+                         (save-excursion
+                           (goto-char (match-end 1))
+                           (skip-chars-forward " \t" line-end)
+                           (= (point) line-end)))
+                (push (list open-start open-end open-lang line-start
+                            (if (< line-end (point-max))
+                                (1+ line-end)
+                              line-end))
+                      blocks)
+                (setq open-start nil open-end nil
+                      open-count nil open-lang nil))
+            (save-excursion
+              (goto-char line-start)
+              (when (looking-at opening)
+                (setq open-start line-start
+                      open-end (match-end 0)
+                      open-count (- (match-end 1) (match-beginning 1))
+                      open-lang (match-string-no-properties 2))))))))
+    ;; `blocks' is in reverse document order, so earlier offsets stay valid.
+    (dolist (block blocks)
+      (let* ((open-start (nth 0 block))
+             (open-end (nth 1 block))
+             (lang (nth 2 block))
+             (close-start (nth 3 block))
+             (close-end (nth 4 block))
+             (body-start (copy-marker open-end))
+             (body-end (copy-marker (1- close-start)))
              (highlighted (when highlight-blocks
                             (dsh-emacs-markdown--highlight-code
                              (buffer-substring-no-properties body-start body-end)
@@ -1737,10 +1788,7 @@ body and finalizes it — so this pass only ever sees the opening fence."
                   (insert (dsh-emacs-markdown--source-block-vpad-line prefix))
                   (when carried
                     (add-text-properties vpad-start (point) carried)))))
-            ;; Move point past the body so the outer `re-search-forward'
-            ;; loop doesn't backtrack into body content (e.g. shorter
-            ;; inner fences inside a wider outer fence).
-            (goto-char (marker-position body-end))))))
+            ))))
       ;; Everything complete has been rendered.  A fence that is still open at
       ;; the end of the ready range is rendered eagerly when a live stream is
       ;; attached, so its chrome lands before its body is displayed.  The
@@ -1971,30 +2019,68 @@ A plist with :space, :heights and :faces slots; nil outside a render.
 Render-scoped ownership avoids stale values after font or window changes.")
 
 (declare-function string-pixel-width "subr-x" (string &optional buffer))
+(declare-function buffer-text-pixel-size "xdisp.c"
+                  (&optional buffer window x-limit y-limit))
+
+(defvar dsh-emacs-markdown--table-probe-busy nil
+  "Non-nil while the hidden table measurement probe buffer is active.
+A reentrant measurement cannot reuse the probe and gets a private buffer.")
+
+(defun dsh-emacs-markdown--table-probe (window str line-height)
+  "Measure STR for WINDOW in its font context, returning pixels.
+Return line height when LINE-HEIGHT is non-nil, otherwise width.
+Copy WINDOW's buffer font context into one hidden probe buffer and reuse
+it across calls.  A reentrant measurement uses a private temporary buffer
+so it cannot clobber the outer probe.  The probe is erased after use."
+  (let* ((source (window-buffer window))
+         (probe (and (not dsh-emacs-markdown--table-probe-busy)
+                     (get-buffer-create " *dsh-emacs-markdown-measure*")))
+         (buffer (or probe
+                     (generate-new-buffer " *dsh-emacs-markdown-measure*" t))))
+    (when probe
+      (setq dsh-emacs-markdown--table-probe-busy t))
+    (unwind-protect
+        (with-current-buffer buffer
+          (let ((inhibit-read-only t))
+            (dolist (variable '(face-remapping-alist char-property-alias-alist
+                                default-text-properties))
+              (set (make-local-variable variable)
+                   (buffer-local-value variable source)))
+            (erase-buffer)
+            (insert str))
+          (let ((size
+                 (if (and (fboundp 'buffer-text-pixel-size)
+                          (or line-height (>= emacs-major-version 29)))
+                     (buffer-text-pixel-size buffer window t)
+                   ;; Emacs 28 cannot measure an undisplayed buffer; show
+                   ;; the probe in WINDOW and restore that frame's windows.
+                   (with-selected-window window
+                     (save-window-excursion
+                       (with-current-buffer buffer
+                         (set-window-buffer window buffer)
+                         (window-text-pixel-size
+                          window (point-min) (point-max) t)))))))
+            (if line-height (cdr size) (car size))))
+      (when probe
+        (setq dsh-emacs-markdown--table-probe-busy nil))
+      (when (buffer-live-p buffer)
+        (if probe
+            (with-current-buffer buffer
+              (let ((inhibit-read-only t))
+                (erase-buffer)))
+          (kill-buffer buffer))))))
 
 (defun dsh-emacs-markdown--table-measure-string (str window)
   "Return the full pixel width of STR using WINDOW's font context.
-Measure outside the destination buffer so its change ticks stay intact.
-Before Emacs 29, temporarily display the probe in WINDOW, restoring the
-window configuration even on error."
+Measure outside the destination buffer so its change ticks stay intact,
+reusing the hidden probe buffer across calls.  Before Emacs 29,
+temporarily display the probe in WINDOW, restoring the window
+configuration even on error."
   ;; The BUFFER argument preserving face remapping was added in Emacs 31.
   (if (and (>= emacs-major-version 31) (fboundp 'string-pixel-width))
       (with-selected-window window
         (string-pixel-width str (window-buffer window)))
-    (with-selected-window window
-      (let ((source (current-buffer)))
-        (with-temp-buffer
-          (dolist (variable '(face-remapping-alist char-property-alias-alist
-                              default-text-properties))
-            (set (make-local-variable variable)
-                 (buffer-local-value variable source)))
-          (insert str)
-          (if (and (>= emacs-major-version 29) (fboundp 'buffer-text-pixel-size))
-              (car (buffer-text-pixel-size (current-buffer) window t))
-            ;; This saves the selected frame, which must be WINDOW's frame.
-            (save-window-excursion
-              (set-window-buffer window (current-buffer))
-              (car (window-text-pixel-size window (point-min) (point-max) t)))))))))
+    (dsh-emacs-markdown--table-probe window str nil)))
 
 (defun dsh-emacs-markdown--table-char-pixel-width (window)
   "Return the pixel width of a space in WINDOW, shared within this render."
@@ -2011,24 +2097,11 @@ unscaled — shrinking text below 75% makes it unreadable.  This
 allows emoji (~0.77) and CJK (~0.90) through while skipping
 scripts with tall ascenders/descenders like Arabic (~0.63).")
 
-(declare-function buffer-text-pixel-size "xdisp.c"
-                  (&optional buffer window x-limit y-limit))
-
 (defun dsh-emacs-markdown--table-measure-line-height (window str)
   "Return the rendered pixel height of STR in WINDOW's font context.
-Emacs 29 can measure an undisplayed buffer; older versions preserve the
-window configuration around a temporary buffer display."
-  (let ((source (window-buffer window)))
-    (with-temp-buffer
-      (dolist (variable '(face-remapping-alist char-property-alias-alist
-                          default-text-properties))
-        (set (make-local-variable variable) (buffer-local-value variable source)))
-      (insert str)
-      (if (fboundp 'buffer-text-pixel-size)
-          (cdr (buffer-text-pixel-size (current-buffer) window t))
-        (save-window-excursion
-          (set-window-buffer window (current-buffer))
-          (cdr (window-text-pixel-size window (point-min) (point-max) t)))))))
+Reuse the hidden probe buffer across calls; older versions preserve the
+window configuration around a temporary probe display."
+  (dsh-emacs-markdown--table-probe window str t))
 
 (defun dsh-emacs-markdown--table-char-height-scale (char window)
   "Return the display height scale needed for CHAR, or nil if none.
@@ -2076,14 +2149,14 @@ WINDOW supplies the font context."
     (let ((result (copy-sequence str))
           (len (length str)))
       (dotimes (i len)
-        (let* ((ch (seq-elt result i))
+        (let* ((ch (aref result i))
                (scale (unless (< ch 128)
                         (dsh-emacs-markdown--table-char-height-scale ch window))))
           ;; Also scale a base char that's about to be widened by VS-16
           ;; (forces emoji presentation, which is what makes ⚠ become ⚠️).
           (unless scale
             (when (and (< (1+ i) len)
-                       (= (seq-elt result (1+ i)) #xFE0F))
+                       (= (aref result (1+ i)) #xFE0F))
               (setq scale (dsh-emacs-markdown--table-char-height-scale
                            #xFE0F window))))
           (when (and scale (not (get-text-property i 'display result)))
@@ -2181,6 +2254,11 @@ means \"not cached yet\" — no sentinel needed."
           (when cache (puthash face ratio cache))
           ratio))))
 
+(defvar dsh-emacs-markdown--table-wrap-pixel-window 'check
+  "Validated pixel-capable window for `--table-wrap-text', or `check'.
+`--table-wrap-text' binds this once per pass so `--table-wrap-char-width'
+does not repeat the frame capability checks for every character.")
+
 (cl-defun dsh-emacs-markdown--table-wrap-char-width (text pos &optional window)
   "Return the display width contribution of the char at POS in TEXT.
 
@@ -2199,16 +2277,21 @@ decisions match the rendered width.  This catches themes where
 inline-code or bold faces pull in a wider/narrower font and the
 unscaled `char-width' undercounts — letting an N-char wrap line
 overflow an N-cell column and push the right pipe out of line."
-  (let* ((ch (seq-elt text pos))
-         (base (if (= ch #xFE0F) 1 (char-width ch))))
-    (if-let* ((face (and window
-                         (window-live-p window)
-                         (display-graphic-p (window-frame window))
-                         (fboundp 'window-text-pixel-size)
+  (let* ((ch (aref text pos))
+         (base (if (= ch #xFE0F) 1 (char-width ch)))
+         (pixel-window
+          (if (eq dsh-emacs-markdown--table-wrap-pixel-window 'check)
+              (and window
+                   (window-live-p window)
+                   (display-graphic-p (window-frame window))
+                   (fboundp 'window-text-pixel-size)
+                   window)
+            dsh-emacs-markdown--table-wrap-pixel-window)))
+    (if-let* ((face (and pixel-window
                          (get-text-property pos 'face text))))
         (condition-case nil
             (* base (dsh-emacs-markdown--table-face-width-ratio
-                     face window))
+                     face pixel-window))
           (error base))
       base)))
 
@@ -2229,7 +2312,13 @@ different font would otherwise produce wrap lines whose pixel
 width exceeds the column budget, drifting the right pipe."
   (if (or (null text) (string-empty-p text))
       (list "")
-    (let* ((len (length text))
+    (let* ((dsh-emacs-markdown--table-wrap-pixel-window
+            (and window
+                 (window-live-p window)
+                 (fboundp 'window-text-pixel-size)
+                 (display-graphic-p (window-frame window))
+                 window))
+           (len (length text))
            (widths (make-vector len 0))
            (total 0)
            (selectors 0))

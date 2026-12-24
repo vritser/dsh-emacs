@@ -225,6 +225,11 @@ run ACTION after this read returns."
 When nil, fragments use their generic bottom-of-buffer check.  Chat buffers
 share the stream renderer's input-anchor policy instead.")
 
+(defvar dsh-emacs-ui--defer-viewport nil
+  "Non-nil while a history batch defers per-fragment viewport work.
+The batch realigns its following windows once when it ends.  Single-fragment
+updates keep their follower capture and recentering unchanged.")
+
 ;;; ---------------------------------------------------------------------------
 ;;; Customization faces
 ;;; ---------------------------------------------------------------------------
@@ -738,18 +743,19 @@ Rendering completes before editing; failed replacements roll back and signal."
             ;; Each reader's start is a marker that moves with the text: only
             ;; following windows and starts collapsed into the replaced span
             ;; need adjustment after the write.
-            (let ((followers (when dsh-emacs-ui--following-windows-function
-                               (funcall dsh-emacs-ui--following-windows-function))))
-              (setq views (cl-loop for window in (get-buffer-window-list
-                                                  (current-buffer) nil t)
-                                   collect (list window
-                                                 (if dsh-emacs-ui--following-windows-function
-                                                     (memq window followers)
-                                                   (dsh-emacs-ui--window-at-bottom-p
-                                                    window (point-max)))
-                                                 (save-excursion
-                                                   (goto-char (window-start window))
-                                                   (bolp))))))
+            (unless dsh-emacs-ui--defer-viewport
+              (let ((followers (when dsh-emacs-ui--following-windows-function
+                                 (funcall dsh-emacs-ui--following-windows-function))))
+                (setq views (cl-loop for window in (get-buffer-window-list
+                                                    (current-buffer) nil t)
+                                     collect (list window
+                                                   (if dsh-emacs-ui--following-windows-function
+                                                       (memq window followers)
+                                                     (dsh-emacs-ui--window-at-bottom-p
+                                                      window (point-max)))
+                                                   (save-excursion
+                                                     (goto-char (window-start window))
+                                                     (bolp)))))))
             (let ((range (atomic-change-group
                            (if block
                                (let* ((start (car block))
@@ -814,7 +820,7 @@ Rendering completes before editing; failed replacements roll back and signal."
               (dsh-emacs-ui--remember-block range layout)
               (setq changed t)
               range)))
-      (when changed
+      (when (and changed (not dsh-emacs-ui--defer-viewport))
         (pcase-dolist (`(,window ,at-bottom ,start-bolp) views)
           (when (window-live-p window)
             (cond

@@ -1850,5 +1850,54 @@ both followers' prompts above their viewports."
                     '(("C-c d" delete)))
                    '(send second)))))
 
+;; A history batch defers per-fragment viewport work and still follows once
+;; at the end; an ordinary single-fragment update keeps its layout work.
+(ert-deftest dsh-emacs-test-ui-history-batch-defers-fragment-layout ()
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (let ((window (selected-window))
+            (following 0) (bottom 0) (recenter-calls 0)
+            (orig-follow (symbol-function 'dsh-emacs-render--following-windows))
+            (orig-bottom (symbol-function 'dsh-emacs-ui--window-at-bottom-p))
+            (orig-recenter (symbol-function 'recenter)))
+        (set-window-buffer window (current-buffer))
+        (goto-char dsh-emacs--input-marker)
+        (insert "draft")
+        (goto-char (point-max))
+        (recenter -1)
+        (cl-letf (((symbol-function 'dsh-emacs-render--following-windows)
+                   (lambda (&rest a) (cl-incf following) (apply orig-follow a)))
+                  ((symbol-function 'dsh-emacs-ui--window-at-bottom-p)
+                   (lambda (&rest a) (cl-incf bottom) (apply orig-bottom a)))
+                  ((symbol-function 'recenter)
+                   (lambda (&rest a) (cl-incf recenter-calls) (apply orig-recenter a))))
+          (dsh-emacs-render-history-events
+           (cl-loop for i below 6
+                    append
+                    (list
+                     (list (cons 'event
+                                 (dsh-emacs-test--tool-call-event
+                                  (1+ (* i 2)) (format "h%d" i) "read"
+                                  "{\"file_path\":\"/tmp/h.txt\"}")))
+                     (list (cons 'event
+                                 (dsh-emacs-test--tool-result-event
+                                  (+ 2 (* i 2)) (format "h%d" i) nil 0
+                                  "result line"))))))
+          (ert-info ((format "%s" "history-batch-defers-per-fragment-layout"))
+            (should (= following 1))
+            (should (= bottom 1))
+            (should (= recenter-calls 1))
+            (should (dsh-emacs-ui-find-block
+                     (dsh-emacs-render--make-namespace) "tool-h5"))
+            (should (>= (window-point window) dsh-emacs--input-marker))
+            (should (equal "draft" (dsh-emacs--get-input))))
+          ;; A single changed fragment still captures and recenters normally.
+          (dsh-emacs-ui-update-fragment
+           (dsh-test--viewport-card 4) :create-new t :expanded t)
+          (should (= following 2))
+          (should (= recenter-calls 2)))))))
+
 (provide 'dsh-test-ui)
 ;;; dsh-test-ui.el ends here
