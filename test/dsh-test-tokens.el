@@ -38,12 +38,14 @@
 ;; --- Test 4: Token accumulation ---
 (ert-deftest dsh-emacs-test-tokens-usage-add ()
   :tags '(dsh-unit)
-  (let ((u1 (dsh-emacs-make-usage 100 50))
-        (u2 (dsh-emacs-make-usage 200 100)))
-    (dsh-emacs-usage-add u1 u2)
-    (ert-info ((format "%s" "usage-add"))
-      (should (and (= 300 (dsh-emacs-usage-input u1))
-                   (= 150 (dsh-emacs-usage-output u1)))))))
+  (let ((total (dsh-emacs-make-usage 100 50 3 9 0.25))
+        (delta (dsh-emacs-make-usage 200 100 10 40 0.5)))
+    (should (eq total (dsh-emacs-usage-add total delta)))
+    (should (equal total '(:input 300 :output 150 :cache-read 13
+                           :cache-write 49 :cost 0.75)))
+    (dsh-emacs-usage-add total '((outputTokens . 7) (cacheWriteTokens . 31)))
+    (should (equal total '(:input 300 :output 157 :cache-read 13
+                           :cache-write 80 :cost 0.75)))))
 
 ;; --- Test 5b: usage parsing (real dsh event shape: data.usage + camelCase) ---
 (ert-deftest dsh-emacs-test-tokens-usage-from-event-parses-real-data-usage ()

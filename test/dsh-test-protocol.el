@@ -366,7 +366,7 @@
     (should (equal '("pending")
                    (mapcar #'dsh-protocol-pending-question-call-id
                            (dsh-protocol-user-questions-active questions))))
-    (should (equal '(subagentCatalog subagent subagentTiming tokenUsage)
+    (should (equal '(catalog identity timing token-usage)
                    (mapcar #'dsh-protocol-subagent-cell-key subagents)))
     (should (equal '(23 23 23 23)
                    (mapcar #'dsh-protocol-subagent-cell-seq subagents)))
@@ -409,7 +409,7 @@
                  (view (dsh-protocol-follow-projections--from-alist baseline))
                  (cells (dsh-protocol-follow-projections-subagents view)))
       (ert-info ((format "baseline=%S" baseline))
-        (should (equal '(subagentCatalog subagent subagentTiming tokenUsage)
+        (should (equal '(catalog identity timing token-usage)
                        (mapcar #'dsh-protocol-subagent-cell-key cells)))
         (should (equal (make-list 4 seq)
                        (mapcar #'dsh-protocol-subagent-cell-seq cells)))
@@ -513,8 +513,8 @@
            (subagents (dsh-protocol-control-session-subagents session)))
       (should (equal "control-a" (dsh-protocol-control-session-session-id session)))
       (should (equal (mapcar #'dsh-protocol-projection-key projections)
-                   '("plan" "userQuestions" continuation "goal" "futureCell"
-                       "contextPressure" "permissions" "inbox")))
+                     '(plan user-questions continuation goal "futureCell"
+                            context-pressure permissions inbox)))
       (should (equal (mapcar #'dsh-protocol-projection-session-id projections)
                      (make-list 8 "control-a")))
       (pcase-let ((`(,plan ,questions ,retry ,goal ,unknown ,context ,permission ,inbox)
@@ -538,7 +538,7 @@
          (dsh-protocol-control-session-projections
           (dsh-protocol-control-session--from-alist '(empty . ((asOfSeq . 4)))))))
     (should (equal (mapcar #'dsh-protocol-projection-key projections)
-                   '("plan" "userQuestions" continuation)))))
+                   '(plan user-questions continuation)))))
 
 (ert-deftest dsh-emacs-test-protocol-control-session-tolerates-malformed-inbox ()
   :tags '(dsh-unit)
@@ -552,13 +552,12 @@
     ;; One malformed cell must not discard the rest of the session.
     (should (equal "control-bad"
                    (dsh-protocol-control-session-session-id session)))
-    (should (equal '("plan" "userQuestions" continuation "title" "inbox")
+    (should (equal '(plan user-questions continuation title inbox)
                    (mapcar #'dsh-protocol-projection-key projections)))
     (should (equal "Kept"
                    (dsh-protocol-projection-value
-                    (cl-find "title" projections
-                             :key #'dsh-protocol-projection-key
-                             :test #'equal)))))
+                    (cl-find 'title projections
+                             :key #'dsh-protocol-projection-key)))))
   (dolist (inbox '(7 "junk" ((next-turn . 7)) ((next-step . "x"))))
     (should-not (dsh-protocol-queue-items-from-inbox inbox))))
 
@@ -566,36 +565,46 @@
   :tags '(dsh-unit)
   (dolist (case
            (list
-            (list 'contextPressure '((pressureTokens . 30) (projectedTokens . 33)
-                                     (contextWindow . 100))
+            (list 'contextPressure 'context-pressure
+                  '((pressureTokens . 30) (projectedTokens . 33)
+                    (contextWindow . 100))
                   #'dsh-protocol-context-pressure-projected 33)
-            (list "permissions" '((currentValue . " custom ")) #'identity " custom ")
-            (list 'goal '((goal . ((objective . "Keep going") (phase . "active"))))
+            (list "permissions" 'permissions
+                  '((currentValue . " custom ")) #'identity " custom ")
+            (list 'goal 'goal
+                  '((goal . ((objective . "Keep going") (phase . "active"))))
                   #'dsh-protocol-goal-objective "Keep going")
-            (list "inbox"
+            (list "agentTeam" 'agent-team nil #'identity nil)
+            (list "inbox" 'inbox
                   (list (cons 'next-turn
                               (vector (dsh-emacs-test--inbox-message "i1" "queued body"))))
                   (lambda (items) (mapcar #'dsh-protocol-queue-item-text items))
                   '("queued body"))
-            (list 'plan '((active . t) (pending . :json-false))
+            (list 'plan 'plan '((active . t) (pending . :json-false))
                   #'dsh-protocol-plan-seq 23)
-            (list "userQuestions" '((active . []) (settled . []))
+            (list "userQuestions" 'user-questions '((active . []) (settled . []))
                   #'dsh-protocol-user-questions-seq 23)
-            (list 'tokenUsage '((outputTokens . 5))
+            (list "subagentCatalog" 'subagent-cell []
+                  #'dsh-protocol-subagent-cell-key 'catalog)
+            (list "subagent" 'subagent-cell nil
+                  #'dsh-protocol-subagent-cell-key 'identity)
+            (list "subagentTiming" 'subagent-cell nil
+                  #'dsh-protocol-subagent-cell-key 'timing)
+            (list 'tokenUsage 'subagent-cell '((outputTokens . 5))
                   (lambda (cell)
                     (list (dsh-protocol-subagent-cell-key cell)
                           (dsh-protocol-subagent-cell-seq cell)
                           (dsh-protocol-token-usage-output
                            (dsh-protocol-subagent-cell-value cell))))
-                  '(tokenUsage 23 5))))
-    (pcase-let* ((`(,key ,wire ,read-value ,expected) case)
+                  '(token-usage 23 5))))
+    (pcase-let* ((`(,key ,decoded ,wire ,read-value ,expected) case)
                  (projection
                   (dsh-protocol-projection--from-alist
                    `((sessionId . "control-a") (key . ,key)
                      (seq . 23) (value . ,wire)))))
       (ert-info ((format "projection key=%s" key))
         (should (equal "control-a" (dsh-protocol-projection-session-id projection)))
-        (should (equal (format "%s" key) (dsh-protocol-projection-key projection)))
+        (should (eq decoded (dsh-protocol-projection-key projection)))
         (should (equal expected
                        (funcall read-value (dsh-protocol-projection-value projection)))))))
   (let* ((raw '((nested . [1 2])))
@@ -655,7 +664,7 @@
          (cells (dsh-protocol-core-item-payload item)))
     (should (listp cells))
     (should (equal (mapcar #'dsh-protocol-projection-key cells)
-                   '("title" "plan" "tokenUsage" "userQuestions" "inbox")))
+                   '(title plan subagent-cell user-questions inbox)))
     (should (equal (mapcar #'dsh-protocol-projection-session-id cells)
                    '("batch" "batch" "batch" "batch" "batch")))
     (should (equal (dsh-protocol-projection-value (nth 0 cells)) "New title"))
@@ -710,7 +719,7 @@
          (plan (dsh-protocol-projection-value projection)))
     (should (equal "projection" (dsh-protocol-core-item-type item)))
     (should (equal "session" (dsh-protocol-projection-session-id projection)))
-    (should (equal "plan" (dsh-protocol-projection-key projection)))
+    (should (eq 'plan (dsh-protocol-projection-key projection)))
     (should (dsh-protocol-plan-active plan))
     (should-not (dsh-protocol-plan-pending plan))
     (should (= 19 (dsh-protocol-plan-seq plan))))
@@ -800,8 +809,7 @@
                            (dsh-protocol-question-options
                             (car questions)))))))
 
-;; --- Test 57: protocol layer workspace baseline / workspace-result
-;; / model-selection-result ---
+;; --- Test 57: protocol layer workspace baseline / workspace-result ---
 ;; workspace/follow baseline top-level values: items array->list,
 ;; archivedSessionIds array->list
 (ert-deftest dsh-emacs-test-protocol-protocol-workspace-list-conversion ()
@@ -911,9 +919,9 @@
            (control (dsh-protocol-control-session--from-alist
                      (cons "model-session" baseline)))
            (control-model
-            (cl-find "modelSelection"
+            (cl-find 'model-selection
                      (dsh-protocol-control-session-projections control)
-                     :key #'dsh-protocol-projection-key :test #'equal))
+                     :key #'dsh-protocol-projection-key))
            (snapshot (dsh-protocol-follow-snapshot--from-alist
                       `((cursor . 23) (records . [])
                         (projections . ,baseline))))
@@ -939,21 +947,6 @@
             (should (equal effort
                            (dsh-protocol-model-selection-reasoning-effort
                             selection)))))))))
-
-;; session/selectModel response: {selected}
-(ert-deftest dsh-emacs-test-protocol-protocol-model-selection-result ()
-  :tags '(dsh-unit)
-  (let* ((r (dsh-protocol-model-selection-result--from-alist
-             '((selected . ((provider . "deepseek")
-                            (model . "deepseek-chat")
-                            (reasoningEffort . "high"))))))
-         (sel (dsh-protocol-model-selection-result-selected r)))
-    (ert-info ((format "%s" "protocol-model-selection-result"))
-      (should (and (dsh-protocol-model-selection-p sel)
-                   (string= (dsh-protocol-model-selection-provider sel) "deepseek")
-                   (string= (dsh-protocol-model-selection-model sel) "deepseek-chat")
-                   (string= (dsh-protocol-model-selection-reasoning-effort sel)
-                            "high"))))))
 
 (ert-deftest dsh-emacs-test-protocol-message-envelope-and-attachments ()
   :tags '(dsh-unit)

@@ -724,16 +724,6 @@ The next selection is a future request choice, not the model last used."
                         (dsh-protocol--field 'lastUsed choice))))
     (dsh-protocol-model-selection--from-alist next)))
 
-(cl-defstruct (dsh-protocol-model-selection-result
-               (:constructor dsh-protocol-model-selection-result--from-alist
-                             (alist
-                              &aux
-                              (selected (and (cdr (assq 'selected alist))
-                                             (dsh-protocol-model-selection--from-alist
-                                              (cdr (assq 'selected alist))))))))
-  "The `session/selectModel' response value (the SELECTED selection)."
-  selected)
-
 (cl-defstruct (dsh-protocol-model-directory
                (:constructor dsh-protocol-model-directory--from-alist
                              (alist
@@ -1996,22 +1986,32 @@ Synthetic fork endings have no usable elapsed-time endpoint."
   input output cache-read cache-write)
 
 (cl-defstruct (dsh-protocol-subagent-cell
-               (:constructor dsh-protocol-subagent-cell--from-alist
-                             (alist &aux
-                                    (key (intern (format "%s" (cdr (assq 'key alist)))))
-                                    (seq (or (cdr (assq 'seq alist)) -1))
-                                    (present (if (assq 'present alist)
-                                                 (cdr (assq 'present alist)) t))
-                                    (value
-                                     (let ((raw (cdr (assq 'value alist))))
-                                       (pcase key
-                                         ('subagentCatalog
-                                          (mapcar #'dsh-protocol-subagent-entry--from-alist
-                                                  (dsh-protocol--list raw)))
-                                         ('subagent (and raw (dsh-protocol-subagent-identity--from-alist raw)))
-                                         ('subagentTiming (and raw (dsh-protocol-subagent-timing--from-alist raw)))
-                                         ('tokenUsage (and raw (dsh-protocol-token-usage--from-alist raw)))))))))
+               (:constructor dsh-protocol--make-subagent-cell))
+  "Sequenced catalog, identity, timing or token-usage cell."
   key seq present value)
+
+(defun dsh-protocol-subagent-cell--from-alist (alist)
+  "Decode a subagent update in ALIST, including explicit absence."
+  (pcase-let* ((name (dsh-protocol--field 'key alist))
+               (raw (dsh-protocol--field 'value alist))
+               (`(,key . ,value)
+                (pcase (if (symbolp name) (symbol-name name) name)
+                  ("subagentCatalog"
+                   (cons 'catalog
+                         (mapcar #'dsh-protocol-subagent-entry--from-alist
+                                 (dsh-protocol--list raw))))
+                  ("subagent"
+                   (cons 'identity
+                         (and raw (dsh-protocol-subagent-identity--from-alist raw))))
+                  ("subagentTiming"
+                   (cons 'timing
+                         (and raw (dsh-protocol-subagent-timing--from-alist raw))))
+                  ("tokenUsage"
+                   (cons 'token-usage
+                         (and raw (dsh-protocol-token-usage--from-alist raw)))))))
+    (dsh-protocol--make-subagent-cell
+     :key key :seq (or (dsh-protocol--field 'seq alist) -1)
+     :present (alist-get 'present alist t) :value value)))
 
 (define-error 'dsh-protocol-migration-required
   "Session requires migration; open its conversation first" 'user-error)
@@ -2184,57 +2184,61 @@ beside the last valid tasks."
 (cl-defstruct (dsh-protocol-projection
                (:constructor dsh-protocol--make-projection))
   "One session projection with a KEY and its decoded VALUE.
-KEY is a string except for the normalized `continuation' key.
-Known values are protocol structs, queue-item lists or scalar values;
-unknown values retain their wire identity for forward-compatible routing.
-UPDATE-P is non-nil when VALUE is a valid update for KEY, including an
-explicit nil Agent Team clear; it is nil when a malformed non-null Agent
-Team value must leave the last valid state alone."
+Known keys are symbols.  All four subagent updates use `subagent-cell'.
+The cell identifies its own kind.  Unknown keys remain strings and
+retain their wire values.  UPDATE-P distinguishes an explicit nil Agent
+Team clear from an invalid object that must leave the last state alone."
   session-id key value update-p)
 
-(defun dsh-protocol--projection-update-p (key value raw-value)
-  "Return non-nil when decoded VALUE is a valid update for KEY.
-RAW-VALUE is the wire value before decoding.  An explicit nil for
-`agentTeam' is a clear, while a malformed non-null wire object is ignored
-so the caller can retain the last valid projection."
-  (or (not (equal key "agentTeam"))
-      value
-      (null raw-value)))
-
-(defun dsh-protocol-projection-value--from-alist (key value &optional seq)
-  "Decode projection VALUE for string KEY at SEQ.
-Subagent cells need the enclosing update frame and are decoded separately."
-  (pcase key
-    ("contextPressure" (dsh-protocol-context-pressure--from-alist value))
-    ("permissions" (dsh-protocol-permission-value--from-alist value))
-    ("modelSelection" (dsh-protocol-model-selection-projection--from-alist value))
-    ("goal" (dsh-protocol-goal-projection--from-alist value))
-    ("agentTeam" (dsh-protocol-team-projection--from-alist value))
-    ("inbox" (dsh-protocol-queue-items-from-inbox value))
-    ("plan" (dsh-protocol-plan--from-alist value seq))
-    ("userQuestions" (dsh-protocol-user-questions--from-alist value seq))
-    (_ value)))
+(defun dsh-protocol-projection-value--from-alist (session-id name raw &optional frame)
+  "Decode SESSION-ID's NAME and RAW value from a baseline or delta FRAME.
+Skip sequenced cells in a baseline.  Their dedicated decoders also supply
+watermarks when the host leaves a field out."
+  (when-let* ((wire (if (symbolp name) (symbol-name name) name))
+              (pair
+               (pcase wire
+                 ("title" (cons 'title raw))
+                 ("contextPressure"
+                  (cons 'context-pressure
+                        (dsh-protocol-context-pressure--from-alist raw)))
+                 ("permissions"
+                  (cons 'permissions
+                        (dsh-protocol-permission-value--from-alist raw)))
+                 ("modelSelection"
+                  (cons 'model-selection
+                        (dsh-protocol-model-selection-projection--from-alist raw)))
+                 ("goal"
+                  (cons 'goal (dsh-protocol-goal-projection--from-alist raw)))
+                 ("agentTeam"
+                  (cons 'agent-team (dsh-protocol-team-projection--from-alist raw)))
+                 ("inbox" (cons 'inbox (dsh-protocol-queue-items-from-inbox raw)))
+                 ("plan"
+                  (and frame (cons 'plan (dsh-protocol-plan--from-alist
+                                          raw (dsh-protocol--field 'seq frame)))))
+                 ("userQuestions"
+                  (and frame
+                       (cons 'user-questions
+                             (dsh-protocol-user-questions--from-alist
+                              raw (dsh-protocol--field 'seq frame)))))
+                 ("conversationContinuation"
+                  (and frame (cons 'continuation
+                                   (dsh-protocol-continuation--from-alist frame t))))
+                 ((or "subagentCatalog" "subagent" "subagentTiming" "tokenUsage")
+                  (and frame (cons 'subagent-cell
+                                   (dsh-protocol-subagent-cell--from-alist frame))))
+                 (_ (cons wire raw)))))
+    (pcase-let ((`(,key . ,value) pair))
+      (dsh-protocol--make-projection
+       :session-id session-id :key key :value value
+       :update-p (or (not (eq key 'agent-team)) value (null raw))))))
 
 (defun dsh-protocol-projection--from-alist (frame)
-  "Decode one normalized projection FRAME, preserving its sequence metadata.
-An `agentTeam' value is an update when it decodes or is an explicit null;
-a malformed non-null object keeps UPDATE-P nil so consumers can ignore it."
-  (let* ((raw-key (dsh-protocol--field 'key frame))
-         (key (if (symbolp raw-key) (symbol-name raw-key) raw-key))
-         (key (if (equal key "conversationContinuation") 'continuation key))
-         (raw-value (dsh-protocol--field 'value frame))
-         (value
-          (pcase key
-            ('continuation (dsh-protocol-continuation--from-alist frame t))
-            ((or "subagentCatalog" "subagent" "subagentTiming" "tokenUsage")
-             (dsh-protocol-subagent-cell--from-alist frame))
-            (_ (dsh-protocol-projection-value--from-alist
-                key raw-value (dsh-protocol--field 'seq frame))))))
-    (dsh-protocol--make-projection
-     :session-id (dsh-protocol--field 'sessionId frame)
-     :key key
-     :value value
-     :update-p (dsh-protocol--projection-update-p key value raw-value))))
+  "Decode one normalized projection FRAME, preserving its sequence metadata."
+  (dsh-protocol-projection-value--from-alist
+   (dsh-protocol--field 'sessionId frame)
+   (dsh-protocol--field 'key frame)
+   (dsh-protocol--field 'value frame)
+   frame))
 
 (cl-defstruct (dsh-protocol-control-session
                (:constructor dsh-protocol--make-control-session))
@@ -2256,32 +2260,22 @@ For goal/inbox, missing keys stay missing and explicit nil values clear."
      :projections
      (append
       (list (dsh-protocol--make-projection
-             :session-id session-id :key "plan"
+             :session-id session-id :key 'plan
              :value (dsh-protocol-plan-baseline--from-alist baseline)
              :update-p t)
             (dsh-protocol--make-projection
-             :session-id session-id :key "userQuestions"
+             :session-id session-id :key 'user-questions
              :value (dsh-protocol-user-questions-baseline--from-alist baseline)
              :update-p t)
             (dsh-protocol--make-projection
              :session-id session-id :key 'continuation
              :value (dsh-protocol-continuation--from-alist baseline)
              :update-p t))
-      (cl-loop
-       for cell in (dsh-protocol--list (dsh-protocol--field 'values baseline))
-       for raw-key = (car-safe cell)
-       for key = (if (symbolp raw-key) (symbol-name raw-key) raw-key)
-       when (and (consp cell)
-                 (not (member key '("plan" "userQuestions" "conversationContinuation"
-                                    "subagentCatalog"
-                                    "subagent" "subagentTiming" "tokenUsage"))))
-       collect (let* ((raw-value (cdr cell))
-                      (value (dsh-protocol-projection-value--from-alist
-                              key raw-value)))
-                 (dsh-protocol--make-projection
-                  :session-id session-id :key key :value value
-                  :update-p (dsh-protocol--projection-update-p
-                             key value raw-value))))))))
+      (cl-loop for (name . raw) in (dsh-protocol--objects
+                                    (dsh-protocol--field 'values baseline))
+               for projection = (dsh-protocol-projection-value--from-alist
+                                 session-id name raw)
+               when projection collect projection)))))
 
 (defun dsh-protocol-control-baseline--from-alist (value)
   "Return nonempty session records from control baseline VALUE, in wire order.

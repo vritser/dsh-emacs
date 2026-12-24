@@ -822,16 +822,6 @@ both followers' prompts above their viewports."
           (should (= (point-min) (point-max))))))))
 
 ;; --- Test 6: face definitions ---
-(ert-deftest dsh-emacs-test-ui-user-face-exists ()
-  :tags '(dsh-unit)
-  (ert-info ((format "%s" "user-face exists"))
-    (should (facep 'dsh-emacs-user-face))))
-
-(ert-deftest dsh-emacs-test-ui-assistant-face-exists ()
-  :tags '(dsh-unit)
-  (ert-info ((format "%s" "assistant-face exists"))
-    (should (facep 'dsh-emacs-assistant-face))))
-
 (ert-deftest dsh-emacs-test-ui-tool-pending-face-exists ()
   :tags '(dsh-unit)
   (ert-info ((format "%s" "tool-pending-face exists"))

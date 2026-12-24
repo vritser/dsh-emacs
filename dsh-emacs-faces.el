@@ -29,11 +29,10 @@
 ;;
 ;; Faces are organized into:
 ;;   - Brand / accent (`dsh-emacs-accent-face')
-;;   - Roles (`dsh-emacs-user-*', 'dsh-emacs-assistant-*')
-;;   - Tool state palette (`dsh-emacs-tool-{pending,success,error,title,output}-face')
+;;   - Messages (`dsh-emacs-user-*', `dsh-emacs-assistant-body-face')
+;;   - Tool states (`dsh-emacs-tool-{pending,success,error,stopped}-face')
 ;;   - Thinking (`dsh-emacs-thinking-*')
-;;   - Activity groups (`dsh-emacs-group-*')
-;;   - UI borders (`dsh-emacs-border-*')
+;;   - Session list and workspace groups
 ;;   - Dividers / meta (`dsh-emacs-divider-face', 'dsh-emacs-meta-face')
 ;;   - Input prompt / mode-line / tokens
 
@@ -55,46 +54,6 @@
 
 (defcustom dsh-emacs-color-accent-dark "#22c3ee"
   "Primary accent color for dark themes."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-border "#b8c1cc"
-  "Rounded border color (light)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-border-dark "#3b4252"
-  "Rounded border color (dark)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-border-muted "#e0e0e0"
-  "Muted border color (light)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-border-muted-dark "#313244"
-  "Muted border color (dark)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-user "#0b7285"
-  "User message label color (light)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-user-dark "#4dd0e1"
-  "User message label color (dark)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-assistant "#52606d"
-  "Assistant message label color (light)."
-  :type 'string
-  :group 'dsh-emacs-faces)
-
-(defcustom dsh-emacs-color-assistant-dark "#a8b3c2"
-  "Assistant message label color (dark)."
   :type 'string
   :group 'dsh-emacs-faces)
 
@@ -171,15 +130,8 @@ Used by the Composer Next Message glyph."
   :group 'dsh-emacs-faces)
 
 ;;; ---------------------------------------------------------------------------
-;;; Role labels
+;;; Messages
 ;;; ---------------------------------------------------------------------------
-
-(defface dsh-emacs-user-face
-  `((((background light)) :foreground ,dsh-emacs-color-user :weight bold)
-    (((background dark))  :foreground ,dsh-emacs-color-user-dark :weight bold)
-    (t :inherit font-lock-keyword-face :weight bold))
-  "User message label (You)."
-  :group 'dsh-emacs-faces)
 
 (defface dsh-emacs-user-block-face
   '((t))
@@ -202,13 +154,6 @@ Used by the Composer Next Message glyph."
   "Readable completion summaries and reply footers using theme typography.
 The explicit normal weight cancels the fragment title's bold face; callers
 must place this face before the title face in the face list."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-assistant-face
-  `((((background light)) :foreground ,dsh-emacs-color-assistant :weight bold)
-    (((background dark))  :foreground ,dsh-emacs-color-assistant-dark :weight bold)
-    (t :inherit font-lock-string-face :weight bold))
-  "Assistant message label (Assistant)."
   :group 'dsh-emacs-faces)
 
 (defface dsh-emacs-assistant-body-face
@@ -370,23 +315,6 @@ accent.  Other colored dots and expanded card bodies keep their own faces."
   "Tool card IN / OUT section labels."
   :group 'dsh-emacs-faces)
 
-(defface dsh-emacs-tool-status-face
-  '((t :inherit italic))
-  "Tool status suffix (running / exit N / failed, etc.)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-tool-output-face
-  '((t :inherit (font-lock-string-face)))
-  "Tool invocation arguments / output text."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-tool-running-face
-  `((((background light)) :foreground ,dsh-emacs-color-tool-pending-border :weight bold)
-    (((background dark))  :foreground ,dsh-emacs-color-tool-pending-border-dark :weight bold)
-    (t :inherit font-lock-warning-face :weight bold))
-  "Tool running state text (◌ pulse)."
-  :group 'dsh-emacs-faces)
-
 (defface dsh-emacs-tool-bash-prompt-face
   `((((background light)) :foreground ,dsh-emacs-color-tool-icon :weight bold)
     (((background dark))  :foreground ,dsh-emacs-color-tool-icon-dark :weight bold)
@@ -475,44 +403,14 @@ Muted like dsh web's `label-tertiary'."
   :group 'dsh-emacs-faces)
 
 ;;; ---------------------------------------------------------------------------
-;;;  Activity group
+;;;  Workspace group
 ;;; ---------------------------------------------------------------------------
 
 (defface dsh-emacs-group-face
   `((((background light)) :foreground "#555555" :weight bold)
     (((background dark))  :foreground "#aaaaaa" :weight bold)
     (t :inherit bold))
-  "Activity group header (e.g., “2 of 3 completed”)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-group-count-face
-  `((((background light)) :foreground "#888888")
-    (((background dark))  :foreground "#666666")
-    (t :inherit shadow))
-  "Activity group count (completed / total)."
-  :group 'dsh-emacs-faces)
-
-;;; ---------------------------------------------------------------------------
-;;;  UI border
-;;; ---------------------------------------------------------------------------
-
-(defface dsh-emacs-border-face
-  `((((background light)) :foreground ,dsh-emacs-color-border)
-    (((background dark))  :foreground ,dsh-emacs-color-border-dark)
-    (t :inherit shadow))
-  "Rounded border (┌─┐│└─┘)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-border-muted-face
-  `((((background light)) :foreground ,dsh-emacs-color-border-muted)
-    (((background dark))  :foreground ,dsh-emacs-color-border-muted-dark)
-    (t :inherit shadow))
-  "Muted border (collapsed / hidden indicator)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-border-tool-face
-  '((t :inherit dsh-emacs-border-face))
-  "Tool card border (inherits from border-face, overridden by tool state faces)."
+  "Session list group header, including its session count."
   :group 'dsh-emacs-faces)
 
 ;;; ---------------------------------------------------------------------------
@@ -715,29 +613,9 @@ Muted like the Goal Row's action glyphs (dsh web tints its queue actions
   "Session title in session list."
   :group 'dsh-emacs-faces)
 
-(defface dsh-emacs-session-cwd-face
-  '((t :inherit font-lock-string-face))
-  "Session CWD in session list (info view)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-session-branch-face
-  '((t :inherit font-lock-comment-face))
-  "Session git branch in session list (info view)."
-  :group 'dsh-emacs-faces)
-
 (defface dsh-emacs-session-model-face
   '((t :inherit font-lock-keyword-face))
-  "Session model name in session list (info view)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-session-id-face
-  '((t :inherit font-lock-comment-face :slant italic))
-  "Session ID in session list (info view)."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-session-status-face
-  '((t :weight bold))
-  "Session status indicator."
+  "Active workspace filter in the session list header."
   :group 'dsh-emacs-faces)
 
 (defface dsh-emacs-muted-face
@@ -804,20 +682,6 @@ Muted like the Goal Row's action glyphs (dsh web tints its queue actions
 (defface dsh-emacs-hint-face
   '((t :inherit font-lock-comment-face :slant italic))
   "Hint text."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-mode-line-buffer-face
-  '((t :weight bold))
-  "Mode line buffer name."
-  :group 'dsh-emacs-faces)
-
-(defface dsh-emacs-mode-line-badge-face
-  `((((class color) (background light))
-     :foreground "#ffffff" :background ,dsh-emacs-color-accent :weight bold)
-    (((class color) (background dark))
-     :foreground "#04121a" :background ,dsh-emacs-color-accent-dark :weight bold)
-    (t :inherit dsh-emacs-accent-face))
-  "Mode line dsh brand badge (inverted: white on light bg / dark text on dark bg)."
   :group 'dsh-emacs-faces)
 
 (defface dsh-emacs-mode-line-busy-face

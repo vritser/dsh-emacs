@@ -15,17 +15,13 @@
 ;; Public API:
 ;;
 ;;   (dsh-emacs-format-tokens 12345)
-;;     => "12.3k"
+;;     => "12k"
 ;;
 ;;   (dsh-emacs-format-tokens 1234567)
 ;;     => "1.2M"
 ;;
 ;;   (dsh-emacs-usage-from-event assistant/message-event-alist)
 ;;     => (:input 626 :output 155 :cache-read 7168 :cache-write 0 :cost 0.0)
-;;
-;; Real dsh events carry the usage object at `data.usage' with camelCase keys:
-;; inputTokens / outputTokens / cacheReadTokens (cacheWriteTokens, cost only
-;; when the server reports them); legacy input/output/cacheRead also work.
 ;;
 ;; Usage: the render layer calls `dsh-emacs-modeline-note-event' on every
 ;; assistant/message event to accumulate; the mode-line shows the result with
@@ -42,7 +38,7 @@
 
 (defun dsh-emacs-format-tokens (count)
   "Format COUNT (an integer) as a compact token count.
-  12345 -> \"12.3k\", 1234567 -> \"1.2M\"."
+  1234 -> \"1.2k\", 12345 -> \"12k\", 1234567 -> \"1.2M\"."
   (cond
    ((null count) "0")
    ((not (numberp count)) "0")
@@ -115,65 +111,25 @@
   "Get cost from USAGE plist."
   (plist-get usage :cost))
 
-(defun dsh-emacs-set-usage-input (usage value)
-  "Set input tokens in USAGE plist to VALUE."
-  (plist-put usage :input value))
-
-(defun dsh-emacs-set-usage-output (usage value)
-  "Set output tokens in USAGE plist to VALUE."
-  (plist-put usage :output value))
-
-(defun dsh-emacs-set-usage-cache-read (usage value)
-  "Set cache-read tokens in USAGE plist to VALUE."
-  (plist-put usage :cache-read value))
-
-(defun dsh-emacs-set-usage-cache-write (usage value)
-  "Set cache-write tokens in USAGE plist to VALUE."
-  (plist-put usage :cache-write value))
-
-(defun dsh-emacs-set-usage-cost (usage value)
-  "Set cost in USAGE plist to VALUE."
-  (plist-put usage :cost value))
-
 (defun dsh-emacs-usage-add (existing usage-or-raw)
   "Add USAGE-OR-RAW into EXISTING (a usage plist) and return it.
 USAGE-OR-RAW may be either a usage plist (see `dsh-emacs-make-usage') or a
 raw dsh `usage' alist parseable by `dsh-emacs-usage-from-message'."
-  (let ((parsed (if (and (listp usage-or-raw)
-                         (keywordp (car usage-or-raw)))
+  (let ((parsed (if (keywordp (car-safe usage-or-raw))
                     usage-or-raw
                   (dsh-emacs-usage-from-message usage-or-raw))))
-    (dsh-emacs-set-usage-input existing
-      (+ (dsh-emacs-usage-input existing)
-         (dsh-emacs-usage-input parsed)))
-    (dsh-emacs-set-usage-output existing
-      (+ (dsh-emacs-usage-output existing)
-         (dsh-emacs-usage-output parsed)))
-    (dsh-emacs-set-usage-cache-read existing
-      (+ (dsh-emacs-usage-cache-read existing)
-         (dsh-emacs-usage-cache-read parsed)))
-    (dsh-emacs-set-usage-cache-write existing
-      (+ (dsh-emacs-usage-cache-write existing)
-         (dsh-emacs-usage-cache-write parsed)))
-    (dsh-emacs-set-usage-cost existing
-      (+ (dsh-emacs-usage-cost existing)
-         (dsh-emacs-usage-cost parsed)))
-    existing))
+    (dolist (key '(:input :output :cache-read :cache-write :cost) existing)
+      (cl-incf (plist-get existing key) (plist-get parsed key)))))
 
 (defun dsh-emacs-usage-from-message (usage-alist)
-  "Parse USAGE-ALIST (a raw dsh `usage' object) into a usage plist.
-Real dsh events carry the usage object at `data.usage' with camelCase keys:
-inputTokens / outputTokens / cacheReadTokens (plus cacheWriteTokens and
-cost when the server reports them).  The legacy short keys
-(input/output/cacheRead/cacheWrite/cost) are also tolerated.  Returns a
-zero usage when USAGE-ALIST is nil or carries no token numbers."
+  "Return the usage plist for USAGE-ALIST, defaulting missing fields to zero.
+See `dsh-protocol-message-usage--from-alist' for accepted input formats."
   (apply #'dsh-emacs-make-usage
          (dsh-protocol-message-usage--from-alist usage-alist)))
 
 (defun dsh-emacs-usage-from-event (event-alist)
-  "From an `assistant/message' EVENT-ALIST, return its usage struct.
-Real dsh events carry the usage object at `data.usage'; an event without
-one yields a zero struct."
+  "Return the usage plist for an `assistant/message' EVENT-ALIST.
+An event without usage yields a zero usage plist."
   (apply #'dsh-emacs-make-usage
          (dsh-protocol-message-usage--from-alist event-alist :event-p t)))
 
@@ -184,13 +140,6 @@ one yields a zero struct."
    ((< pct 50.0) 'dsh-emacs-modeline-ctx-ok-face)
    ((< pct 80.0) 'dsh-emacs-modeline-ctx-warn-face)
    (t 'dsh-emacs-modeline-ctx-crit-face)))
-
-(defun dsh-emacs-subagent-token-total (usage)
-  "Total decoded cumulative USAGE, including both cache components."
-  (+ (dsh-protocol-token-usage-input usage)
-     (dsh-protocol-token-usage-output usage)
-     (dsh-protocol-token-usage-cache-read usage)
-     (dsh-protocol-token-usage-cache-write usage)))
 
 (provide 'dsh-emacs-tokens)
 
