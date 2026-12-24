@@ -213,6 +213,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Cache an empty slash-command catalog.** A successful `commands/list`
+  response with no commands is now stored like any other catalog, so typing
+  `/` again uses the empty cache instead of sending a blocking HTTP request
+  on every completion; prefetch and async refresh recognize the same entry.
+
 - **Recover the core WebSocket when its handshake stalls.** The client-wide
   core socket now runs the same repeating handshake health check as chat
   sockets, closing a `:nowait' socket whose upgrade never completes so the

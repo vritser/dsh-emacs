@@ -203,6 +203,10 @@ SESSION-ID (default: the active session), or nil when not yet fetched."
   (cdr (assoc (or session-id (dsh-emacs--active-session-id))
               dsh-emacs--command-catalogs)))
 
+(defun dsh-emacs-command--fetched-p (session-id)
+  "Non-nil when SESSION-ID's command catalog has been fetched (even empty)."
+  (assoc session-id dsh-emacs--command-catalogs))
+
 (defun dsh-emacs-command--cache-catalog (session-id items)
   "Store ITEMS as the cached catalog of SESSION-ID."
   (setq dsh-emacs--command-catalogs
@@ -242,7 +246,7 @@ overwriting the newer catalog."
            (let ((items (and ok
                              (mapcar #'dsh-protocol-command--from-alist
                                      (dsh-protocol--list value)))))
-             (when items
+             (when ok
                (dsh-emacs-command--cache-catalog session-id items))
              (when (and (not abandoned) (functionp callback))
                (condition-case nil
@@ -258,28 +262,30 @@ service a timer that starts a prefetch, which may install a newer catalog
 before this read returns.  In that case the older synchronous result is
 not cached (and the newer catalog is returned when it landed) — the same
 latest-request-wins rule as the asynchronous fetch."
-  (or (dsh-emacs-command-catalog session-id)
-      (let ((request (cons session-id 'sync)))
-        (dsh-emacs-command-catalog-invalidate session-id)
-        (push request dsh-emacs--command-fetch-inflight)
-        (unwind-protect
-            (let* ((res (dsh-emacs--rpc-request
-                         "commands/list"
-                         (dsh-protocol-commands-list-request session-id)))
-                   (items (and (car res)
-                               (mapcar #'dsh-protocol-command--from-alist
-                                       (dsh-protocol--list (cdr res))))))
-              (cond
-               ((null items)
-                (message "Failed to list commands: %s"
-                         (dsh-emacs-rpc-error-text (cdr res)))
-                nil)
-               ((eq request (assoc session-id dsh-emacs--command-fetch-inflight))
-                (dsh-emacs-command--cache-catalog session-id items)
-                items)
-               (t (or (dsh-emacs-command-catalog session-id) items))))
-          (setq dsh-emacs--command-fetch-inflight
-                (delq request dsh-emacs--command-fetch-inflight))))))
+  (if (dsh-emacs-command--fetched-p session-id)
+      (dsh-emacs-command-catalog session-id)
+    (let ((request (cons session-id 'sync)))
+      (dsh-emacs-command-catalog-invalidate session-id)
+      (push request dsh-emacs--command-fetch-inflight)
+      (unwind-protect
+          (let* ((res (dsh-emacs--rpc-request
+                       "commands/list"
+                       (dsh-protocol-commands-list-request session-id)))
+                 (items (and (car res)
+                             (mapcar #'dsh-protocol-command--from-alist
+                                     (dsh-protocol--list (cdr res))))))
+            (cond
+             ((not (eq request (assoc session-id dsh-emacs--command-fetch-inflight)))
+              (dsh-emacs-command-catalog session-id))
+             ((car res)
+              (dsh-emacs-command--cache-catalog session-id items)
+              items)
+             (t
+              (message "Failed to list commands: %s"
+                       (dsh-emacs-rpc-error-text (cdr res)))
+              nil)))
+        (setq dsh-emacs--command-fetch-inflight
+              (delq request dsh-emacs--command-fetch-inflight))))))
 
 
 (defun dsh-emacs-command-catalog-prefetch (session-id)
@@ -292,7 +298,7 @@ cached and no fetch is already in flight.  Retain the calling buffer and
 server owner; do nothing if either expires.  Returns the timer, or nil."
   (when (and dsh-emacs-command-prefetch
              session-id
-             (not (dsh-emacs-command-catalog session-id)))
+             (not (dsh-emacs-command--fetched-p session-id)))
     (unless (eq (cdr (assoc session-id dsh-emacs--command-fetch-inflight)) 'async)
       (let ((origin (current-buffer))
             (owner (dsh-emacs--server-capture-owner)))
@@ -316,11 +322,12 @@ open.  Runs asynchronously; the result is shown via message."
     (dsh-emacs-command-catalog-invalidate sid)
     (dsh-emacs-command-catalog-fetch
      sid
+     ;; nil items means either failure or an empty catalog; the cache entry
+     ;; tells the two apart.
      (lambda (items)
-       (message (if items
-                    "Slash commands refreshed: %d available"
-                  "Slash command refresh failed (see *Messages*)")
-                (if items (length items) 0))))))
+       (if (dsh-emacs-command--fetched-p sid)
+           (message "Slash commands refreshed: %d available" (length items))
+         (message "Slash command refresh failed (see *Messages*)"))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Interactive entry points

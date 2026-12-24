@@ -118,7 +118,9 @@
                      (lambda (path &rest _) (setq opened path))))
             (dsh-emacs-command t)
             (ert-info ((format "%s" "slash-menu-prefix-opens-skill-file"))
-              (should (equal requests '("commands/list")))
+              ;; The empty command catalog is cached, so completion does not
+              ;; refetch it before opening the skill.
+              (should-not requests)
               (should (equal "/tmp/skills/review/SKILL.md" opened)))))
       (kill-buffer buf))))
 

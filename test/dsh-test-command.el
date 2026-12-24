@@ -330,6 +330,46 @@
                            (equal again items))))))
       (setq dsh-emacs--command-catalogs old))))
 
+(ert-deftest dsh-emacs-test-command-command-catalog-empty-is-cached ()
+  :tags '(dsh-unit)
+  (let ((sid "sess-empty-commands")
+        (rpc-calls 0)
+        (async-called nil)
+        (received 'unset)
+        (old dsh-emacs--command-catalogs)
+        (old-inflight dsh-emacs--command-fetch-inflight)
+        (old-pref dsh-emacs-command-prefetch))
+    (unwind-protect
+        (progn
+          (setq dsh-emacs-command-prefetch t)
+          (cl-letf (((symbol-function 'dsh-emacs--rpc-request)
+                     (lambda (_method _params)
+                       (setq rpc-calls (1+ rpc-calls))
+                       (cons t []))))
+            (should-not (dsh-emacs-command-catalog-sync sid))
+            (should (assoc sid dsh-emacs--command-catalogs))
+            (should-not (dsh-emacs-command-catalog-sync sid))
+            (ert-info ((format "%s" "empty-command-catalog-sync-caches-once"))
+              (should (= rpc-calls 1))))
+          (let ((before (length timer-list)))
+            (dsh-emacs-command-catalog-prefetch sid)
+            (ert-info ((format "%s"
+                               "empty-command-catalog-prefetch-skips-when-cached"))
+              (should (= (length timer-list) before))))
+          (dsh-emacs-command-catalog-invalidate sid)
+          (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                     (lambda (_method _params cb)
+                       (funcall cb t []))))
+            (dsh-emacs-command-catalog-fetch
+             sid (lambda (items) (setq async-called t received items)))
+            (ert-info ((format "%s" "empty-command-catalog-async-caches"))
+              (should async-called)
+              (should-not received)
+              (should (assoc sid dsh-emacs--command-catalogs)))))
+      (setq dsh-emacs--command-catalogs old
+            dsh-emacs--command-fetch-inflight old-inflight
+            dsh-emacs-command-prefetch old-pref))))
+
 (ert-deftest dsh-emacs-test-command-command-catalog-fetch-async ()
   :tags '(dsh-unit)
   (let ((sid "sess-async")
