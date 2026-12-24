@@ -213,6 +213,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Show the staged-attachment icon in terminal Emacs.** The Attachments row
+  now uses its `▤` fallback glyph whenever the frame is non-graphical, even
+  if Emacs reports SVG support from its build, instead of a blank image
+  placeholder.
+
 - **Keep composer auto-scroll in its own window.** Typing in a chat now
   recenters only the selected window when it shows that chat; a chat visible
   in another window or frame no longer makes typing scroll an unrelated

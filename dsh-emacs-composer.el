@@ -584,7 +584,7 @@ Graphical Emacs renders the SVG Repo `attachment' icon tinted from
 `dsh-emacs-composer-attachment-face'; terminal Emacs falls back to the
 \"▤\" glyph.  Sized like the transcript's tool icons (a 16px canvas at
 one line height); callers add the separating space before the name."
-  (if (image-type-available-p 'svg)
+  (if (and (display-graphic-p) (image-type-available-p 'svg))
       (propertize
        "  " 'display
        (create-image

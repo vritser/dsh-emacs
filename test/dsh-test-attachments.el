@@ -444,6 +444,22 @@
                            (equal stash (base64-decode-string png-b64)))))))
       (kill-buffer buf))))
 
+(ert-deftest dsh-emacs-test-attachments-icon-falls-back-on-terminals ()
+  :tags '(dsh-unit)
+  ;; Terminal Emacs can report SVG support from the build while being unable
+  ;; to display images; the row must still get its one-column glyph, not a
+  ;; blank image placeholder.
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) nil))
+            ((symbol-function 'image-type-available-p) (lambda (_type) t)))
+    (ert-info ((format "%s" "terminal-attachment-icon-uses-glyph"))
+      (should (equal (dsh-emacs-composer--attachment-icon)
+                     (propertize "▤ " 'face 'dsh-emacs-composer-attachment-face)))))
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) t))
+            ((symbol-function 'image-type-available-p) (lambda (_type) nil)))
+    (ert-info ((format "%s" "graphic-without-svg-uses-glyph"))
+      (should (equal (dsh-emacs-composer--attachment-icon)
+                     (propertize "▤ " 'face 'dsh-emacs-composer-attachment-face))))))
+
 ;; --- Test 48e: clipboard paste stages an attachment and a Composer row,
 ;; and the next send consumes both ---
 (ert-deftest dsh-emacs-test-attachments-paste-stages-one-attachment ()
@@ -507,18 +523,19 @@
 (ert-deftest dsh-emacs-test-attachments-icon-renders-as-image ()
   :tags '(dsh-unit)
   (skip-unless (image-type-available-p 'svg))
-  (with-temp-buffer
-    (dsh-emacs-mode)
-    (setq dsh-emacs--pending-attachments
-          '(((name . "pasted.png") (mediaType . "image/png") (data . ""))))
-    (dsh-emacs-composer-refresh)
-    (let* ((property 'dsh-emacs-composer-attachments-row)
-           (start (text-property-any (point-min) (point-max) property t)))
-      (should start)
-      (let ((end (next-single-property-change start property nil (point-max))))
-        (should (cl-loop for pos from start below end
-                         thereis (eq 'image (car-safe
-                                             (get-text-property pos 'display)))))))))
+  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _frame) t)))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq dsh-emacs--pending-attachments
+            '(((name . "pasted.png") (mediaType . "image/png") (data . ""))))
+      (dsh-emacs-composer-refresh)
+      (let* ((property 'dsh-emacs-composer-attachments-row)
+             (start (text-property-any (point-min) (point-max) property t)))
+        (should start)
+        (let ((end (next-single-property-change start property nil (point-max))))
+          (should (cl-loop for pos from start below end
+                           thereis (eq 'image (car-safe
+                                               (get-text-property pos 'display))))))))))
 
 ;; --- Test 48f: a `!' line carrying a staged image goes to the model, not
 ;; the local shell ---
