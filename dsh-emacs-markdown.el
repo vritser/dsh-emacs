@@ -420,12 +420,13 @@ A corrected reply can contain identical text with a new owner."
   "Display RESULT only if MARKER still identifies the original SOURCE."
   (when-let* ((buffer (marker-buffer marker))
               (start (marker-position marker)))
+    ;; The target check needs the request's identity, not a live position.
+    (set-marker marker nil)
     (with-current-buffer buffer
       (save-restriction
         (widen)
         (when-let* ((end (dsh-emacs-markdown--math-target-end
                           start source 'dsh-emacs-markdown-math marker)))
-          (set-marker marker nil)
           (with-silent-modifications
             (remove-text-properties start end '(dsh-emacs-markdown-math nil))
             (when-let* ((dsh-emacs-markdown-latex)
@@ -433,7 +434,8 @@ A corrected reply can contain identical text with a new owner."
               (put-text-property start end 'display image))))))))
 
 (defun dsh-emacs-markdown--reflow-math-table (marker original text prepared)
-  "Publish PREPARED only if MARKER still starts the ORIGINAL table with TEXT."
+  "Release MARKER and publish PREPARED if the ORIGINAL table still has TEXT.
+PREPARED is nil if all previews failed."
   (when-let* ((buffer (marker-buffer marker))
               (start (marker-position marker)))
     (set-marker marker nil)
@@ -441,9 +443,12 @@ A corrected reply can contain identical text with a new owner."
       (save-excursion
         (save-restriction
           (widen)
-          (when-let* ((dsh-emacs-markdown-latex)
+          (when-let* ((prepared)
+                      (dsh-emacs-markdown-latex)
                       (end (dsh-emacs-markdown--math-target-end
                             start text 'dsh-emacs-markdown-table-source original)))
+            (remove-text-properties 0 (length prepared)
+                                    '(dsh-emacs-markdown-math nil) prepared)
             (let ((inhibit-read-only t)
                   (buffer-undo-list t))
               (atomic-change-group
@@ -453,8 +458,7 @@ A corrected reply can contain identical text with a new owner."
 
 (defun dsh-emacs-markdown--preview-table-math (start end source)
   "Resolve formulas from unwrapped SOURCE, then reflow START..END once."
-  (let* ((marker (copy-marker start t))
-         (text (buffer-substring-no-properties start end))
+  (let* ((text (buffer-substring-no-properties start end))
          ;; Count first.  Startup errors can call back synchronously.
          (jobs (cl-loop with prop = 'dsh-emacs-markdown-math
                         for from = 0 then to
@@ -464,6 +468,7 @@ A corrected reply can contain identical text with a new owner."
                         for request = (get-text-property from prop source)
                         when request collect (list from to request)))
          (remaining (length jobs))
+         (marker (and jobs (copy-marker start t)))
          prepared)
     (with-silent-modifications
       (remove-text-properties start end '(dsh-emacs-markdown-math nil)))
@@ -475,9 +480,7 @@ A corrected reply can contain identical text with a new owner."
            (when-let* ((image (dsh-emacs-markdown--math-result-image result)))
              (unless prepared (setq prepared (copy-sequence source)))
              (put-text-property from to 'display image prepared))
-           (when (and (zerop (cl-decf remaining)) prepared)
-             (remove-text-properties 0 (length prepared)
-                                     '(dsh-emacs-markdown-math nil) prepared)
+           (when (zerop (cl-decf remaining))
              (condition-case err
                  (dsh-emacs-markdown--reflow-math-table marker source text prepared)
                (error (message "MathJax table failed: %s"
@@ -505,10 +508,14 @@ Submit each formatted table as one batch using its stored source."
               (dsh-emacs-markdown--preview-table-math beg finish table)
               (setq next finish)))
            ((markerp request)
-            ;; A replacement may leave the marker after the opener.
-            ;; Never advance it into a multiline formula when only
-            ;; its last line was revisited.
-            (when (> request pos) (set-marker request pos)))
+            (if (eq (marker-buffer request) (current-buffer))
+                ;; A replacement may leave the marker after the opener.
+                ;; Never advance it into a multiline formula when only
+                ;; its last line was revisited.
+                (when (> request pos) (set-marker request pos))
+              ;; A partial correction can outlive its callback.
+              (with-silent-modifications
+                (remove-text-properties pos next '(dsh-emacs-markdown-math nil)))))
            (t
             (let ((marker (copy-marker pos t))
                   (source (buffer-substring-no-properties pos next)))
@@ -522,6 +529,17 @@ Submit each formatted table as one batch using its stored source."
 (defun dsh-emacs-markdown--yank-plain (text)
   "Insert TEXT without the rendered transcript's properties when yanking."
   (insert (substring-no-properties text)))
+
+(defun dsh-emacs-markdown--release-inline-markers (resources &optional code)
+  "Detach the parse positions of RESOURCES and inline CODE spans."
+  (pcase-dolist (`(,start ,beg ,end ,finish . ,_) resources)
+    (set-marker start nil)
+    (set-marker beg nil)
+    (set-marker end nil)
+    (set-marker finish nil))
+  (pcase-dolist (`(,_ ,beg . ,end) code)
+    (set-marker beg nil)
+    (set-marker end nil)))
 
 (cl-defun dsh-emacs-markdown-replace-markup (&key force
                                                   (render-images t)
@@ -584,7 +602,8 @@ all stream markers.  Return the (START . END) formatted range."
                 (point-max)))
          (scan (plist-get stream-state :scan))
          (start (if force (point-min)
-                  (dsh-emacs-markdown--watermark-start stream-state))))
+                  (dsh-emacs-markdown--watermark-start stream-state)))
+         source-ranges protected resources inline-ranges)
     (unwind-protect
         (if (or (= start end)
                 (and stream-state (plist-get stream-state :open-block)))
@@ -611,7 +630,9 @@ all stream markers.  Return the (START . END) formatted range."
                      (closer (and closed body-start
                                   (dsh-emacs-markdown--find-block-closer
                                    body-start (plist-get open :fence))))
-                     (tail (and closer (copy-marker (cdr closer) t)))
+                     ;; Closing edits only the block, so the number of
+                     ;; characters following the closer stays constant.
+                     (tail-length (and closer (- (point-max) (cdr closer))))
                      (body-end (and body-start
                                     (if closer
                                         (max body-start (1- (car closer)))
@@ -628,24 +649,27 @@ all stream markers.  Return the (START . END) formatted range."
                          (to (min (1+ body-end) (point-max))))
                     (when (< from to)
                       (dsh-emacs-markdown--apply-source-block-body from to prefix)
-                      (plist-put open :styled-end (copy-marker to nil)))))
+                      (if styled
+                          (set-marker styled to)
+                        (plist-put open :styled-end (copy-marker to))))))
                 (when closed
                   (dsh-emacs-markdown--close-source-block
                    stream-state open highlight-blocks closer)
                   (dsh-emacs-markdown--mirror-face-to-font-lock-face
                    (point-min) (point-max) base-face))
-                (if tail
-                    (progn
+                (if tail-length
+                    (let ((tail (- (point-max) tail-length)))
                       ;; The closer can share a chunk with more Markdown.
                       ;; Resume at its tail, after the new bottom padding;
                       ;; none of that text has passed through the formatter.
-                      (dolist (key '(:scan :pending :watermark))
+                      (dolist (key '(:scan :pending))
                         (when-let* ((marker (plist-get stream-state key)))
                           (set-marker marker nil))
                         (plist-put stream-state key nil))
                       (plist-put stream-state :kind nil)
-                      (set-marker-insertion-type tail nil)
-                      (plist-put stream-state :watermark tail)
+                      (if-let* ((watermark (plist-get stream-state :watermark)))
+                          (set-marker watermark tail)
+                        (plist-put stream-state :watermark (copy-marker tail)))
                       (save-restriction
                         (narrow-to-region tail (point-max))
                         (dsh-emacs-markdown-replace-markup
@@ -664,57 +688,54 @@ all stream markers.  Return the (START . END) formatted range."
                                           '(dsh-emacs-markdown-watermark nil))))
               (let ((origin (point-min)))
                 (narrow-to-region start end)
-                (pcase-let* ((source-ranges
-                              (vconcat (dsh-emacs-markdown--make-markers
-                                        (dsh-emacs-markdown--source-block-ranges))))
-                             (`(,resources ,inline-ranges ,pending)
-                              (dsh-emacs-markdown--scan-inline
-                               source-ranges (and stream-state (not final)))))
+                (setq source-ranges
+                      (vconcat (dsh-emacs-markdown--make-markers
+                                (dsh-emacs-markdown--source-block-ranges))))
+                (let (pending)
+                  (pcase-setq
+                   `(,resources ,inline-ranges ,pending)
+                   (dsh-emacs-markdown--scan-inline
+                    source-ranges (and stream-state (not final))))
                   ;; Leave unfinished math untouched until the next flush.
                   (when pending (narrow-to-region start pending))
                   (when render-images
                     (dsh-emacs-markdown--replace-image-file-paths
                      :avoid-ranges source-ranges :final (or final (not stream-state))))
-                  (let* ((protected
-                          (dsh-emacs-markdown--sort-ranges
-                           source-ranges (dsh-emacs-markdown--make-markers
-                                          (dsh-emacs-markdown--frozen-ranges))))
-                         (_ (dsh-emacs-markdown--replace-headers
-                             :avoid-ranges protected))
-                         (raw-resources
-                          (let ((rendered
-                                 (nconc
-                                  (when render-images
-                                    (dsh-emacs-markdown--replace-images resources))
-                                  (dsh-emacs-markdown--replace-links resources))))
-                            (prog1 (cl-set-difference resources rendered
-                                                      :test #'eq)
-                              ;; Label properties now own resource identity.
-                              ;; Stop maintaining parse markers during edits.
-                              (dolist (resource rendered)
-                                (dolist (marker (seq-take resource 4))
-                                  (set-marker marker nil))))))
-                         (destination-ranges
+                  (setq protected
+                        (dsh-emacs-markdown--sort-ranges
+                         source-ranges (dsh-emacs-markdown--make-markers
+                                        (dsh-emacs-markdown--frozen-ranges))))
+                  (dsh-emacs-markdown--replace-headers :avoid-ranges protected)
+                  (let ((rendered (nconc
+                                   (when render-images
+                                     (dsh-emacs-markdown--replace-images resources))
+                                   (dsh-emacs-markdown--replace-links resources))))
+                    ;; Resolved labels now own their identity as properties.
+                    ;; Only raw destinations need to follow emphasis edits.
+                    (setq resources (cl-set-difference resources rendered :test #'eq))
+                    (dsh-emacs-markdown--release-inline-markers rendered))
+                  (let* ((destination-ranges
                           (mapcar (lambda (resource)
                                     (cons (if (nth 4 resource)
                                               (nth 2 resource)
                                             (car resource))
                                           (nth 3 resource)))
-                                  raw-resources))
+                                  resources))
                          (avoid-ranges (dsh-emacs-markdown--sort-ranges
                                         protected destination-ranges
                                         (mapcar #'cdr inline-ranges))))
                     ;; Containment-only avoid checks cannot stop a delimiter
                     ;; pair crossing a URL boundary.  Style each prose gap.
-                    (let ((cursor (copy-marker (point-min))))
+                    ;; Edits never precede CURSOR.  Read the final gap's
+                    ;; end after the earlier gaps have been shortened.
+                    (let ((cursor (point-min)))
                       (seq-doseq
                           (range (vconcat
                                   (dsh-emacs-markdown--sort-ranges destination-ranges)
-                                  (vector (cons (point-max-marker)
-                                                (point-max-marker)))))
-                        (when (< cursor (car range))
+                                  [nil]))
+                        (when (< cursor (or (car range) (point-max)))
                           (save-restriction
-                            (narrow-to-region cursor (car range))
+                            (narrow-to-region cursor (or (car range) (point-max)))
                             (when (save-excursion
                                     (goto-char (point-min))
                                     (re-search-forward "[*_~]" nil t))
@@ -732,7 +753,7 @@ all stream markers.  Return the (START . END) formatted range."
                                              (strike-changed (dsh-emacs-markdown--replace-strikethroughs
                                                               :avoid-ranges avoid-ranges)))
                                          (or italic-changed bold-changed strike-changed)))))))
-                        (set-marker cursor (max cursor (cdr range)))))
+                        (when range (setq cursor (max cursor (cdr range))))))
                     (dsh-emacs-markdown--style-inline-code inline-ranges)
                     ;; Inline code and emphasis style a label after the link
                     ;; face was applied, prepending their face; put the link
@@ -808,7 +829,16 @@ all stream markers.  Return the (START . END) formatted range."
                   (dsh-emacs-markdown--set-watermark stream-state source-ranges)
                   (cons start (point-max)))))))
       (when scan (set-marker-insertion-type scan nil))
+      ;; PROTECTED includes the source markers once frozen ranges have
+      ;; been collected.  A failed pass may only have the source ranges.
+      (seq-doseq (range (or protected source-ranges))
+        (set-marker (car range) nil)
+        (set-marker (cdr range) nil))
+      (dsh-emacs-markdown--release-inline-markers resources inline-ranges)
       (when (and stream-state final)
+        ;; Empty bodies and failed highlighting bypass normal closure.
+        (when (plist-get stream-state :open-block)
+          (dsh-emacs-markdown--release-open-block stream-state))
         (when-let* ((watermark (plist-get stream-state :watermark)))
           (set-marker watermark nil)
           (setf (plist-get stream-state :watermark) nil))))))
@@ -1195,7 +1225,14 @@ when STREAMING.  Recurse into link labels but never into destinations."
                            (goto-char finish)))))
                     (t (forward-char))))))))
         (goto-char (point-min))
-        (scan (point-max) nil)))
+        ;; The caller only owns these markers after a successful scan.
+        (let (complete)
+          (unwind-protect
+              (progn
+                (scan (point-max) nil)
+                (setq complete t))
+            (unless complete
+              (dsh-emacs-markdown--release-inline-markers resources code))))))
     (list (nreverse resources) (nreverse code) pending)))
 
 (defun dsh-emacs-markdown--replace-links (resources)
@@ -1691,124 +1728,52 @@ body and finalizes it — so this pass only ever sees the opening fence."
                       open-end (match-end 0)
                       open-count (- (match-end 1) (match-beginning 1))
                       open-lang (match-string-no-properties 2))))))))
-    ;; `blocks' is in reverse document order, so earlier offsets stay valid.
-    (dolist (block blocks)
-      (let* ((open-start (nth 0 block))
-             (open-end (nth 1 block))
-             (lang (nth 2 block))
-             (close-start (nth 3 block))
-             (close-end (nth 4 block))
-             (body-start (copy-marker open-end))
-             (body-end (copy-marker (1- close-start)))
+    ;; Work backwards, including within each block.  All offsets stay
+    ;; valid until their last use, without any per-block markers.
+    (pcase-dolist (`(,open-start ,open-end ,lang ,close-start ,close-end) blocks)
+      (let* ((prefix (dsh-emacs-markdown--source-block-prefix))
+             (body-end (1- close-start))
              (highlighted (when highlight-blocks
                             (dsh-emacs-markdown--highlight-code
-                             (buffer-substring-no-properties body-start body-end)
+                             (buffer-substring-no-properties open-end body-end)
                              lang))))
-        ;; Delete in reverse position order so earlier offsets stay
-        ;; valid; body markers adjust automatically.
-        (delete-region close-start close-end)
-        (delete-region open-start open-end)
-        ;; Seed the bg panel on body chars first, then layer language
-        ;; font-lock faces on top — the foreground colors take priority
-        ;; per glyph while the `:extend t' background fills the gaps
-        ;; and reaches the right edge of the window.  Include the
-        ;; trailing `\\n' (the one that sat between body and close
-        ;; fence, preserved by the deletes above): `:extend t' only
-        ;; extends the background when the face is in effect at
-        ;; end-of-line, so without the `\\n' carrying the face the
-        ;; last body line's bg would stop at the last content char.
-        (let ((body-bg-end (min (1+ (marker-position body-end))
-                                (point-max)))
-              ;; `line-prefix' / `wrap-prefix' visually inset each
-              ;; rendered line: 2 plain cols then 2 bg-tinted cols.
-              ;; Copying chars out of the block yanks raw source with
-              ;; no leading indentation.  `wrap-prefix' handles long
-              ;; lines that wrap.  Splitting the prefix this way keeps
-              ;; the panel from running hard to the window's left edge
-              ;; while still drawing a clear tinted gutter.
-              (prefix (concat "  "
-                              (propertize
-                               "  " 'face
-                               'dsh-emacs-markdown-source-block))))
-          (put-text-property (marker-position body-start) body-bg-end
-                             'face 'dsh-emacs-markdown-source-block)
-          (dsh-emacs-markdown--apply-faces-from highlighted
-                                                  (marker-position body-start))
-          (add-text-properties (marker-position body-start) body-bg-end
-                               `(dsh-emacs-markdown-frozen t
-                                                             dsh-emacs-non-trimmable t
-                                                             rear-nonsticky (dsh-emacs-markdown-frozen
-                                                                             dsh-emacs-non-trimmable)
-                                                             line-prefix ,prefix
-                                                             wrap-prefix ,prefix))
-          ;; Insert an actionable "LANG ⧉" / "snippet ⧉" label and the
-          ;; surrounding panel padding as REAL BUFFER TEXT — no
-          ;; `display' properties (which previously caused the body's
-          ;; first char to be hidden / clipped, see #597 "Make code
-          ;; block label actual buffer text"), no overlays.  Layout
-          ;; relative to the original body: `<vpad>\\n<label>\\n\\n
-          ;; <body>\\n<vpad>\\n', where each padding `\\n' carries the
-          ;; panel bg face so its line renders as a tinted blank line.
-          ;; RET or mouse-1 on the label kills the body to the kill
-          ;; ring.  `content-start' uses insertion-type t so it stays
-          ;; AFTER the inserted prefix, giving the kill-action a
-          ;; stable pointer to body content even though `body-start'
-          ;; itself collapses to the leading vpad's first char.
-          ;; After insertion we carry the body's caller-set properties
-          ;; (`invisible', agent-shell-ui block/section markers,
-          ;; `read-only', etc.) onto the inserted chars — propertize'd
-          ;; inserts ignore stickiness, and without this the inserted
-          ;; prefix punches a hole in the caller's contiguous block
-          ;; range and breaks toggle/replace operations.
-          (let* ((content-start (copy-marker (marker-position body-start) t))
-                 (header (dsh-emacs-markdown--source-block-header lang prefix))
-                 (carried (dsh-emacs-markdown--carry-properties body-start)))
-            (goto-char body-start)
-            (insert header)
-            (when carried
-              (add-text-properties (marker-position body-start)
-                                   (marker-position content-start)
-                                   carried))
-            ;; Tag body content so the label's copy action can locate
-            ;; it by text property, survives a propertized copy into
-            ;; another buffer (e.g. viewport).
-            (put-text-property (marker-position content-start)
-                               (marker-position body-end)
-                               'dsh-emacs-markdown-source-block-body t)
-            ;; Bottom vpad: insert a single tinted `\\n' AFTER the
-            ;; body's trailing newline so the panel ends on a blank
-            ;; tinted line below the last body line.  body-end
-            ;; (insertion-type nil) stays put across this insert; the
-            ;; vpad lives at [body-end, body-end+1) within the buffer.
-            (save-excursion
-              (when (and (< (marker-position body-end) (point-max))
-                         (eq (char-after (marker-position body-end)) ?\n))
-                (goto-char (1+ (marker-position body-end)))
-                (let ((vpad-start (point)))
-                  (insert (dsh-emacs-markdown--source-block-vpad-line prefix))
-                  (when carried
-                    (add-text-properties vpad-start (point) carried)))))
-            ))))
-      ;; Everything complete has been rendered.  A fence that is still open at
-      ;; the end of the ready range is rendered eagerly when a live stream is
-      ;; attached, so its chrome lands before its body is displayed.  The
-      ;; stream scanner holds its opening line in :pending / :kind.
-      (when (and stream-state
-                 (integerp (plist-get stream-state :kind)))
-        (let ((pos (plist-get stream-state :pending)))
-          (when (markerp pos)
-            (save-excursion
-              (goto-char (marker-position pos))
-              (when (looking-at
-                     (rx (zero-or-more blank)
-                         (group (>= 3 "`"))
-                         (zero-or-more blank)
-                         (group (zero-or-more (or alphanumeric "-" "+" "#")))))
-                (dsh-emacs-markdown--open-source-block
-                 (point)
-                 (match-string-no-properties 2)
-                 (- (match-end 1) (match-beginning 1))
-                 stream-state))))))))
+        ;; The panel includes the trailing newline so the background
+        ;; reaches the right edge.  The label copies only the code.
+        (dsh-emacs-markdown--apply-source-block-body open-end close-start prefix)
+        (dsh-emacs-markdown--apply-faces-from highlighted open-end)
+        (let ((carried (dsh-emacs-markdown--carry-properties open-end)))
+          (put-text-property open-end body-end
+                             'dsh-emacs-markdown-source-block-body t)
+          ;; Keep the caller's block properties contiguous across both
+          ;; inserted regions, including the blank line below the body.
+          (delete-region close-start close-end)
+          (goto-char close-start)
+          (insert (dsh-emacs-markdown--source-block-vpad-line prefix))
+          (when carried (add-text-properties close-start (point) carried))
+          (delete-region open-start open-end)
+          (goto-char open-start)
+          (insert (dsh-emacs-markdown--source-block-header lang prefix))
+          (when carried (add-text-properties open-start (point) carried)))))
+    ;; Everything complete has been rendered.  A fence that is still open at
+    ;; the end of the ready range is rendered eagerly when a live stream is
+    ;; attached, so its chrome lands before its body is displayed.  The
+    ;; stream scanner holds its opening line in :pending / :kind.
+    (when (and stream-state
+               (integerp (plist-get stream-state :kind)))
+      (let ((pos (plist-get stream-state :pending)))
+        (when (markerp pos)
+          (save-excursion
+            (goto-char (marker-position pos))
+            (when (looking-at
+                   (rx (zero-or-more blank)
+                       (group (>= 3 "`"))
+                       (zero-or-more blank)
+                       (group (zero-or-more (or alphanumeric "-" "+" "#")))))
+              (dsh-emacs-markdown--open-source-block
+               (point)
+               (match-string-no-properties 2)
+               (- (match-end 1) (match-beginning 1))
+               stream-state))))))))
 
 (defconst dsh-emacs-markdown--table-line-regexp
   (rx line-start
@@ -2939,10 +2904,15 @@ fontifying a typical block, so it runs once per mode, not per block."
           (unless (eq dsh-emacs-markdown--fontify-mode mode)
             (funcall mode)
             (setq dsh-emacs-markdown--fontify-mode mode))
-          (erase-buffer)
-          (insert code)
-          (font-lock-ensure)
-          (buffer-string)))
+          ;; Cache the mode setup without retaining the last code block.
+          (let ((buffer-undo-list t))
+            (unwind-protect
+                (progn
+                  (erase-buffer)
+                  (insert code)
+                  (font-lock-ensure)
+                  (buffer-string))
+              (erase-buffer)))))
     code))
 
 (defun dsh-emacs-markdown--resolve-lang-mode (lang)

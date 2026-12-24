@@ -134,6 +134,40 @@
     (dsh-emacs-markdown--style-source-blocks :highlight-blocks nil)
     (should (equal (buffer-string) "```text\nbody\n````\n"))))
 
+(ert-deftest dsh-emacs-test-markdown-drops-temporary-markers ()
+  :tags '(dsh-unit)
+  (dolist (fail '(nil scan publish))
+    (with-temp-buffer
+      (insert (propertize "literal " 'dsh-emacs-markdown-frozen t)
+              "`code` ![raw](missing.png) **bold**\n"
+              "```a\none\n```\n```b\ntwo\n```")
+      ;; Stop either during the inline scan or when adding the final
+      ;; yank handler to a previously frozen run.
+      (pcase fail
+        ('scan (insert "\n" (propertize "$x$" 'read-only t)))
+        ('publish (put-text-property 1 2 'read-only t)))
+      (let ((copy (symbol-function 'copy-marker))
+            (dsh-emacs-markdown-latex t)
+            (before (buffer-string))
+            markers)
+        (cl-letf (((symbol-function 'copy-marker)
+                   (lambda (&rest args)
+                     (car (push (apply copy args) markers))))
+                  ((symbol-function 'point-max-marker)
+                   (lambda () (copy-marker (point-max)))))
+          (if fail
+              (should-error (dsh-emacs-markdown-replace-markup
+                             :render-images nil :highlight-blocks nil)
+                            :type 'text-read-only)
+            (dsh-emacs-markdown-replace-markup
+             :render-images nil :highlight-blocks nil)))
+        (should (equal (buffer-string)
+                       (if (eq fail 'scan) before
+                         (concat "literal code ![raw](missing.png) bold\n"
+                                 "\na ⧉\n\none\n\n\nb ⧉\n\ntwo\n\n"))))
+        (should markers)
+        (should-not (seq-some #'marker-buffer markers))))))
+
 ;; Streaming still renders an open fence immediately and finalizes its body
 ;; through the card path rather than the complete-block scanner.
 (ert-deftest dsh-emacs-test-markdown-source-block-stream-state-preserved ()
@@ -152,6 +186,52 @@
       (should (string-match-p "(message \"hi\")" (buffer-string)))
       (should (get-text-property (string-match "message" (buffer-string))
                                  'dsh-emacs-markdown-source-block-body)))))
+
+(ert-deftest dsh-emacs-test-markdown-source-block-marker-lifetime ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((state (list :scan nil :pending nil :kind nil :watermark nil)))
+      (insert "```text\n")
+      (dsh-emacs-markdown-replace-markup :stream-state state)
+      (let* ((open (plist-get state :open-block))
+             (start (plist-get open :body-start)))
+        (goto-char (point-max))
+        (insert "first\n")
+        (dsh-emacs-markdown-replace-markup :stream-state state)
+        (let ((styled (plist-get open :styled-end)))
+          (goto-char (point-max))
+          (insert "second\n")
+          (dsh-emacs-markdown-replace-markup :stream-state state)
+          (should (eq styled (plist-get open :styled-end)))
+          (should (= styled (point-max)))
+          (dsh-emacs-markdown-replace-markup :stream-state state :final t)
+          (should-not (marker-buffer styled))
+          (should-not (marker-buffer start)))))))
+
+(ert-deftest dsh-emacs-test-markdown-source-block-final-cleans-up-on-early-exit ()
+  :tags '(dsh-unit)
+  (dolist (tail '(nil "body\n```\nlater"))
+    (with-temp-buffer
+      (let ((state (list :scan nil :pending nil :kind nil :watermark nil))
+            (copy (symbol-function 'copy-marker))
+            markers)
+        (cl-letf (((symbol-function 'copy-marker)
+                   (lambda (&rest args)
+                     (car (push (apply copy args) markers))))
+                  ((symbol-function 'dsh-emacs-markdown--highlight-code)
+                   (lambda (&rest _) (error "Fontification failed"))))
+          (insert "```text\n")
+          (dsh-emacs-markdown-replace-markup :stream-state state)
+          (should (plist-get state :open-block))
+          (if tail
+              (progn
+                (goto-char (point-max))
+                (insert tail)
+                (should-error (dsh-emacs-markdown-replace-markup
+                               :stream-state state :final t)))
+            (dsh-emacs-markdown-replace-markup :stream-state state :final t)))
+        (should-not (plist-get state :open-block))
+        (should-not (seq-some #'marker-buffer markers))))))
 
 ;; Font measurements are shared within one table, never across renders.
 (ert-deftest dsh-emacs-test-markdown-table-metrics-use-current-render-fonts ()
@@ -605,7 +685,8 @@
 ;; once, and a previous block's text or faces never leak into the next.
 (ert-deftest dsh-emacs-test-markdown-markdown-highlight-reuses-mode-buffer ()
   :tags '(dsh-unit)
-  (let* ((buffer (get-buffer " *dsh-emacs-markdown-fontify:emacs-lisp-mode*"))
+  (let* ((name " *dsh-emacs-markdown-fontify:emacs-lisp-mode*")
+         (buffer (get-buffer name))
          (setups 0)
          (count (lambda (&rest _) (cl-incf setups))))
     (when buffer (kill-buffer buffer))
@@ -621,7 +702,12 @@
                      second (dsh-emacs-markdown--highlight-code "(foo)" "emacs-lisp")))
             (should (string= second "(foo)"))
             (should (not (memq 'font-lock-string-face
-                               (ensure-list (get-text-property 1 'face second)))))))
+                               (ensure-list (get-text-property 1 'face second)))))
+            (should (zerop (buffer-size (get-buffer name))))
+            (cl-letf (((symbol-function 'font-lock-ensure)
+                       (lambda (&rest _) (error "Fontification failed"))))
+              (should-error (dsh-emacs-markdown--highlight-code "failed" "elisp")))
+            (should (zerop (buffer-size (get-buffer name))))))
       (advice-remove 'emacs-lisp-mode count))))
 
 ;; Emacs draws adjacent characters whose `display' values are `eq' once, so
@@ -1513,6 +1599,51 @@
                                       coding-system-for-write)))))
       (dsh-emacs-markdown--request-math '("3 \\times 4") #'ignore))
     (should (equal observed '(utf-8-unix utf-8-unix)))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-releases-stale-marker ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (goto-char (point-max))
+    (let ((dsh-emacs-markdown-latex t)
+          (start (point))
+          callbacks)
+      (cl-letf (((symbol-function 'dsh-emacs-markdown--math-available-p) #'always)
+                ((symbol-function 'mathjax-render)
+                 (lambda (callback &rest _) (push callback callbacks))))
+        (insert (propertize "$x$" 'dsh-emacs-markdown-math '("x")))
+        (dsh-emacs-markdown--preview-math start (point-max))
+        (let ((marker (get-text-property start 'dsh-emacs-markdown-math)))
+          (should (eq (marker-buffer marker) (current-buffer)))
+          ;; A correction can leave a fragment with the old request property.
+          (delete-char -1)
+          (funcall (car callbacks) '((svg . "stale")))
+          (should-not (marker-buffer marker))
+          (dsh-emacs-markdown--preview-math start (point-max))
+          (should-not (get-text-property start 'dsh-emacs-markdown-math))
+          (should-not (get-text-property start 'display))
+          (should (= 1 (length callbacks))))))))
+
+(ert-deftest dsh-emacs-test-markdown-mathjax-releases-failed-table-marker ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((source (concat "| " (propertize "$x$" 'dsh-emacs-markdown-math '("x"))
+                          " | " (propertize "$y$" 'dsh-emacs-markdown-math '("y"))
+                          " |"))
+          (copy (symbol-function 'copy-marker))
+          marker callbacks)
+      (insert source)
+      (cl-letf (((symbol-function 'copy-marker)
+                 (lambda (&rest args) (setq marker (apply copy args))))
+                ((symbol-function 'mathjax-render)
+                 (lambda (callback &rest _) (push callback callbacks))))
+        (dsh-emacs-markdown--preview-table-math (point-min) (point-max) source))
+      (should (= 2 (length callbacks)))
+      (funcall (pop callbacks) '((error . "bad formula")))
+      (should (eq (marker-buffer marker) (current-buffer)))
+      (funcall (pop callbacks) '((error . "bad formula")))
+      (should-not (marker-buffer marker))
+      (should (equal (buffer-string) source)))))
 
 (ert-deftest dsh-emacs-test-markdown-mathjax-shares-inline-scan ()
   :tags '(dsh-unit)
