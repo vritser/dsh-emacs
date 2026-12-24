@@ -312,10 +312,17 @@ The session directory only supplies the last model actually used."
    (lambda (ok result)
      (if (not ok)
          (message "Failed to read child model: %s" (dsh-emacs-rpc-error-text result))
-       (let ((choice (dsh-protocol-child-model--from-alist result)))
-         (cond (callback (funcall callback choice))
-               (choice (dsh-emacs--chat-buffer-model-sync id (current-buffer) choice))
-               (t (message "No child model was confirmed"))))))))
+       ;; This runs as an RPC callback: a migration-required projection or
+       ;; another decoding failure must become a message, not escape into
+       ;; the process filter and leave the pending read silent.
+       (condition-case err
+           (let ((choice (dsh-protocol-child-model--from-alist result)))
+             (cond (callback (funcall callback choice))
+                   (choice (dsh-emacs--chat-buffer-model-sync
+                            id (current-buffer) choice))
+                   (t (message "No child model was confirmed"))))
+         (error
+          (message "Failed to read child model: %s" (error-message-string err))))))))
 
 (defun dsh-emacs--model-catalog (prompt)
   "Read the catalog for PROMPT, resolving a child choice independently."

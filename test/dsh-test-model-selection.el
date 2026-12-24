@@ -1416,5 +1416,23 @@
                                 (get-text-property 0 'display row)))
                        rows)))))
 
+(ert-deftest dsh-emacs-test-model-selection-child-model-migration-hint-reports ()
+  :tags '(dsh-unit)
+  (let (reply invoked messages)
+    (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+               (lambda (_method _params callback) (setq reply callback)))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (apply #'format fmt args) messages))))
+      (dsh-emacs--read-child-model
+       "child" (lambda (_choice) (setq invoked t)))
+      (should reply)
+      (ert-info ("child-migration-hint-is-reported-not-signalled")
+        (funcall reply t '((kind . "migration-required") (asOfSeq . 7) (values)))
+        (should-not invoked)
+        (should (= 1 (length messages)))
+        (should (string-match-p "Failed to read child model" (car messages)))
+        (should (string-match-p "requires migration" (car messages)))))))
+
 (provide 'dsh-test-model-selection)
 ;;; dsh-test-model-selection.el ends here

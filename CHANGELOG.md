@@ -213,6 +213,12 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Report child model projection errors instead of failing silently.** A
+  child model read that receives a `migration-required` projection now shows
+  `Failed to read child model: …` as a message and leaves the pending model
+  prompt or display refresh unrun, rather than signalling an uncaught error
+  from the asynchronous RPC callback.
+
 - **Show the staged-attachment icon in terminal Emacs.** The Attachments row
   now uses its `▤` fallback glyph whenever the frame is non-graphical, even
   if Emacs reports SVG support from its build, instead of a blank image
