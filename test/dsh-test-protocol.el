@@ -1750,7 +1750,18 @@
              (json (dsh-protocol-question-answers-json (list struct))))
         (should (equal json
                        (concat "{\"answers\":[{\"id\":\"q1\","
-                               "\"selected\":[\"B\",\"A\"]}]}")))))))
+                               "\"selected\":[\"B\",\"A\"]}]}"))))
+      ;; Non-ASCII answers must return multibyte text so fallback display
+      ;; inserts into multibyte chat buffers without raw UTF-8 bytes.
+      (let* ((struct (dsh-protocol-question-answer--from-alist
+                      '((id . "q1") (selected . ["中文选项"])
+                        (custom . "自定义 😊"))))
+             (json (dsh-protocol-question-answers-json (list struct))))
+        (should (multibyte-string-p json))
+        (should (equal json
+                       (concat "{\"answers\":[{\"id\":\"q1\","
+                               "\"selected\":[\"中文选项\"],"
+                               "\"custom\":\"自定义 😊\"}]}")))))))
 
 (ert-deftest dsh-emacs-test-protocol-read-json-raw-unibyte-utf8 ()
   :tags '(dsh-unit)
@@ -1760,13 +1771,21 @@
     (ert-info ((format "%s" "raw-unibyte-utf8-decodes-correctly"))
       (should-not (multibyte-string-p raw))
       (should (equal (dsh-protocol-read-json raw) expected)))
-    ;; When native JSON accepts raw bytes, no intermediate UTF-8 decode copy
-    ;; may run on the hot path.
+    ;; When native JSON accepts raw bytes, neither string nor buffer reads
+    ;; may perform an intermediate UTF-8 decode or substring copy.
     (when dsh-protocol--native-json-accepts-unibyte-utf8-p
       (cl-letf (((symbol-function 'decode-coding-string)
                  (lambda (&rest _)
-                   (error "raw JSON payload was decoded before parsing"))))
-        (should (equal (dsh-protocol-read-json raw) expected))))))
+                   (error "raw JSON payload was decoded before parsing")))
+                ((symbol-function 'buffer-substring-no-properties)
+                 (lambda (&rest _)
+                   (error "unibyte buffer was copied before parsing"))))
+        (should (equal (dsh-protocol-read-json raw) expected))
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert raw)
+          (goto-char (point-min))
+          (should (equal (dsh-protocol-read-json) expected)))))))
 
 (provide 'dsh-test-protocol)
 ;;; dsh-test-protocol.el ends here

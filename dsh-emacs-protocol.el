@@ -85,15 +85,22 @@
 (defconst dsh-protocol--native-json-accepts-unibyte-utf8-p
   (and dsh-protocol--native-json-p
        (condition-case nil
-           (equal (cdr (assq 'text
-                             (json-parse-string
-                              (string-as-unibyte
-                               (encode-coding-string "{\"text\":\"你好😊\"}"
-                                                     'utf-8))
-                              :object-type 'alist :array-type 'array)))
-                  "你好😊")
+           (let ((raw (encode-coding-string "{\"text\":\"你好😊\"}" 'utf-8)))
+             (and (not (multibyte-string-p raw))
+                  (equal (cdr (assq 'text
+                                    (json-parse-string
+                                     raw :object-type 'alist :array-type 'array)))
+                         "你好😊")
+                  (with-temp-buffer
+                    (set-buffer-multibyte nil)
+                    (insert raw)
+                    (goto-char (point-min))
+                    (equal (cdr (assq 'text
+                                      (json-parse-buffer
+                                       :object-type 'alist :array-type 'array)))
+                           "你好😊"))))
          (error nil)))
-  "Non-nil when native JSON parses raw unibyte UTF-8 strings correctly.
+  "Non-nil when native JSON parses raw unibyte UTF-8 strings and buffers.
 Newer Emacs builds hand the bytes to the native parser without an
 intermediate decode copy; older native builds need UTF-8 decoded first.")
 
@@ -102,42 +109,55 @@ intermediate decode copy; older native builds need UTF-8 decoded first.")
 Objects use symbol-keyed alists, arrays use vectors, null is nil and
 false is `:json-false'.  Use native JSON support when available, with
 the Lisp reader as a fallback for builds without it.  Errors propagate
-to the transport boundary.  STRING may be a unibyte UTF-8 byte string
-from the wire; it is parsed without an intermediate decode copy when
-native JSON accepts those bytes, and decoded as UTF-8 otherwise."
-  (if string
-      (let ((raw (not (multibyte-string-p string))))
+to the transport boundary.  STRING or the current buffer may hold raw
+unibyte UTF-8 bytes from the wire; they are parsed without an
+intermediate decode copy when native JSON accepts them, and decoded as
+UTF-8 otherwise."
+  (if (and (null string) (not enable-multibyte-characters)
+           (not (and dsh-protocol--native-json-p
+                     dsh-protocol--native-json-accepts-unibyte-utf8-p)))
+      (dsh-protocol-read-json
+       (buffer-substring-no-properties (point) (point-max)))
+    (if (not dsh-protocol--native-json-p)
+        (let ((json-object-type 'alist)
+              (json-key-type 'symbol)
+              (json-array-type 'vector)
+              (json-null nil)
+              (json-false :json-false))
+          (if string
+              (json-read-from-string
+               (if (multibyte-string-p string)
+                   string
+                 (decode-coding-string string 'utf-8)))
+            (json-read)))
+      (let ((start (and (null string) (point)))
+            (raw (if string
+                     (not (multibyte-string-p string))
+                   (not enable-multibyte-characters))))
         (cond
-         ((not dsh-protocol--native-json-p)
-          (let ((json-object-type 'alist)
-                (json-key-type 'symbol)
-                (json-array-type 'vector)
-                (json-null nil)
-                (json-false :json-false))
-            (json-read-from-string
-             (if raw (decode-coding-string string 'utf-8) string))))
          ((and raw dsh-protocol--native-json-accepts-unibyte-utf8-p)
           (condition-case nil
-              (json-parse-string string :object-type 'alist :array-type 'array
-                                 :null-object nil :false-object :json-false)
+              (if string
+                  (json-parse-string string :object-type 'alist :array-type 'array
+                                     :null-object nil :false-object :json-false)
+                (json-parse-buffer :object-type 'alist :array-type 'array
+                                   :null-object nil :false-object :json-false))
             ;; Keep the historical error shape for malformed UTF-8.
             (json-utf8-decode-error
-             (json-parse-string (decode-coding-string string 'utf-8)
-                                :object-type 'alist :array-type 'array
-                                :null-object nil :false-object :json-false))))
-         (t
+             (when start (goto-char start))
+             (json-parse-string
+              (decode-coding-string
+               (or string (buffer-substring-no-properties start (point-max)))
+               'utf-8)
+              :object-type 'alist :array-type 'array
+              :null-object nil :false-object :json-false))))
+         (string
           (json-parse-string (if raw (decode-coding-string string 'utf-8) string)
                              :object-type 'alist :array-type 'array
-                             :null-object nil :false-object :json-false))))
-    (if dsh-protocol--native-json-p
-        (json-parse-buffer :object-type 'alist :array-type 'array
-                           :null-object nil :false-object :json-false)
-      (let ((json-object-type 'alist)
-            (json-key-type 'symbol)
-            (json-array-type 'vector)
-            (json-null nil)
-            (json-false :json-false))
-        (json-read)))))
+                             :null-object nil :false-object :json-false))
+         (t
+          (json-parse-buffer :object-type 'alist :array-type 'array
+                             :null-object nil :false-object :json-false)))))))
 
 (defun dsh-protocol-write-json (value)
   "Encode wire VALUE independently of user json.el settings.
@@ -1273,20 +1293,25 @@ SEQ is the projection's watermark, including when the capability is absent."
 (defun dsh-protocol-question-answers-json (answers)
   "Serialize ANSWERS as the host's answer document.
 ANSWERS is a list of `dsh-protocol-question-answer' structs.  The result is
-the same `{\"answers\": [...]}' text a settled `ask_user_question' result
-carries, so a caller can replay a late answer through the ordinary result
-renderer; the wire field names stay in this module."
-  (dsh-protocol-write-json
-   `((answers
-      . ,(and answers
-              (vconcat
-               (mapcar (lambda (answer)
-                         (let ((custom (dsh-protocol-question-answer-custom answer)))
-                           `((id . ,(dsh-protocol-question-answer-id answer))
-                             (selected
-                              . ,(vconcat (dsh-protocol-question-answer-selected answer)))
-                             ,@(and custom `((custom . ,custom))))))
-                       answers)))))))
+multibyte JSON text matching the `{\"answers\": [...]}' payload a settled
+`ask_user_question' result carries, so a caller can replay a late answer
+through the ordinary result renderer (or display it directly in a multibyte
+buffer); the wire field names stay in this module."
+  (let ((json
+         (dsh-protocol-write-json
+          `((answers
+             . ,(and answers
+                     (vconcat
+                      (mapcar (lambda (answer)
+                                (let ((custom (dsh-protocol-question-answer-custom answer)))
+                                  `((id . ,(dsh-protocol-question-answer-id answer))
+                                    (selected
+                                     . ,(vconcat (dsh-protocol-question-answer-selected answer)))
+                                    ,@(and custom `((custom . ,custom))))))
+                              answers))))))))
+    (if (multibyte-string-p json)
+        json
+      (decode-coding-string json 'utf-8))))
 
 ;; ---------------------------------------------------------------------------
 ;; inbox projection items (the pending-input queue since dsh 0.1.7)

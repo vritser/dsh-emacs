@@ -2103,14 +2103,14 @@ The dsh service returns UTF-8 JSON. The `url` library can leave its response
 body in a unibyte buffer, where a direct Lisp JSON read would interpret UTF-8
 bytes as separate characters. `dsh-emacs--goto-response-body` skips the HTTP
 headers in place with `skip-chars-forward`, without deleting them or shifting
-the body. `dsh-emacs--decode-response-body` then leaves multibyte responses
-untouched and hands the buffer at point to `dsh-protocol-read-json`; for
-unibyte responses it passes the raw body substring to that reader, which
-parses the UTF-8 bytes directly when native JSON accepts them and decodes them
-as UTF-8 otherwise. The response buffer is never switched to multibyte or
-rewritten. WebSocket text frames take the same raw-byte route into the
-protocol reader. This keeps Chinese titles, messages and tool results intact
-with either JSON reader without an intermediate decode copy on native builds.
+the body. `dsh-emacs--decode-response-body` then hands the buffer at point
+directly to `dsh-protocol-read-json`, which parses both multibyte and raw
+unibyte UTF-8 buffers in place when native JSON accepts them, and falls back to
+decoding the body as UTF-8 otherwise. The response buffer is never switched to
+multibyte or rewritten. WebSocket text frames take the same raw-byte route into
+the protocol reader. This keeps Chinese titles, messages and tool results intact
+with either JSON reader without an intermediate decode or substring copy on
+native builds.
 
 The outbound direction has the mirror hazard: the raw-socket requests in
 `dsh-emacs-server.el` (liveness probe, auth probe, launch-token exchange) are

@@ -1167,7 +1167,9 @@ cannot hold its own connection's heartbeat behind a rendering backlog."
                         (if fin
                             (progn
                               (process-put process 'dsh-emacs-event-fragment nil)
-                              (push (cons 1 (apply #'concat (nreverse fragment)))
+                              (push (cons 1 (if (cdr fragment)
+                                                (apply #'concat (nreverse fragment))
+                                              (car fragment)))
                                     messages))
                           (process-put process 'dsh-emacs-event-fragment fragment))))))))
             (error

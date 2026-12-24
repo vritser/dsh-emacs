@@ -3764,5 +3764,32 @@
           (should-not (process-get process 'dsh-emacs-event-messages-tail)))
       (when (process-live-p process) (delete-process process)))))
 
+(ert-deftest dsh-emacs-test-events-single-frame-avoids-concat-copy ()
+  :tags '(dsh-unit)
+  (let* ((process (dsh-test--event-process :name "dsh-single-frame-zero-copy"
+                                           :noquery t))
+         (payload (unibyte-string 123 34 111 107 34 58 116 114 117 101 125))
+         (wire (dsh-emacs-events--frame 1 payload))
+         (read-payload nil)
+         (delivered nil))
+    (unwind-protect
+        (progn
+          (process-put process 'dsh-emacs-event-ready t)
+          (cl-letf (((symbol-function 'dsh-emacs-events--read-frame)
+                     (let ((real (symbol-function 'dsh-emacs-events--read-frame)))
+                       (lambda (input &optional start)
+                         (let ((frame (funcall real input start)))
+                           (when (and frame (= (nth 0 frame) 1))
+                             (setq read-payload (nth 2 frame)))
+                           frame))))
+                    ((symbol-function 'dsh-emacs-events--dispatch-json)
+                     (lambda (_process json) (push json delivered))))
+            (dsh-emacs-events--feed-frame-input process wire))
+          (ert-info ((format "%s" "unfragmented-text-frame-reuses-read-payload"))
+            (should (= (length delivered) 1))
+            (should (eq (car delivered) read-payload))
+            (should (equal (car delivered) payload))))
+      (when (process-live-p process) (delete-process process)))))
+
 (provide 'dsh-test-events)
 ;;; dsh-test-events.el ends here

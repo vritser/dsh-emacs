@@ -924,15 +924,13 @@ Accept LF and CRLF header lines without modifying the response buffer."
 
 (defun dsh-emacs--decode-response-body ()
   "Read the current HTTP JSON body from point without modifying the buffer.
-A unibyte body is handed to the protocol reader as raw UTF-8 bytes; the
-reader decodes them only when native JSON cannot parse raw bytes directly.
-`url-retrieve' may leave JSON unibyte when the server omits a charset, so
-those bytes must never go to the Lisp reader undecoded.  Return raw JSON;
-the caller chooses the RPC or upload envelope interpretation."
-  (if enable-multibyte-characters
-      (dsh-protocol-read-json)
-    (dsh-protocol-read-json
-     (buffer-substring-no-properties (point) (point-max)))))
+Both multibyte and unibyte buffers go directly to `dsh-protocol-read-json',
+which parses raw UTF-8 bytes in place when native JSON accepts them and
+decodes them as UTF-8 otherwise.  `url-retrieve' may leave JSON unibyte when
+the server omits a charset, so those bytes never reach the Lisp reader
+undecoded.  Return raw JSON; the caller chooses the RPC or upload envelope
+interpretation."
+  (dsh-protocol-read-json))
 
 (defvar url-http-response-status)
 
@@ -953,7 +951,10 @@ an expired caller is rejected before authentication or sending."
          (url-request-extra-headers
           (append '(("Content-Type" . "application/json"))
                   (dsh-emacs--server-auth-header)))
-         (url-request-data (encode-coding-string json-data 'utf-8))
+         (url-request-data
+          (if (multibyte-string-p json-data)
+              (encode-coding-string json-data 'utf-8)
+            json-data))
          (cookie (cdr (assoc "Cookie" url-request-extra-headers))))
     ;; Lazy authentication may have yielded to stop/restart or a URL change.
     (unless (dsh-emacs--server-current-p (car owner) base)
@@ -1189,15 +1190,18 @@ Normal HTTP callbacks only run in live origins."
   "Asynchronous RPC request; CALLBACK receives (ok-p value-or-error).
 METHOD is the `namespace/method' endpoint, PARAMS the wire `args'
 content — see `dsh-protocol-rpc-request-json'."
-  (dsh-emacs--http-post
-   (format "%s/api/%s" (dsh-emacs--server-base-url) method)
-   "application/json"
-   (encode-coding-string
-    (dsh-protocol-rpc-request-json method (dsh-emacs--rpc-id) params) 'utf-8)
-   (lambda (response)
-     (let ((unwrapped (and response
-                           (dsh-protocol-rpc-result--from-alist response))))
-       (funcall callback (car unwrapped) (cdr unwrapped))))))
+  (let ((json-data (dsh-protocol-rpc-request-json
+                    method (dsh-emacs--rpc-id) params)))
+    (dsh-emacs--http-post
+     (format "%s/api/%s" (dsh-emacs--server-base-url) method)
+     "application/json"
+     (if (multibyte-string-p json-data)
+         (encode-coding-string json-data 'utf-8)
+       json-data)
+     (lambda (response)
+       (let ((unwrapped (and response
+                             (dsh-protocol-rpc-result--from-alist response))))
+         (funcall callback (car unwrapped) (cdr unwrapped)))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; CLI detection and install
