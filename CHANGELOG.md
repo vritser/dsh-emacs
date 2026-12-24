@@ -213,6 +213,12 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Harden the HTTPS token exchange.** A timed-out TLS exchange now returns
+  no cookie instead of signalling an error, its response and leftover URL
+  process buffers are always reclaimed, and only `dsh-auth-*` cookie headers
+  from the response head are accepted — proxy cookies and body text are
+  ignored.
+
 - **Keep workspace order frames from injecting `nil` into the cache.** A
   workspace id that arrives in an `order` frame before its `upsert` is now
   skipped until the workspace exists, so later list rendering and lookups do

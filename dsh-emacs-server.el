@@ -651,6 +651,35 @@ with actionable instructions rather than failing the mint synchronously."
           (setq dsh-emacs--server-auth-cookie cookie)
           cookie)))))
 
+(defun dsh-emacs--server-auth-response-cookie ()
+  "Return the `dsh-auth-*' cookie from the HTTP response at point.
+Only header lines before the blank line are searched, and the cookie name
+must start with `dsh-auth-', so proxy cookies and body text are ignored."
+  (goto-char (point-min))
+  (when-let* ((headers-end (re-search-forward "\r?\n\r?\n" nil t)))
+    (goto-char (point-min))
+    (when (re-search-forward
+           "^Set-Cookie:[ \t]*\\(dsh-auth-[_A-Za-z0-9-]+=[^;\r\n]+\\)"
+           headers-end t)
+      (match-string 1))))
+
+(defun dsh-emacs--server-auth-discard-abandoned (url before)
+  "Discard the process buffer a timed-out URL retrieval leaves behind.
+URL is the request target and BEFORE the buffer list captured before the
+synchronous retrieval.  `url-retrieve-synchronously' returns nil on timeout
+without killing its internal HTTP process buffer, so the caller cannot clean
+it through the return value."
+  (let ((target (url-recreate-url (url-generic-parse-url url))))
+    (dolist (buffer (buffer-list))
+      (unless (memq buffer before)
+        (with-current-buffer buffer
+          (when (and (bound-and-true-p url-current-object)
+                     (equal (url-recreate-url url-current-object) target)
+                     (get-buffer-process buffer))
+            (delete-process (get-buffer-process buffer))
+            (let ((kill-buffer-query-functions nil))
+              (kill-buffer buffer))))))))
+
 (defun dsh-emacs--server-auth-exchange (base token)
   "Exchange TOKEN for the `dsh-auth-*' cookie against BASE.
 BASE is the clean server origin (no query).  dsh's successful exchange is an
@@ -670,11 +699,18 @@ Returns the cookie string, else nil."
               (url-request-data nil)
               (url-request-extra-headers nil)
               (url-request-noninteractive t)
-              (url-max-redirections 0))
-          (with-current-buffer (url-retrieve-synchronously url t t 5)
-            (goto-char (point-min))
-            (when (re-search-forward "^Set-Cookie: \\([_A-Za-z0-9-]+=[^;\r\n]+\\)" nil t)
-              (match-string 1))))
+              (url-max-redirections 0)
+              (before (buffer-list))
+              response)
+          (unwind-protect
+              (progn
+                (setq response (url-retrieve-synchronously url t t 5))
+                (when response
+                  (with-current-buffer response
+                    (dsh-emacs--server-auth-response-cookie))))
+            (if (buffer-live-p response)
+                (kill-buffer response)
+              (dsh-emacs--server-auth-discard-abandoned url before))))
       (dsh-emacs--server-auth-exchange-plain url))))
 
 (defun dsh-emacs--server-auth-exchange-plain (url)
@@ -720,13 +756,7 @@ with a 303 whose header is the only place the minted cookie appears."
           (when (process-live-p proc)
             (delete-process proc))
           (with-current-buffer buf
-            (goto-char (point-min))
-            (when-let* ((headers-end (re-search-forward "\r?\n\r?\n" nil t)))
-              (goto-char (point-min))
-              (when (re-search-forward
-                     "^Set-Cookie:[ \t]*\\(dsh-auth-[_A-Za-z0-9-]+=[^;\r\n]+\\)"
-                     headers-end t)
-                (setq cookie (match-string 1))))))
+            (setq cookie (dsh-emacs--server-auth-response-cookie))))
       (kill-buffer buf))
     cookie))
 

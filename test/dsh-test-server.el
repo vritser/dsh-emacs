@@ -1287,7 +1287,8 @@
         (url-request-extra-headers '(("Cookie" . "outer-cookie")))
         (url-request-noninteractive nil)
         (request-context nil)
-        (redirs-unbounded nil))
+        (redirs-unbounded nil)
+        (response-buffer nil))
     (cl-letf (((symbol-function 'url-retrieve-synchronously)
                (lambda (&rest _)
                  (setq request-context
@@ -1295,7 +1296,8 @@
                              url-request-extra-headers url-request-noninteractive))
                  (setq redirs-unbounded (and (boundp 'url-max-redirections)
                                              (= url-max-redirections 0)))
-                 (with-current-buffer (generate-new-buffer " *dsh-https-mint*")
+                 (setq response-buffer (generate-new-buffer " *dsh-https-mint*"))
+                 (with-current-buffer response-buffer
                    (insert "HTTP/1.1 303 See Other\r\nLocation: /\r\n"
                            "Set-Cookie: dsh-auth-ABC=v1.body.sig; Path=/; HttpOnly; SameSite=Strict\r\n\r\n")
                    (current-buffer)))))
@@ -1310,7 +1312,74 @@
                          (list url-request-method url-request-data
                                url-request-extra-headers url-request-noninteractive))))
         (ert-info ((format "%s" "auth-https-exchange-parses-303-set-cookie"))
-          (should (equal "dsh-auth-ABC=v1.body.sig" cookie)))))))
+          (should (equal "dsh-auth-ABC=v1.body.sig" cookie)))
+        (ert-info ((format "%s" "auth-https-exchange-kills-response-buffer"))
+          (should-not (buffer-live-p response-buffer)))))))
+
+(ert-deftest dsh-emacs-test-server-auth-https-exchange-timeout-and-header-guard ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-base-url "https://auth.example:3080")
+        (response nil)
+        (calls 0)
+        abandoned
+        (deleted nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 'url-retrieve-synchronously)
+                   (lambda (&rest _)
+                     (setq calls (1+ calls)
+                           abandoned (generate-new-buffer
+                                      " *http auth.example:3080*"))
+                     (with-current-buffer abandoned
+                       (setq-local url-current-object
+                                   (url-generic-parse-url
+                                    "https://auth.example:3080/?token=TokTimeout")))
+                     nil))
+                  ((symbol-function 'get-buffer-process)
+                   (lambda (&optional buffer)
+                     (when (eq (or buffer (current-buffer)) abandoned)
+                       'abandoned-process)))
+                  ((symbol-function 'delete-process)
+                   (lambda (process)
+                     (when (eq process 'abandoned-process)
+                       (setq deleted t)))))
+          (ert-info ((format "%s" "auth-https-exchange-timeout-returns-nil"))
+            (should-not (dsh-emacs--server-auth-exchange
+                         "https://auth.example:3080" "TokTimeout"))
+            (should (= calls 1)))
+          (ert-info ((format "%s" "auth-https-exchange-reclaims-timeout-buffer"))
+            (should deleted)
+            (should-not (buffer-live-p abandoned))))
+      (when (buffer-live-p abandoned)
+        (kill-buffer abandoned)))
+    (dolist (body '("HTTP/1.1 303 See Other\r\n"
+                    "Set-Cookie: other=1; Path=/\r\n\r\n"
+                    "HTTP/1.1 303 See Other\r\n"
+                    "Set-Cookie: xdsh-auth-FAKE=v1.fake; Path=/\r\n\r\n"
+                    "HTTP/1.1 303 See Other\r\n"
+                    "X-Set-Cookie: dsh-auth-FAKE=v1.fake; Path=/\r\n\r\n"
+                    "HTTP/1.1 303 See Other\r\n"
+                    "Set-Cookie: other=1; Path=/\r\n\r\n"
+                    "Set-Cookie: dsh-auth-BODY=v1.fake; Path=/\r\n"))
+      (setq response (generate-new-buffer " *dsh-https-invalid*"))
+      (with-current-buffer response (insert body))
+      (cl-letf (((symbol-function 'url-retrieve-synchronously)
+                 (lambda (&rest _) response)))
+        (ert-info ((format "%s" "auth-https-exchange-only-reads-dsh-auth-headers"))
+          (should-not (dsh-emacs--server-auth-exchange
+                       "https://auth.example:3080" "TokInvalid"))
+          (should-not (buffer-live-p response)))))
+    (setq response (generate-new-buffer " *dsh-https-proxy-cookie*"))
+    (with-current-buffer response
+      (insert "HTTP/1.1 303 See Other\r\n"
+              "Set-Cookie: proxy-session=backend; Path=/\r\n"
+              "Set-Cookie: dsh-auth-GOOD=v1.good; Path=/; HttpOnly\r\n\r\n"))
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _) response)))
+      (ert-info ((format "%s" "auth-https-exchange-skips-unrelated-cookie"))
+        (should (equal "dsh-auth-GOOD=v1.good"
+                       (dsh-emacs--server-auth-exchange
+                        "https://auth.example:3080" "TokGood")))
+        (should-not (buffer-live-p response))))))
 
 ;; --- Test 93d3: ensure end-to-end --- a known token exchanges for a cookie and
 ;; caches it ---
