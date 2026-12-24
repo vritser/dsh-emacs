@@ -1011,56 +1011,32 @@
                    (symbol-value 'doom-modeline--modelines))))))))
 
 ;; --- Test 73: mode-line pure-logic reinforcement (shorten-cwd / branch
-;; cache) ---
-;; mode-line--shorten-cwd's ~ prefix, non-home paths verbatim; cached-branch's
-;; freshness logic (keeps the old value within the cache window, re-queries
-;; once stale). detect-branch goes through real git, so it is mocked here to
-;; pin down the remaining branches.
+;; segment) ---
+;; Branch cache freshness, asynchronous probing and cancellation have their
+;; own tests below; this test keeps the pure path formatting pins.
 (ert-deftest dsh-emacs-test-modeline-mode-line-shorten-cwd-home-prefix ()
   :tags '(dsh-unit)
   (with-temp-buffer
-    (let ((old-cache dsh-emacs--modeline-branch-cache))
-      (unwind-protect
-          (progn
-            ;; shorten-cwd: home prefix shortened to a ~ prefix
-            ;; (home-dir cut, relative part kept)
-            (ert-info ((format "%s" "mode-line-shorten-cwd-home-prefix"))
-              (should (equal (format "~%s" "proj")
-                             (dsh-emacs-modeline--shorten-cwd
-                              (format "%s/proj" (getenv "HOME"))))))
-            (ert-info ((format "%s" "mode-line-shorten-cwd-non-home"))
-              (should (equal "/opt/app" (dsh-emacs-modeline--shorten-cwd "/opt/app"))))
-            ;; cached-branch: keeps the old value while the cache is fresh
-            ;; (even if the mock changed it)
-            (setq dsh-emacs--modeline-branch-cache nil)
-            (cl-letf (((symbol-function 'dsh-emacs-modeline--detect-branch)
-                       (lambda () "feature/x"))
-                      (dsh-emacs-modeline-branch-refresh-interval 60))
-              (let ((b1 (dsh-emacs-modeline--cached-branch)))
-                (cl-letf (((symbol-function 'dsh-emacs-modeline--detect-branch)
-                           (lambda () "other")))
-                  (let ((b2 (dsh-emacs-modeline--cached-branch)))
-                    (ert-info ((format "%s" "mode-line-cached-branch-fresh-keeps-value"))
-                      (should (and (equal "feature/x" b1)
-                                   (equal "feature/x" b2))))
-                    ;; cache stale -> re-query the new value
-                    (setf (cdr dsh-emacs--modeline-branch-cache)
-                          (- (float-time) 999))
-                    (ert-info ((format "%s" "mode-line-cached-branch-stale-refetches"))
-                      (should (equal "other" (dsh-emacs-modeline--cached-branch))))))))
-            ;; segment-branch: a branch renders wrapped in parentheses
-            (cl-letf (((symbol-function 'dsh-emacs-modeline--cached-branch)
-                       (lambda () "main")))
-              (let ((seg (dsh-emacs-modeline--segment-branch)))
-                (ert-info ((format "%s" "mode-line-segment-branch-renders"))
-                  (should (equal "(main)" seg))
-                  (should (equal "Git branch: main"
-                                 (get-text-property 0 'help-echo seg))))))
-            ;; segment-cwd: propertize face
-            (let ((seg (dsh-emacs-modeline--segment-cwd)))
-              (ert-info ((format "%s" "mode-line-segment-cwd-face"))
-                (should (get-text-property 0 'face seg)))))
-        (setq dsh-emacs--modeline-branch-cache old-cache)))))
+    ;; shorten-cwd: home prefix shortened to a ~ prefix
+    ;; (home-dir cut, relative part kept)
+    (ert-info ((format "%s" "mode-line-shorten-cwd-home-prefix"))
+      (should (equal (format "~%s" "proj")
+                     (dsh-emacs-modeline--shorten-cwd
+                      (format "%s/proj" (getenv "HOME"))))))
+    (ert-info ((format "%s" "mode-line-shorten-cwd-non-home"))
+      (should (equal "/opt/app" (dsh-emacs-modeline--shorten-cwd "/opt/app"))))
+    ;; segment-branch: a branch renders wrapped in parentheses
+    (cl-letf (((symbol-function 'dsh-emacs-modeline--cached-branch)
+               (lambda () "main")))
+      (let ((seg (dsh-emacs-modeline--segment-branch)))
+        (ert-info ((format "%s" "mode-line-segment-branch-renders"))
+          (should (equal "(main)" seg))
+          (should (equal "Git branch: main"
+                         (get-text-property 0 'help-echo seg))))))
+    ;; segment-cwd: propertize face
+    (let ((seg (dsh-emacs-modeline--segment-cwd)))
+      (ert-info ((format "%s" "mode-line-segment-cwd-face"))
+        (should (get-text-property 0 'face seg))))))
 
 ;; Pending text paints the shared animation's cached frame without an extra pass.
 ;; Motion Line exposes its clock and visibility as variables (postmortem/002 in
@@ -1671,6 +1647,7 @@
         (dsh-emacs-modeline--whale-tail-labels '(old))
         (dsh-emacs-modeline--whale-tail-frames '(old))
         (dsh-emacs-modeline--whale-tail-gif-data "old")
+        (dsh-emacs-modeline--permission-icon-cache '(old))
         icons)
     (unwind-protect
         (progn
@@ -1687,10 +1664,262 @@
           (should-not dsh-emacs-modeline--logo-labels)
           (should-not dsh-emacs-modeline--whale-tail-labels)
           (should-not dsh-emacs-modeline--whale-tail-frames)
-          (should-not dsh-emacs-modeline--whale-tail-gif-data))
+          (should-not dsh-emacs-modeline--whale-tail-gif-data)
+          (should-not dsh-emacs-modeline--permission-icon-cache))
       (kill-buffer chat)
       (kill-buffer sessions)
       (kill-buffer other))))
+
+
+;; --- Permission shield image cache and X11 color normalization ---
+(ert-deftest dsh-emacs-test-modeline-permission-image-caches-and-normalizes ()
+  :tags '(dsh-unit)
+  (let ((create-count 0)
+        (svg nil)
+        (fg "red1")
+        (dsh-emacs-modeline--permission-icon-cache nil))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+              ((symbol-function 'image-type-available-p) (lambda (_type) t))
+              ((symbol-function 'face-foreground) (lambda (&rest _) fg))
+              ((symbol-function 'color-values)
+               (lambda (color &optional _frame)
+                 (pcase color
+                   ("red1" '(65535 0 0))
+                   ("blue" '(0 0 65535))
+                   ((pred (lambda (c)
+                            (and (stringp c) (string-prefix-p "#" c))))
+                    (let ((hex (substring color 1)))
+                      (list (* 257 (string-to-number (substring hex 0 2) 16))
+                            (* 257 (string-to-number (substring hex 2 4) 16))
+                            (* 257 (string-to-number (substring hex 4 6) 16)))))
+                   (_ '(65535 65535 65535)))))
+              ((symbol-function 'create-image)
+               (lambda (data type data-p &rest props)
+                 (cl-incf create-count)
+                 (setq svg data)
+                 (list 'image :data data :type type :data-p data-p
+                       :props props))))
+      (dotimes (_ 20)
+        (dsh-emacs-modeline--permission-image
+         "workspace-write" 'dsh-emacs-modeline-permission-face))
+      (ert-info ((format "%s" "permission-image-built-once-per-tint"))
+        (should (= create-count 1))
+        (should (string-match-p "#ff0000" svg))
+        (should-not (string-match-p "red1" svg)))
+      ;; Another shield value is a separate cache entry.
+      (dsh-emacs-modeline--permission-image
+       "read-only" 'dsh-emacs-modeline-permission-face)
+      (should (= create-count 2))
+      ;; A theme color change builds the shield in the new tint.
+      (setq fg "blue")
+      (dsh-emacs-modeline--permission-image
+       "workspace-write" 'dsh-emacs-modeline-permission-face)
+      (ert-info ((format "%s" "permission-image-rebuilds-on-theme-tint"))
+        (should (= create-count 3))
+        (should (string-match-p "#0000ff" svg)))
+      ;; Arbitrary theme colors must not grow the cache without bound.
+      (dotimes (index (+ dsh-emacs-modeline--permission-icon-cache-limit 5))
+        (setq fg (format "#%06x" index))
+        (dsh-emacs-modeline--permission-image
+         "workspace-write" 'dsh-emacs-modeline-permission-face))
+      (ert-info ((format "%s" "permission-image-cache-is-bounded"))
+        (should (<= (length dsh-emacs-modeline--permission-icon-cache)
+                    dsh-emacs-modeline--permission-icon-cache-limit))))))
+
+;; --- Setters only request a redraw when their displayed value changes ---
+(ert-deftest dsh-emacs-test-modeline-setters-update-only-on-change ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-mode)
+    (let ((updates 0))
+      (cl-letf (((symbol-function 'force-mode-line-update)
+                 (lambda (&rest _) (cl-incf updates))))
+        (dsh-emacs-modeline-set-model "m1")
+        (dsh-emacs-modeline-set-provider "p1")
+        (dsh-emacs-modeline-set-effort "high")
+        (dsh-emacs-modeline-set-preset "standard")
+        (dsh-emacs-modeline-set-permission "workspace-write")
+        (dsh-emacs-modeline-set-context-snapshot 2500 10000)
+        (ert-info ((format "%s" "setters-first-values-update"))
+          (should (= updates 6)))
+        (setq updates 0)
+        (dsh-emacs-modeline-set-model "m1")
+        (dsh-emacs-modeline-set-provider "p1")
+        (dsh-emacs-modeline-set-effort "high")
+        (dsh-emacs-modeline-set-preset "standard")
+        (dsh-emacs-modeline-set-permission "workspace-write")
+        (dsh-emacs-modeline-set-context-snapshot 2500 10000)
+        (ert-info ((format "%s" "setters-same-values-are-silent"))
+          (should (zerop updates)))
+        ;; A genuinely changed value still refreshes exactly once.
+        (dsh-emacs-modeline-set-model "m2")
+        (ert-info ((format "%s" "setter-changed-model-updates"))
+          (should (= updates 1)))
+        (setq updates 0)
+        (dsh-emacs-modeline-set-provider "p2")
+        (dsh-emacs-modeline-set-effort "max")
+        (dsh-emacs-modeline-set-preset "ptc")
+        (dsh-emacs-modeline-set-permission "read-only")
+        (ert-info ((format "%s" "setters-each-changed-value-updates"))
+          (should (= updates 4)))
+        (setq updates 0)
+        (dsh-emacs-modeline-set-context-snapshot 2500 10000)
+        (ert-info ((format "%s" "context-same-snapshot-is-silent"))
+          (should (zerop updates)))
+        (dsh-emacs-modeline-set-context-snapshot 3000 10000)
+        (ert-info ((format "%s" "context-changed-value-updates"))
+          (should (= updates 1)))
+        (setq updates 0)
+        (dsh-emacs-modeline-set-context-snapshot 3000 20000)
+        (ert-info ((format "%s" "context-changed-window-updates"))
+          (should (= updates 1)))
+        (setq updates 0)
+        (dsh-emacs-modeline-set-context-snapshot nil nil)
+        (ert-info ((format "%s" "context-cleared-updates"))
+          (should (= updates 1)))
+        (setq updates 0)
+        (dsh-emacs-modeline-set-context-snapshot nil nil)
+        (ert-info ((format "%s" "context-already-clear-is-silent"))
+          (should (zerop updates)))))))
+
+;; --- Branch status: never block redraw on git; refresh asynchronously ---
+(ert-deftest dsh-emacs-test-modeline-branch-first-value-is-asynchronous ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-mode)
+    (let ((dsh-emacs--modeline-branch-cache nil)
+          (dsh-emacs--modeline-branch-process nil)
+          (callbacks nil)
+          (updates 0)
+          (process (make-pipe-process :name "dsh-test-branch" :noquery t)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs-modeline--spawn-branch)
+                     (lambda (callback) (push callback callbacks) process))
+                    ((symbol-function 'force-mode-line-update)
+                     (lambda (&rest _) (cl-incf updates))))
+            (ert-info ((format "%s" "branch-first-redraw-returns-nil-immediately"))
+              (should (null (dsh-emacs-modeline--cached-branch)))
+              (should (= (length callbacks) 1))
+              (should (eq process dsh-emacs--modeline-branch-process)))
+            ;; A redraw while the first probe is in flight spawns nothing.
+            (should (null (dsh-emacs-modeline--cached-branch)))
+            (should (= (length callbacks) 1))
+            ;; The probe completes with the first value: cache updates and a
+            ;; redraw is requested.
+            (funcall (car callbacks) "main")
+            (ert-info ((format "%s" "branch-first-value-lands-and-redraws"))
+              (should (equal "main" (car dsh-emacs--modeline-branch-cache)))
+              (should (null dsh-emacs--modeline-branch-process))
+              (should (= updates 1)))
+            ;; A fresh cache is returned without spawning.
+            (should (equal "main" (dsh-emacs-modeline--cached-branch)))
+            (should (= (length callbacks) 1)))
+        (when (process-live-p process) (delete-process process))))))
+
+(ert-deftest dsh-emacs-test-modeline-branch-stale-while-revalidate ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-mode)
+    (let ((dsh-emacs--modeline-branch-cache (cons "old" (- (float-time) 999)))
+          (dsh-emacs--modeline-branch-process nil)
+          (callbacks nil)
+          (updates 0)
+          (process (make-pipe-process :name "dsh-test-branch" :noquery t)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs-modeline--spawn-branch)
+                     (lambda (callback) (push callback callbacks) process))
+                    ((symbol-function 'force-mode-line-update)
+                     (lambda (&rest _) (cl-incf updates))))
+            ;; A stale cache keeps displaying the old branch while one probe
+            ;; runs; repeated redraws neither block nor spawn more processes.
+            (should (equal "old" (dsh-emacs-modeline--cached-branch)))
+            (should (equal "old" (dsh-emacs-modeline--cached-branch)))
+            (ert-info ((format "%s" "branch-stale-displays-old-during-single-probe"))
+              (should (= (length callbacks) 1)))
+            (funcall (car callbacks) "new")
+            (ert-info ((format "%s" "branch-stale-completion-replaces-value"))
+              (should (equal "new" (car dsh-emacs--modeline-branch-cache)))
+              (should (null dsh-emacs--modeline-branch-process))
+              (should (= updates 1)))
+            (should (equal "new" (dsh-emacs-modeline--cached-branch)))
+            (should (= (length callbacks) 1))
+            ;; Same-value completion refreshes the timestamp without an
+            ;; unnecessary redraw; nil (not a repo) is cached like a branch.
+            (setq dsh-emacs--modeline-branch-cache
+                  (cons "new" (- (float-time) 999)))
+            (should (equal "new" (dsh-emacs-modeline--cached-branch)))
+            (should (= (length callbacks) 2))
+            (funcall (car callbacks) "new")
+            (ert-info ((format "%s" "branch-unchanged-completion-skips-redraw"))
+              (should (= updates 1)))
+            (setq dsh-emacs--modeline-branch-cache
+                  (cons "new" (- (float-time) 999)))
+            (should (equal "new" (dsh-emacs-modeline--cached-branch)))
+            (funcall (car callbacks) nil)
+            (ert-info ((format "%s" "branch-nil-result-is-cached"))
+              (should (null (car dsh-emacs--modeline-branch-cache)))
+              (should (= updates 2))
+              (should (null (dsh-emacs-modeline--cached-branch)))
+              (should (= (length callbacks) 3))))
+        (when (process-live-p process) (delete-process process))))))
+
+(ert-deftest dsh-emacs-test-modeline-branch-probe-cancelled-on-kill-and-disconnect ()
+  :tags '(dsh-unit)
+  ;; Buffer kill cancels the in-flight probe; the completed callback cannot
+  ;; touch a dead buffer.
+  (let* ((buffer (generate-new-buffer " *dsh-test-branch-kill*"))
+         (process (make-pipe-process :name "dsh-test-branch-kill" :noquery t)))
+    (unwind-protect
+        (progn
+          (with-current-buffer buffer
+            (cl-letf (((symbol-function 'dsh-emacs-modeline--spawn-branch)
+                       (lambda (_callback) process))
+                      ((symbol-function 'force-mode-line-update) #'ignore))
+              (dsh-emacs-modeline--cached-branch)
+              (ert-info ((format "%s" "branch-kill-hook-registered"))
+                (should (eq process dsh-emacs--modeline-branch-process))
+                (should (memq #'dsh-emacs-modeline--cancel-branch-refresh
+                              kill-buffer-hook)))))
+          (kill-buffer buffer)
+          (ert-info ((format "%s" "branch-kill-cancels-probe"))
+            (should-not (process-live-p process))))
+      (when (process-live-p process) (delete-process process))
+      (when (buffer-live-p buffer) (kill-buffer buffer))))
+  ;; Disconnecting the chat stream's running state also drops the probe.
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-mode)
+    (let ((dsh-emacs--modeline-branch-cache nil)
+          (dsh-emacs--modeline-branch-process nil)
+          (process (make-pipe-process :name "dsh-test-branch-disc" :noquery t)))
+      (unwind-protect
+          (progn
+            (cl-letf (((symbol-function 'dsh-emacs-modeline--spawn-branch)
+                       (lambda (_callback) process))
+                      ((symbol-function 'force-mode-line-update) #'ignore))
+              (dsh-emacs-modeline--cached-branch)
+              (should (eq process dsh-emacs--modeline-branch-process)))
+            (dsh-emacs--ml-busy-clear)
+            (ert-info ((format "%s" "branch-disconnect-cancels-probe"))
+              (should-not (process-live-p process))
+              (should-not dsh-emacs--modeline-branch-process)))
+        (when (process-live-p process) (delete-process process))))))
+
+(ert-deftest dsh-emacs-test-modeline-branch-spawn-failure-is-cached ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-mode)
+    (let ((dsh-emacs--modeline-branch-cache nil)
+          (dsh-emacs--modeline-branch-process nil)
+          (spawns 0))
+      (cl-letf (((symbol-function 'dsh-emacs-modeline--spawn-branch)
+                 (lambda (_callback) (cl-incf spawns) nil))
+                ((symbol-function 'force-mode-line-update) #'ignore))
+        (should (null (dsh-emacs-modeline--cached-branch)))
+        (should (null (dsh-emacs-modeline--cached-branch)))
+        (ert-info ((format "%s" "branch-spawn-failure-not-retried-per-redraw"))
+          (should (= spawns 1))
+          (should (consp dsh-emacs--modeline-branch-cache))
+          (should (null (car dsh-emacs--modeline-branch-cache))))))))
 
 (provide 'dsh-test-modeline)
 ;;; dsh-test-modeline.el ends here

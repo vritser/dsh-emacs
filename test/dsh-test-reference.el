@@ -21,7 +21,8 @@
               dsh-emacs--reference-sessions nil
               dsh-emacs--reference-plugins nil
               dsh-emacs--reference-fetch-timer nil
-              dsh-emacs--reference-pop-token nil))
+              dsh-emacs--reference-pop-token nil)
+  (setq dsh-emacs--reference-plugin-bundles-cache nil))
 
 (defun dsh-test-reference--rpc-call (calls method)
   "The recorded RPC CALLS entry for METHOD, or nil."
@@ -640,7 +641,10 @@
         (funcall (cdr (assoc "pluginManager/listBundles" callbacks)) t [])
         (should (equal dsh-emacs--reference-query ""))
         (should (dsh-emacs-reference--require-cache "sess" "F2"))
-        (should (= (length calls) 6))
+        (ert-info ((format "%s" "plugin-bundles-fetched-once-per-connection"))
+          (should (= (length calls) 5))
+          (should (= 1 (cl-count "pluginManager/listBundles" calls
+                                 :key #'car :test #'equal))))
         (should (equal dsh-emacs--reference-requested "F2"))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates) '("@F")))))))
 
@@ -1665,6 +1669,7 @@
 (ert-deftest dsh-emacs-test-reference-regression-superseded-query-coalesces ()
   :tags '(dsh-unit)
   (with-temp-buffer
+    (dsh-test-reference-reset)
     (let (calls timers)
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (method params callback)
@@ -1705,11 +1710,9 @@
                                               "pluginManager/listBundles")))
                                 (reverse calls)))
                        '("a" "a" "abc" "abc")))
+        (should (= 5 (length calls)))
         (funcall (dsh-test-reference--rpc-callback
                   calls "sessionReferenceResolver/candidates")
-                 t [])
-        (funcall (dsh-test-reference--rpc-callback
-                  calls "pluginManager/listBundles")
                  t [])
         (should dsh-emacs--reference-inflight)
         (funcall (dsh-test-reference--rpc-callback
@@ -1718,6 +1721,55 @@
         (should (equal dsh-emacs--reference-query "abc"))
         (should (equal (mapcar #'car dsh-emacs--reference-candidates)
                        '("@abc.txt")))))))
+
+(ert-deftest dsh-emacs-test-reference-plugin-bundles-cached-per-connection ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-test-reference-reset)
+    (let (calls callbacks)
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method _params callback)
+                   (push method calls)
+                   (push (cons method callback) callbacks)))
+                ((symbol-function 'dsh-emacs-reference--schedule-popup-refresh)
+                 #'ignore))
+        (cl-labels
+            ((fire (method value)
+               (funcall (cdr (assoc method callbacks)) t value))
+             (finish-query (query)
+               (setq dsh-emacs--reference-requested query)
+               (should (dsh-emacs-reference--fetch-query "sess" query))
+               (fire "fileReferences/list" [])
+               (fire "sessionReferenceResolver/candidates" [])
+               (when (assoc "pluginManager/listBundles" callbacks)
+                 (fire "pluginManager/listBundles"
+                       [((name . "dsh-plugin-read")
+                         (version . "0.1.0")
+                         (installed . t)
+                         (meta . ((title . "Read Plugin"))))])))
+             (plugin-calls ()
+               (cl-count "pluginManager/listBundles" calls :test #'equal)))
+          (finish-query "re")
+          (should (= 1 (plugin-calls)))
+          (should (equal (mapcar #'car dsh-emacs--reference-candidates)
+                         '("@[Read Plugin](dsh-plugin:dsh-plugin-read)")))
+          (dsh-emacs-reference--reset-fetch)
+          (finish-query "r")
+          (ert-info ((format "%s" "second-query-reuses-bundles"))
+            (should (= 1 (plugin-calls)))
+            (should (= 5 (length calls)))
+            (should (equal (mapcar #'car dsh-emacs--reference-candidates)
+                           '("@[Read Plugin](dsh-plugin:dsh-plugin-read)"))))
+          (dsh-emacs-reference--reset-fetch)
+          (let ((dsh-emacs--server-generation
+                 (1+ dsh-emacs--server-generation)))
+            (finish-query "r")
+            (ert-info ((format "%s" "new-connection-refetches-bundles"))
+              (should (= 2 (plugin-calls)))
+              (should (= 8 (length calls)))
+              (should (equal (mapcar #'car dsh-emacs--reference-candidates)
+                             '("@[Read Plugin](dsh-plugin:dsh-plugin-read)"))))))))
+    (setq dsh-emacs--reference-plugin-bundles-cache nil)))
 
 (ert-deftest dsh-emacs-test-reference-regression-debounce-cancels-old-timer ()
   :tags '(dsh-unit)
@@ -2269,6 +2321,17 @@
                                              dsh-emacs-reference--chip-delete-backward)))
         (when (advice-member-p (cdr entry) (car entry))
           (advice-remove (car entry) (cdr entry)))))))
+
+(ert-deftest dsh-emacs-test-reference-fontify-plain-text-skips-scan ()
+  :tags '(dsh-unit)
+  (let ((input (propertize "plain text without mentions" 'face 'bold)))
+    (cl-letf (((symbol-function 'dsh-emacs-reference--link-spans)
+               (lambda (&rest _)
+                 (ert-fail "plain text without @ must not scan reference spans"))))
+      (let ((out (dsh-emacs-reference-fontify input)))
+        (ert-info ((format "%s" "fontify-no-at-copies-without-scanning"))
+          (should-not (eq out input))
+          (should (equal-including-properties out input)))))))
 
 (provide 'dsh-test-reference)
 ;;; dsh-test-reference.el ends here

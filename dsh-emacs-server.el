@@ -216,6 +216,7 @@ cannot start requests or readiness work on behalf of a newer attempt.")
 
 (declare-function dsh-emacs-subagent--value "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--cell "dsh-emacs-subagent" (id key))
+(declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
 (defun dsh-emacs-session-exists-p (session-id &optional address)
   "Whether SESSION-ID exists in the ready local directory.
 ADDRESS is a `dsh-protocol-subagent-address' for a child directory.
@@ -233,8 +234,7 @@ Signal `dsh-emacs-session-state-unavailable' when the directory is unknown."
                   '("Subagent directory is unknown" unknown)))
         (and (cl-find session-id catalog :test #'equal
                       :key #'dsh-protocol-subagent-entry-id) t))
-    (and (cl-find session-id dsh-emacs--sessions :test #'equal
-                  :key #'dsh-protocol-session-session-id) t)))
+    (and (dsh-emacs--chat-session-item session-id) t)))
 
 (defvar dsh-emacs--server-process nil
   "Process object of the dsh server this package started (or nil).

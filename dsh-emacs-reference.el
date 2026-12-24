@@ -226,6 +226,15 @@ dropped instead of overwriting the newer slices out of order.")
 (defvar-local dsh-emacs--reference-plugins nil
   "Plugin slice: pending, failed, or a settled candidate list (possibly nil).")
 
+(defvar dsh-emacs--reference-plugin-bundles-cache nil
+  "Connection-scoped cache of `pluginManager/listBundles\' raw bundles.
+A cons (OWNER . BUNDLES); OWNER identifies the server generation and base
+URL, so a new connection never reuses the previous server\'s packages.")
+
+(defun dsh-emacs-reference--connection-owner ()
+  "Identify the dsh connection whose plugin bundles are cached."
+  (cons dsh-emacs--server-generation (dsh-emacs--server-base-url)))
+
 (defvar-local dsh-emacs--reference-fetch-timer nil
   "Pending debounce timer for the latest reference query.")
 
@@ -473,13 +482,21 @@ newer generation.  Empty and failed replies are distinct from pending.
              (not dsh-emacs--reference-inflight))
     (when (timerp dsh-emacs--reference-fetch-timer)
       (cancel-timer dsh-emacs--reference-fetch-timer))
-    (setq dsh-emacs--reference-fetch-timer nil
-          dsh-emacs--reference-inflight t
-          dsh-emacs--reference-files 'pending
-          dsh-emacs--reference-sessions 'pending
-          dsh-emacs--reference-plugins 'pending)
-    (let ((gen (cl-incf dsh-emacs--reference-fetch-gen))
-          (params (dsh-protocol-reference-query-request session-id query)))
+    (let* ((owner (dsh-emacs-reference--connection-owner))
+           (cached (and dsh-emacs--reference-plugin-bundles-cache
+                        (equal (car dsh-emacs--reference-plugin-bundles-cache)
+                               owner)))
+           (gen (cl-incf dsh-emacs--reference-fetch-gen))
+           (params (dsh-protocol-reference-query-request session-id query)))
+      (setq dsh-emacs--reference-fetch-timer nil
+            dsh-emacs--reference-inflight t
+            dsh-emacs--reference-files 'pending
+            dsh-emacs--reference-sessions 'pending
+            dsh-emacs--reference-plugins
+            (if cached
+                (dsh-emacs-reference--collect-plugins
+                 (cdr dsh-emacs--reference-plugin-bundles-cache) query)
+              'pending))
       (cl-labels
           ((request (method args slot collect)
              (let (received)
@@ -513,9 +530,14 @@ newer generation.  Empty and failed replies are distinct from pending.
         (request "sessionReferenceResolver/candidates" params
                  'dsh-emacs--reference-sessions
                  #'dsh-emacs-reference--collect-sessions)
-        (request "pluginManager/listBundles" nil 'dsh-emacs--reference-plugins
-                 (lambda (value)
-                   (dsh-emacs-reference--collect-plugins value query)))))
+        (unless cached
+          (request "pluginManager/listBundles" nil 'dsh-emacs--reference-plugins
+                   (lambda (value)
+                     (let ((plugins
+                            (dsh-emacs-reference--collect-plugins value query)))
+                       (setq dsh-emacs--reference-plugin-bundles-cache
+                             (cons owner value))
+                       plugins))))))
     t))
 
 (defun dsh-emacs-reference--fetch-settle (session-id query)
@@ -1202,9 +1224,11 @@ Optional REFERENCES (list of (LABEL . SESSION-ID)) from a `session-reference'
 recall event lets a readable `@label' token (a server-persisted mention whose
 canonical id was stripped) be re-linked as a session chip carrying its real
 SESSION-ID."
-  (let ((out '())
-        (pos 0))
-    (dolist (s (dsh-emacs-reference--link-spans string references))
+  (if (not (string-match-p "@" string))
+      (copy-sequence string)
+    (let ((out '())
+          (pos 0))
+      (dolist (s (dsh-emacs-reference--link-spans string references))
       (let ((beg (nth 0 s)) (end (nth 1 s))
             (kind (nth 2 s)) (value (nth 3 s)))
         (push (substring string pos beg) out)
@@ -1223,8 +1247,8 @@ SESSION-ID."
                  kind value)
                 out))
         (setq pos end)))
-    (push (substring string pos) out)
-    (apply #'concat (nreverse out))))
+      (push (substring string pos) out)
+      (apply #'concat (nreverse out)))))
 
 (defun dsh-emacs-reference--reseed-session-spans (string references)
   "Session spans (BEG END 'session SESSION-ID) in STRING for REFERENCES.

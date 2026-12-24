@@ -57,6 +57,7 @@
 (require 'dsh-emacs-server)
 
 (defvar dsh-emacs-events--readings)
+(defvar dsh-emacs-events--host-repaint-pending-buffer)
 (defvar dsh-emacs--approval-queue)
 
 ;; These commands are defined in dsh-emacs.el, which loads this module to
@@ -92,6 +93,7 @@
 (declare-function dsh-emacs-events-host-connect "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-baselines-ready-p "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-maybe-disconnect "dsh-emacs-events" ())
+(declare-function dsh-emacs-events--host-repaint-cancel "dsh-emacs-events" ())
 
 ;; Defvars for cross-file caches owned by dsh-emacs.el, so native
 ;; compilation does not treat the reads as free-variable errors.
@@ -143,6 +145,11 @@ retained.  Every render replaces the table, dropping rows no longer visible.")
 
 (defvar dsh-emacs-session--previous-row-cache nil
   "Previous visual rows, dynamically bound while building a list source.")
+
+(defun dsh-emacs-session--cancel-pending-repaint ()
+  "Cancel a coalesced list repaint only when this dying buffer owns it."
+  (when (eq (current-buffer) dsh-emacs-events--host-repaint-pending-buffer)
+    (dsh-emacs-events--host-repaint-cancel)))
 
 (defvar dsh-emacs-session-mode-map
   (let ((map (make-sparse-keymap)))
@@ -242,6 +249,8 @@ current session-list buffer; `dsh-emacs-collapse-workspaces' and
   (hl-line-mode 1)
   (add-hook 'pre-command-hook #'dsh-emacs-session--cancel-auto-jump nil t)
   (add-hook 'kill-buffer-hook #'dsh-emacs-session--auto-refresh-stop nil t)
+  ;; A pending coalesced repaint is cancelled only by the buffer owning it.
+  (add-hook 'kill-buffer-hook #'dsh-emacs-session--cancel-pending-repaint nil t)
   (dsh-emacs-session--auto-refresh-start)
   (dsh-emacs-events-host-connect)
   ;; The core stream is client-wide: closing the list keeps it for any open
@@ -287,23 +296,41 @@ parks on the first session row rather than on the first header."
           (throw 'dsh-first-row (point)))
         (forward-line 1)))))
 
-(defun dsh-emacs-session--focus-position (id row-order)
+(defun dsh-emacs-session--row-index ()
+  "Return a hash table mapping rendered row ids to their first position.
+Scans `dsh-emacs-row-id' property runs once from `point-min'; the first
+occurrence of an id wins, matching `dsh-emacs-session--row-pos'.  Focus
+fallback then resolves each candidate in O(1) instead of rescanning the
+whole buffer per candidate."
+  (let ((index (make-hash-table :test 'equal))
+        (pos (point-min)))
+    (while (< pos (point-max))
+      (let ((id (get-text-property pos 'dsh-emacs-row-id)))
+        (when (and id (not (gethash id index)))
+          (puthash id pos index)))
+      (setq pos (or (next-single-property-change
+                     pos 'dsh-emacs-row-id nil (point-max))
+                    (point-max))))
+    index))
+
+(defun dsh-emacs-session--focus-position (id row-order &optional row-index)
   "Restore ID, or a surviving neighbor from the previous ROW-ORDER.
 Prefer following rows, then preceding rows from nearest to farthest.
-Only use the first new row when none of the old candidates survive."
-  (or (dsh-emacs-session--row-pos 'dsh-emacs-row-id id)
-      ;; Pinning moves the shortcut while its workspace row stays put.
-      (when (and (consp id) (memq (car id) '(:recents :pinned)))
-        (dsh-emacs-session--row-pos
-         'dsh-emacs-row-id
-         (cons (if (eq (car id) :pinned) :recents :pinned) (cdr id))))
-      (let* ((tail (member id row-order))
-             (before (cl-subseq row-order 0 (- (length row-order)
-                                              (length tail)))))
-        (cl-loop for candidate in (append (cdr tail) (reverse before))
-                 thereis (dsh-emacs-session--row-pos
-                          'dsh-emacs-row-id candidate)))
-      (dsh-emacs-session--first-row-pos)))
+Only use the first new row when none of the old candidates survive.
+ROW-INDEX, when given, maps row ids to positions in the new buffer so each
+candidate lookup is O(1); otherwise it is built once from the buffer."
+  (let ((index (or row-index (dsh-emacs-session--row-index))))
+    (or (gethash id index)
+        ;; Pinning moves the shortcut while its workspace row stays put.
+        (when (and (consp id) (memq (car id) '(:recents :pinned)))
+          (gethash (cons (if (eq (car id) :pinned) :recents :pinned) (cdr id))
+                   index))
+        (let* ((tail (member id row-order))
+               (before (cl-subseq row-order 0 (- (length row-order)
+                                                (length tail)))))
+          (cl-loop for candidate in (append (cdr tail) (reverse before))
+                   thereis (gethash candidate index)))
+        (dsh-emacs-session--first-row-pos))))
 
 (defun dsh-emacs-session--window-points ()
   "Capture the view of every window displaying the current buffer.
@@ -342,7 +369,7 @@ that survive unchanged."
                     points))))))
     points))
 
-(defun dsh-emacs-session--restore-window-points (points row-order)
+(defun dsh-emacs-session--restore-window-points (points row-order &optional row-index)
   "Put each window in POINTS back on its captured row and scroll position.
 POINTS comes from `dsh-emacs-session--window-points'; a row that is gone
 (collapsed, archived, no longer listed) uses a surviving neighbor from
@@ -350,6 +377,7 @@ the previous ROW-ORDER.
 The selected window's row is written with `goto-char', because the buffer's
 point (what commands read, and what the list uses as its focus) does not
 follow `set-window-point'.
+ROW-INDEX, when given, maps row ids to positions in the new buffer.
 
 Every window also gets its viewport back — the row that was at its top, at
 the same offset — so a refresh leaves the scroll position exactly where it
@@ -357,22 +385,21 @@ was: the user picked that part of the list, and a background repaint must
 not move it under them.  Set NOFORCE so redisplay can adjust the viewport
 when its restored row no longer contains point; forcing that start would
 instead move point to the middle of the window."
-  (dolist (entry points)
-    (let ((win (nth 0 entry))
-          (id (nth 1 entry))
-          (start-id (nth 2 entry))
-          (offset (nth 3 entry)))
-      (when (window-live-p win)
-        (let ((pos (dsh-emacs-session--focus-position id row-order))
-              (start (and start-id
-                          (dsh-emacs-session--row-pos
-                           'dsh-emacs-row-id start-id))))
-          (cond
-           ((null pos))
-           ((eq win (selected-window)) (goto-char pos))
-           (t (set-window-point win pos)))
-          (when start
-            (set-window-start win (min (point-max) (+ start offset)) t)))))))
+  (let ((index (or row-index (dsh-emacs-session--row-index))))
+    (dolist (entry points)
+      (let ((win (nth 0 entry))
+            (id (nth 1 entry))
+            (start-id (nth 2 entry))
+            (offset (nth 3 entry)))
+        (when (window-live-p win)
+          (let ((pos (dsh-emacs-session--focus-position id row-order index))
+                (start (and start-id (gethash start-id index))))
+            (cond
+             ((null pos))
+             ((eq win (selected-window)) (goto-char pos))
+             (t (set-window-point win pos)))
+            (when start
+              (set-window-start win (min (point-max) (+ start offset)) t))))))))
 
 (defun dsh-emacs-session--ancestors (id)
   "Return ID's direct parent through root, using cached lineage only."
@@ -623,21 +650,22 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
               (dsh-emacs-session--update-rows source))))))
     ;; Where point goes now that the list is rebuilt.  The buffer point is
     ;; the list's focus (commands read it); other windows each keep their own
-    ;; captured row and are restored separately.
-    (let* ((jumped (cond
-                    (jump-workspace
-                     (dsh-emacs-session--row-pos
-                      'dsh-emacs-workspace-group-id jump-workspace))
-                    (jump-row-id
-                     (dsh-emacs-session--row-pos
-                      'dsh-emacs-row-id jump-row-id))))
+    ;; captured row and are restored separately.  One linear row index serves
+    ;; the jump, the focus fallback and every window restore: locating a
+    ;; collapsed/removed row's surviving neighbor is O(1) per candidate
+    ;; instead of rescanning the whole buffer per candidate.
+    (let* ((row-index (dsh-emacs-session--row-index))
+           (jumped (cond
+                    (jump-workspace (gethash jump-workspace row-index))
+                    (jump-row-id (gethash jump-row-id row-index))))
            ;; Without a pending jump the buffer's captured row decides point:
            ;; the row itself when it survived the redraw, a surviving neighbor
            ;; when it is gone (collapsed, archived), and the first session row
            ;; on a fresh buffer (the inserts above left point at the end).
            (focus (and (null jump-p)
                        (if buffer-id
-                           (dsh-emacs-session--focus-position buffer-id row-order)
+                           (dsh-emacs-session--focus-position
+                            buffer-id row-order row-index)
                          (dsh-emacs-session--first-row-pos t)))))
       (when-let* ((pos (or jumped focus)))
         (goto-char pos))
@@ -649,7 +677,7 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
            (cl-remove-if (lambda (entry) (eq (car entry) (selected-window)))
                          window-points)
          window-points)
-       row-order)
+       row-order row-index)
       (when jumped
         ;; The target is consumed: later repaints keep point where the user
         ;; left it.  Only a project workspace jump explicitly centers its
@@ -1018,6 +1046,39 @@ two-column gap.  The switch picker aligns its times to the same column.")
           "d='M5 2h6M6 2v5l-2 2v1h8V9l-2-2V2M8 10v5'/></svg>")
   "Pushpin shown beside a pinned workspace title.")
 
+(defvar dsh-emacs-session--pin-image-cache nil
+  "Cache of pushpin SVG image objects keyed by foreground color.
+Nil until the first graphic render of a pinned row; resetting it only
+forces a fresh `create-image' on the next row-cache miss.")
+
+(defun dsh-emacs-session--pin-image (foreground)
+  "Return the cached pushpin image for FOREGROUND, creating it once.
+Only successful images are cached, so a transient `create-image' failure is
+retried on the next row rebuild."
+  (unless (hash-table-p dsh-emacs-session--pin-image-cache)
+    (setq dsh-emacs-session--pin-image-cache
+          (make-hash-table :test 'equal)))
+  (or (gethash foreground dsh-emacs-session--pin-image-cache)
+      (let ((image (create-image
+                    dsh-emacs-session--pin-svg 'svg t
+                    :ascent 'center :height 1.0
+                    :foreground foreground)))
+        (when image
+          (puthash foreground image dsh-emacs-session--pin-image-cache))
+        image)))
+
+(defun dsh-emacs-session--pin-prefix (pinned graphic foreground)
+  "Return the pinned indicator prefix for a session row.
+PINNED non-nil when the row shows the pin, GRAPHIC non-nil when the frame
+can display SVG, and FOREGROUND is the muted face color.  The image object
+is cached by `dsh-emacs-session--pin-image'."
+  (if (not pinned)
+      ""
+    (let ((image (and graphic (dsh-emacs-session--pin-image foreground))))
+      (concat (propertize (if image " " "PIN") 'display image
+                          'face 'dsh-emacs-muted-face 'help-echo "Pinned")
+              " "))))
+
 (defun dsh-emacs-session--render-session (session &optional indent workspace-id
                                                   workspace-title child
                                                   shortcut)
@@ -1032,6 +1093,13 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
   (let* ((session-id (if child (dsh-protocol-subagent-entry-id (cdr child))
                        (or (dsh-protocol-session-session-id session) "")))
          (cache-id (if shortcut (list shortcut session-id) session-id))
+         ;; Look up the cached row first: a hit needs no image allocation or
+         ;; layout work, only the display inputs compared below.
+         (cached (or (and dsh-emacs-session--row-cache
+                          (gethash cache-id dsh-emacs-session--row-cache))
+                     (and dsh-emacs-session--previous-row-cache
+                          (gethash cache-id
+                                   dsh-emacs-session--previous-row-cache))))
          (activity (and child (dsh-emacs-subagent--activity session-id)))
          (running (if child (equal activity "running")
                     (dsh-protocol-session-running session)))
@@ -1041,35 +1109,32 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
          (state (gethash session-id dsh-emacs--subagent-catalogs))
          (expanded (member session-id dsh-emacs-session--expanded-subagents))
          (status (dsh-emacs-session--compute-status session-id running))
-
+         (pin-p (and (not shortcut) (not child)
+                     (memq dsh-emacs-session-pin-display '(both workspace))
+                     dsh-emacs--pinned-sessions
+                     (gethash session-id dsh-emacs--pinned-sessions)))
+         ;; Graphic/theme state of the pin is part of the row's display
+         ;; inputs; resolving it allocates no image.
+         (pin-graphic (and pin-p (display-graphic-p)
+                           (image-type-available-p 'svg)))
+         (pin-foreground (and pin-graphic
+                              (face-foreground 'dsh-emacs-muted-face nil t)))
          ;; Format fields: the display title is the auto-generated summary
          ;; (`values.title') like dsh web; blank sessions show "New Session".
-         (title-str
-          (concat
-           (when (cl-some (lambda (frame)
-                            (equal session-id (plist-get frame :session-id)))
-                          (bound-and-true-p dsh-emacs--approval-queue))
-             (propertize "[Approval] " 'face 'dsh-emacs-status-pending-face
-                         'help-echo "Tool permission requested in chat"))
-           (when (and (not shortcut) (not child)
-                      (memq dsh-emacs-session-pin-display '(both workspace))
-                      dsh-emacs--pinned-sessions
-                      (gethash session-id dsh-emacs--pinned-sessions))
-             (let ((image (and (display-graphic-p) (image-type-available-p 'svg)
-                               (create-image
-                                dsh-emacs-session--pin-svg 'svg t
-                                :ascent 'center :height 1.0
-                                :foreground (face-foreground
-                                             'dsh-emacs-muted-face nil t)))))
-               (concat (propertize (if image " " "PIN") 'display image
-                                   'face 'dsh-emacs-muted-face 'help-echo "Pinned")
-                       " ")))
-           (when (and shortcut dsh-emacs-session-recents-show-workspace)
-             (propertize (format "[%s] " (or workspace-title "Ungrouped"))
-                         'face 'dsh-emacs-muted-face))
-           (propertize (if child (dsh-emacs-subagent--label (cdr child))
-                         (dsh-emacs-session--display-title session))
-                       'face 'dsh-emacs-session-title-face)))
+         (approval-str
+          (when (cl-some (lambda (frame)
+                           (equal session-id (plist-get frame :session-id)))
+                         (bound-and-true-p dsh-emacs--approval-queue))
+            (propertize "[Approval] " 'face 'dsh-emacs-status-pending-face
+                        'help-echo "Tool permission requested in chat")))
+         (workspace-str
+          (when (and shortcut dsh-emacs-session-recents-show-workspace)
+            (propertize (format "[%s] " (or workspace-title "Ungrouped"))
+                        'face 'dsh-emacs-muted-face)))
+         (title-body
+          (propertize (if child (dsh-emacs-subagent--label (cdr child))
+                        (dsh-emacs-session--display-title session))
+                      'face 'dsh-emacs-session-title-face))
          (detail (if child
                      (let ((mode (dsh-emacs-subagent--display-mode
                                   (dsh-protocol-subagent-address-mode
@@ -1091,29 +1156,33 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
          ;; Copy strings: projection updates may mutate the same title object.
          ;; Recompute detail first so an unchanged timestamp can age into a
          ;; new relative-time bucket.  Metadata is attached afresh below.
+         ;; The pushpin's image object is not an input: its graphic/theme key
+         ;; is, and the image is built only when the row itself is rebuilt.
          (inputs (list (or indent 0) disclosure status
-                       (copy-sequence title-str)
+                       approval-str (copy-sequence workspace-str)
+                       (copy-sequence title-body)
+                       (and pin-p (cons pin-graphic pin-foreground))
                        (and detail (copy-sequence detail))))
-         (cached (or (and dsh-emacs-session--row-cache
-                          (gethash cache-id dsh-emacs-session--row-cache))
-                     (and dsh-emacs-session--previous-row-cache
-                          (gethash cache-id
-                                   dsh-emacs-session--previous-row-cache))))
          ;; indent + disclosure + dot/separator + title + gap.  :align-to
          ;; keeps the time column stable with proportional and CJK fonts.
          (row (if (and cached (equal-including-properties inputs (car cached)))
                   (cdr cached)
-                (concat
-                 (make-string (or indent 0) ?\s) disclosure
-                 (dsh-emacs-session--status-dot status) " "
-                 (dsh-emacs-session--pad-right
-                  title-str dsh-emacs-session--title-width)
-                 (propertize " " 'display
-                             `(space :align-to
-                                     ,(+ (or indent 0)
-                                         dsh-emacs-session--time-column)))
-                 (if child (or detail "")
-                   (propertize (or detail "") 'face 'dsh-emacs-muted-face))))))
+                (let ((title-str
+                       (concat approval-str
+                               (dsh-emacs-session--pin-prefix
+                                pin-p pin-graphic pin-foreground)
+                               workspace-str title-body)))
+                  (concat
+                   (make-string (or indent 0) ?\s) disclosure
+                   (dsh-emacs-session--status-dot status) " "
+                   (dsh-emacs-session--pad-right
+                    title-str dsh-emacs-session--title-width)
+                   (propertize " " 'display
+                               `(space :align-to
+                                       ,(+ (or indent 0)
+                                           dsh-emacs-session--time-column)))
+                   (if child (or detail "")
+                     (propertize (or detail "") 'face 'dsh-emacs-muted-face)))))))
     (when dsh-emacs-session--row-cache
       (puthash cache-id (cons inputs row) dsh-emacs-session--row-cache))
 

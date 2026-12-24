@@ -38,6 +38,8 @@
 (declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
 (declare-function dsh-emacs--apply-session-list "dsh-emacs" (value &optional changes))
 (declare-function dsh-emacs--chat-title "dsh-emacs" (session-id))
+(declare-function dsh-emacs-render--svg-color "dsh-emacs-render"
+                  (foreground &optional fallback))
 (declare-function dsh-emacs--active-session-id "dsh-emacs" ())
 (declare-function dsh-emacs--subagent-input-update "dsh-emacs" ())
 (declare-function dsh-emacs-open-subagent "dsh-emacs" (parent entry &optional other-window))
@@ -68,6 +70,20 @@ indicator is rendered otherwise, so playback state never leaks into the text.")
 (defvar dsh-emacs-subagent--icon-frames nil
   "Last (BASE . ACCENT) color pair and the icon pulse frames built for it.
 Rebuilt when a theme changes either face's foreground.")
+
+(defconst dsh-emacs-subagent--icon-cache-limit 16
+  "Maximum static subagent icons retained by `dsh-emacs-subagent--icon-cache'.")
+
+(defvar dsh-emacs-subagent--icon-cache nil
+  "Alist of static icon colors to cached display strings.
+The pulse frames keep their own cache; this one holds the idle/static icon so
+a redraw with no animation reuses its image instead of rebuilding the SVG.")
+
+(defvar dsh-emacs-subagent--nerd-icon-cache nil
+  "Alist of display capabilities to cached Nerd Font fallback glyphs.
+Probing the font with `find-font' or `char-displayable-p' on every redraw is
+avoidable: the availability result and glyph only depend on whether the frame
+is graphical and which font family `nerd-icons' names.")
 
 (defun dsh-emacs-subagent--cell (id key)
   "Return ID's decoded cell for KEY."
@@ -341,10 +357,49 @@ unaddressed chat counts when its cached row reports origin `subagent'."
 
 (defun dsh-emacs-subagent--face-color (face)
   "Return FACE's foreground as #rrggbb, or nil when it has none."
-  (let ((rgb (color-values (or (face-foreground face nil t)
-                               (face-foreground 'default nil t)))))
-    (and rgb (apply #'format "#%02x%02x%02x"
-                    (mapcar (lambda (value) (/ value 256)) rgb)))))
+  (dsh-emacs-render--svg-color
+   (or (face-foreground face nil t)
+       (face-foreground 'default nil t))))
+
+(defun dsh-emacs-subagent--cached-icon-image (color)
+  "Return the static subagent icon stroked with COLOR, cached by tint.
+The cache is bounded: when full it is cleared before storing a new tint, so
+theme changes cannot grow it without bound."
+  (or (cdr (assoc color dsh-emacs-subagent--icon-cache))
+      (let ((image (dsh-emacs-subagent--icon-image color)))
+        (when (>= (length dsh-emacs-subagent--icon-cache)
+                  dsh-emacs-subagent--icon-cache-limit)
+          (setq dsh-emacs-subagent--icon-cache nil))
+        (push (cons color image) dsh-emacs-subagent--icon-cache)
+        image)))
+
+(defun dsh-emacs-subagent--nerd-icon-label ()
+  "Return the Nerd Font branch glyph for the indicator, or nil.
+The availability check (`find-font' on graphical frames, `char-displayable-p'
+on terminals) and the glyph are cached per display capability and font family,
+so a mode-line redraw does not probe the font system every frame.  Nil is
+cached too: without `nerd-icons' or its font the caller keeps the text
+fallback without re-running the probe on each redraw."
+  (let* ((graphic (display-graphic-p))
+         (family (and (boundp 'nerd-icons-font-family)
+                      nerd-icons-font-family))
+         (key (list graphic family))
+         (cached (assoc key dsh-emacs-subagent--nerd-icon-cache)))
+    (if cached
+        (cdr cached)
+      (let ((label
+             (when (and (or (featurep 'nerd-icons) (require 'nerd-icons nil t))
+                        (if graphic
+                            (find-font (font-spec :family nerd-icons-font-family))
+                          (char-displayable-p #xf062c)))
+               (nerd-icons-mdicon "nf-md-source_branch" :height 1.0 :v-adjust 0
+                                  :face 'dsh-emacs-modeline-face))))
+        (push (cons (list graphic
+                          (and (boundp 'nerd-icons-font-family)
+                               nerd-icons-font-family))
+                    label)
+              dsh-emacs-subagent--nerd-icon-cache)
+        label))))
 
 (defun dsh-emacs-subagent--mix-color (from to strength)
   "Return FROM blended toward TO by STRENGTH (0..1); both are #rrggbb."
@@ -672,13 +727,8 @@ animation backend supplies PHASE from the elapsed clip time."
                   (if frame
                       (aref (dsh-emacs-subagent--icon-images base accent)
                             frame)
-                    (dsh-emacs-subagent--icon-image base)))
-                (when (and (or (featurep 'nerd-icons) (require 'nerd-icons nil t))
-                           (if (display-graphic-p)
-                               (find-font (font-spec :family nerd-icons-font-family))
-                             (char-displayable-p #xf062c)))
-                  (nerd-icons-mdicon "nf-md-source_branch" :height 1.0 :v-adjust 0
-                                     :face 'dsh-emacs-modeline-face))
+                    (dsh-emacs-subagent--cached-icon-image base)))
+                (dsh-emacs-subagent--nerd-icon-label)
                 "Sub")))
          (propertize (concat
                       (propertize (concat " " label)

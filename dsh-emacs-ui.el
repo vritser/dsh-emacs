@@ -696,6 +696,7 @@ Rendering completes before editing; failed replacements roll back and signal."
                  (buffer-undo-list t)
                  (block (unless create-new
                           (dsh-emacs-ui-find-block namespace-id block-id)))
+                 (old (and block (buffer-substring (car block) (cdr block))))
                  (state (and block (get-text-property
                                     (car block) 'dsh-emacs-ui-state)))
                  (entry (and block (not (buffer-narrowed-p)) dsh-emacs-ui--blocks
@@ -724,8 +725,7 @@ Rendering completes before editing; failed replacements roll back and signal."
                          expanded)
                        width)))))
             (when (and block
-                       (let ((old (buffer-substring (car block) (cdr block)))
-                             (end (length text)))
+                       (let ((end (length text)))
                          ;; Emacs 28 compares string property values by identity.
                          ;; Compare each property's data so fresh but equivalent
                          ;; snapshots do not rewrite an unchanged block.
@@ -759,7 +759,6 @@ Rendering completes before editing; failed replacements roll back and signal."
             (let ((range (atomic-change-group
                            (if block
                                (let* ((start (car block))
-                                      (old (buffer-substring-no-properties start (cdr block)))
                                       (comparison (compare-strings old nil nil text nil nil))
                                       (prefix (if (eq comparison t) (length old)
                                                 (1- (abs comparison))))

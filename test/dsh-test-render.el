@@ -3630,5 +3630,169 @@ so the turn owns a foldable activity."
               (should (equal settled (map-elt state :label-right)))
               (should (equal (concat head tail) (map-elt state :body))))))))))
 
+
+;; SVG icons are built once per icon, tint and tool variant; face colors that
+;; X11 resolves to names such as "red1" must reach SVG as #rrggbb.
+(ert-deftest dsh-emacs-test-render-svg-icons-cache-and-normalize-colors ()
+  :tags '(dsh-unit)
+  (let ((create-count 0)
+        (rendered nil)
+        (dsh-emacs-render--icon-cache nil)
+        (face-foreground-value "red1"))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+              ((symbol-function 'image-type-available-p) (lambda (_type) t))
+              ((symbol-function 'face-foreground)
+               (lambda (&rest _) face-foreground-value))
+              ((symbol-function 'color-values)
+               (lambda (color &optional _frame)
+                 (pcase color
+                   ("red1" '(65535 0 0))
+                   ("blue" '(0 0 65535))
+                   ("grey70" '(32639 32639 32639))
+                   (_ '(65535 65535 65535)))))
+              ((symbol-function 'create-image)
+               (lambda (data type data-p &rest props)
+                 (cl-incf create-count)
+                 (push (list data type data-p props) rendered)
+                 (list 'image :data data :props props))))
+      (dotimes (_ 20)
+        (dsh-emacs-render--tool-icon "bash")
+        (dsh-emacs-render--event-icon 'error)
+        (dsh-emacs-render--think-icon)
+        (dsh-emacs-render--todo-icon)
+        (dsh-emacs-render--turn-trigger-icon))
+      (ert-info ((format "%s" "render-svg-icons-build-once-per-tint"))
+        (should (= create-count 5))
+        (should (= 5 (length rendered)))
+        (let ((svg-list (mapcar #'car rendered)))
+          (should (cl-every (lambda (svg)
+                              (and (stringp svg)
+                                   (string-match-p "#ff0000" svg)))
+                            svg-list))
+          (should-not (cl-some (lambda (svg)
+                                 (string-match-p "red1" svg))
+                               svg-list))))
+      ;; A second round returns the cached display strings without rebuilding.
+      (let* ((tool (dsh-emacs-render--tool-icon "bash"))
+             (event (dsh-emacs-render--event-icon 'error))
+             (think (dsh-emacs-render--think-icon))
+             (todo (dsh-emacs-render--todo-icon))
+             (turn (dsh-emacs-render--turn-trigger-icon)))
+        (ert-info ((format "%s" "render-svg-icons-reuse-cached-images"))
+          (should (= create-count 5))
+          (should (eq (get-text-property 0 'display tool)
+                      (get-text-property 0 'display
+                                         (dsh-emacs-render--tool-icon "bash"))))
+          (should (eq (get-text-property 0 'display event)
+                      (get-text-property 0 'display
+                                         (dsh-emacs-render--event-icon 'error))))
+          (should (eq (get-text-property 0 'display think)
+                      (get-text-property 0 'display
+                                         (dsh-emacs-render--think-icon))))
+          (should (eq (get-text-property 0 'display todo)
+                      (get-text-property 0 'display
+                                         (dsh-emacs-render--todo-icon))))
+          (should (eq (get-text-property 0 'display turn)
+                      (get-text-property 0 'display
+                                         (dsh-emacs-render--turn-trigger-icon))))))
+      ;; A theme color change builds a new image for the new tint.
+      (setq face-foreground-value "blue")
+      (let ((rebuilt (dsh-emacs-render--tool-icon "bash")))
+        (ert-info ((format "%s" "render-svg-icons-rebuild-on-theme-tint"))
+          (should (= create-count 6))
+          (let ((display (get-text-property 0 'display rebuilt)))
+            (should (string-match-p "#0000ff" (plist-get (cdr display) :data))))))
+      ;; The render cache is bounded even for arbitrary tint values.
+      (dotimes (index (+ dsh-emacs-render--icon-cache-limit 5))
+        (dsh-emacs-render--cached-icon
+         (list 'bounded index) (lambda () (format "icon-%d" index))))
+      (ert-info ((format "%s" "render-svg-icon-cache-is-bounded"))
+        (should (<= (length dsh-emacs-render--icon-cache)
+                    dsh-emacs-render--icon-cache-limit))))
+    ;; Terminal fallbacks stay textual/no-image.
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) nil)))
+      (ert-info ((format "%s" "render-svg-icons-terminal-fallbacks"))
+        (should (equal (substring-no-properties (dsh-emacs-render--tool-icon "bash"))
+                       "●"))
+        (should (equal (substring-no-properties (dsh-emacs-render--event-icon 'error))
+                       "●"))
+        (should (equal (substring-no-properties (dsh-emacs-render--think-icon))
+                       "✶"))
+        (should (equal (substring-no-properties (dsh-emacs-render--todo-icon))
+                       "▤"))
+        (should (equal (substring-no-properties
+                        (dsh-emacs-render--turn-trigger-icon))
+                       "➤"))))))
+
+;; First-line extraction has always treated only newline characters as line
+;; separators: leading/trailing empty lines are ignored, a CR stays on its
+;; line and is folded by the trimmer.  The preview must not split the whole
+;; tool output to find that out.
+(ert-deftest dsh-emacs-test-render-tool-result-preview-scans-first-line-only ()
+  :tags '(dsh-unit)
+  (dolist (case '(("" . "")
+                  ("\n" . "")
+                  ("\n\nabc" . "abc")
+                  ("abc\n" . "abc")
+                  ("abc\n\n" . "abc")
+                  ("abc\ndef" . "abc …")
+                  ("\nabc\ndef" . "abc …")
+                  ("  \nabc" . " …")
+                  ("abc\n   \n" . "abc …")
+                  ("abc\r\n" . "abc")
+                  ("abc\r\ndef" . "abc …")
+                  ("abc\r\n\r\n" . "abc …")
+                  (" \t " . "")
+                  ("x" . "x")
+                  ("abc\r" . "abc")
+                  ("abc\rdef" . "abc def")
+                  ("\r" . "")
+                  ("\r\ndef" . " …")))
+    (should (equal (cdr case)
+                   (dsh-emacs-render--tool-result-preview (car case)))))
+  (let* ((text (concat "first line summary\n" (make-string 50000 ?x)))
+         (split (symbol-function 'split-string)))
+    (cl-letf (((symbol-function 'split-string)
+               (lambda (string &rest args)
+                 (when (> (length string) 1000)
+                   (error "tool-result-preview split the entire output"))
+                 (apply split string args))))
+      (ert-info ((format "%s" "tool-result-preview-bounds-scan"))
+        (should (equal "first line summary …"
+                       (dsh-emacs-render--tool-result-preview text)))))))
+
+;; Whitespace test used by activity folding matches `string-blank-p' exactly
+;; without allocating a copy of the region.
+(ert-deftest dsh-emacs-test-render-blank-region-p-matches-string-blank-p ()
+  :tags '(dsh-unit)
+  (dolist (text '("" " " "\t\n\r" " \t\n\r" "x" " \f" "\v" "\u00a0" " \n x"))
+    (with-temp-buffer
+      (insert text)
+      (should (equal (not (null (string-blank-p text)))
+                     (not (null (dsh-emacs-render--blank-region-p
+                                 (point-min) (point-max)))))))))
+
+(ert-deftest dsh-emacs-test-render-activity-details-scans-whitespace-in-place ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (insert (make-string 50000 ?x))
+    (let* ((origin (copy-marker (point-min) t))
+           (end (copy-marker (point-max) t))
+           (state (list :end-seq 1 :work-start origin :work-end end
+                        :tool-names nil :activity-overlays nil))
+           (substring (symbol-function 'buffer-substring-no-properties)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'buffer-substring-no-properties)
+                     (lambda (beg end &optional buffer)
+                       (when (> (- end beg) 1000)
+                         (error "activity-details copied a large region"))
+                       (funcall substring beg end buffer))))
+            (dsh-emacs-render--activity-details 7 state)
+            (ert-info ((format "%s" "activity-details-whitespace-scan"))
+              (should-not (plist-get state :activity-overlays))))
+        (set-marker origin nil)
+        (set-marker end nil)))))
+
 (provide 'dsh-test-render)
 ;;; dsh-test-render.el ends here

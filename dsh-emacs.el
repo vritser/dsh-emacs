@@ -188,7 +188,20 @@ of the local busy indicator."
 (defvar dsh-emacs--sessions nil
   "Cache of the session list.
 Nil until the first `session/list' read; the list stays the only
-non-nil value, so readers may iterate it directly.")
+non-nil value, so readers may iterate it directly.  Update the list through
+`dsh-emacs--sessions-install'/`-add'/`-remove'/`-promote'; callers may bind
+or replace it wholesale, and in-place mutation is unsupported.  Read rows
+through `dsh-emacs--sessions-index' or `dsh-emacs--chat-session-item'.")
+
+(defvar dsh-emacs--sessions-by-id (make-hash-table :test 'equal)
+  "Derived index of `dsh-emacs--sessions' by session id.
+Do not read it directly; `dsh-emacs--sessions-index' returns this table
+and rebuilds it lazily when `dsh-emacs--sessions' was rebound.")
+
+(defvar dsh-emacs--sessions-by-id-state nil
+  "Validation stamp of `dsh-emacs--sessions-by-id'.
+A list (SESSIONS HEAD TABLE) recording the list object, its first row,
+and the index table that cache state describes.")
 
 (defvar dsh-emacs--chat-buffers (make-hash-table :test 'equal)
   "Registry of session id -> live chat buffer.
@@ -283,8 +296,7 @@ is unavailable does `dsh-emacs-default-cwd' apply."
 
 (defun dsh-emacs--chat-session-item (session-id)
   "Return the cached session item for SESSION-ID, or nil."
-  (cl-find session-id dsh-emacs--sessions
-           :test #'equal :key #'dsh-protocol-session-session-id))
+  (gethash session-id (dsh-emacs--sessions-index)))
 
 (defun dsh-emacs--chat-title (session-id)
   "Display title for SESSION-ID, identical to the session list row, or nil."
@@ -485,8 +497,9 @@ projection fields, newer status and removals.  A full directory supersedes
 any older parent read, including rows absent from the new directory."
   (let ((rows (dsh-protocol-session-list--from-alist value)))
     (if (not changes)
-        (setq dsh-emacs--sessions rows
-              dsh-emacs--subagent-summary-request nil)
+        (progn
+          (dsh-emacs--sessions-install rows)
+          (setq dsh-emacs--subagent-summary-request nil))
       (let ((index (dsh-emacs--sessions-index)))
         (dolist (row rows)
           (let* ((id (dsh-protocol-session-session-id row))
@@ -501,8 +514,7 @@ any older parent read, including rows absent from the new directory."
               (setf (dsh-protocol-session-agent-available item)
                     (dsh-protocol-session-agent-available row)))
              ((null change)
-              (puthash id row index)
-              (push row dsh-emacs--sessions)))))))))
+              (dsh-emacs--sessions-add row)))))))))
 
 ;;;###autoload
 (defun dsh-emacs-list-sessions--fetch ()
@@ -895,12 +907,12 @@ arrives."
     (unless (dsh-emacs--chat-session-item session-id)
       (let ((cwd (if ws (dsh-protocol-workspace-path ws)
                    (dsh-emacs--absolute-cwd nil))))
-        (push (dsh-protocol-session--from-alist
-               (append (list (cons 'sessionId session-id)
-                             (cons 'blank t)
-                             (cons 'cwd cwd))
-                       (and preset (list (cons 'agentPreset preset)))))
-              dsh-emacs--sessions)))
+        (dsh-emacs--sessions-add
+         (dsh-protocol-session--from-alist
+          (append (list (cons 'sessionId session-id)
+                        (cons 'blank t)
+                        (cons 'cwd cwd))
+                  (and preset (list (cons 'agentPreset preset))))))))
     ;; Attach even when the session row already arrived via the core
     ;; `$events' stream (an `api-session/added' emit): membership comes solely
     ;; from the workspace `session-ids', so the row must be accounted there or
@@ -1224,16 +1236,69 @@ across all workspaces."
     (dsh-protocol-workspace-workspace-id ws)))
 
 
+(defun dsh-emacs--sessions-reindex ()
+  "Rebuild `dsh-emacs--sessions-by-id' from `dsh-emacs--sessions'."
+  (unless (hash-table-p dsh-emacs--sessions-by-id)
+    (setq dsh-emacs--sessions-by-id (make-hash-table :test 'equal)))
+  (let ((table dsh-emacs--sessions-by-id))
+    (clrhash table)
+    (dolist (session dsh-emacs--sessions)
+      (puthash (dsh-protocol-session-session-id session) session table))
+    (setq dsh-emacs--sessions-by-id-state
+          (list dsh-emacs--sessions (car-safe dsh-emacs--sessions) table))))
+
 (defun dsh-emacs--sessions-index ()
-  "Hash table session-id → session struct for `dsh-emacs--sessions'.
-Indexing once keeps repeated per-candidate title lookups O(1) instead of
-the linear scan in `dsh-emacs--chat-session-item' (switching over
-hundreds of sessions makes the scan quadratic)."
-  (let ((index (make-hash-table :test 'equal
-                                :size (length dsh-emacs--sessions))))
-    (dolist (s dsh-emacs--sessions)
-      (puthash (dsh-protocol-session-session-id s) s index))
-    index))
+  "Return the persistent session-id → session struct hash table.
+It indexes `dsh-emacs--sessions' and rebuilds lazily when the list was
+replaced or its head swapped directly.  Production mutations go through
+`dsh-emacs--sessions-install', `dsh-emacs--sessions-add',
+`dsh-emacs--sessions-remove' and `dsh-emacs--sessions-promote', so the
+index stays current without rescanning.  Rebindings through `let' or
+`setq' are noticed by the list identity check on the next lookup."
+  (let ((state dsh-emacs--sessions-by-id-state))
+    (unless (and (consp state)
+                 (eq dsh-emacs--sessions (nth 0 state))
+                 (eq (car-safe dsh-emacs--sessions) (nth 1 state))
+                 (eq dsh-emacs--sessions-by-id (nth 2 state)))
+      (dsh-emacs--sessions-reindex)))
+  dsh-emacs--sessions-by-id)
+
+(defun dsh-emacs--sessions-install (sessions)
+  "Replace `dsh-emacs--sessions' with SESSIONS and rebuild its index."
+  (setq dsh-emacs--sessions sessions)
+  (dsh-emacs--sessions-reindex))
+
+(defun dsh-emacs--sessions-add (session)
+  "Insert SESSION at the front of `dsh-emacs--sessions' and its index."
+  (let* ((index (dsh-emacs--sessions-index))
+         (id (dsh-protocol-session-session-id session)))
+    (puthash id session index)
+    (setq dsh-emacs--sessions (cons session dsh-emacs--sessions))
+    (setq dsh-emacs--sessions-by-id-state
+          (list dsh-emacs--sessions session index))))
+
+(defun dsh-emacs--sessions-remove (session-id)
+  "Remove SESSION-ID from `dsh-emacs--sessions' and its index."
+  (let ((index (dsh-emacs--sessions-index)))
+    (setq dsh-emacs--sessions
+          (cl-remove-if-not
+           (lambda (session)
+             (not (equal session-id
+                         (dsh-protocol-session-session-id session))))
+           dsh-emacs--sessions))
+    (remhash session-id index)
+    (setq dsh-emacs--sessions-by-id-state
+          (list dsh-emacs--sessions (car-safe dsh-emacs--sessions) index))))
+
+(defun dsh-emacs--sessions-promote (session)
+  "Move SESSION to the front of `dsh-emacs--sessions' and its index."
+  (let* ((index (dsh-emacs--sessions-index))
+         (id (dsh-protocol-session-session-id session)))
+    (puthash id session index)
+    (setq dsh-emacs--sessions
+          (cons session (delq session dsh-emacs--sessions)))
+    (setq dsh-emacs--sessions-by-id-state
+          (list dsh-emacs--sessions session index))))
 
 (defun dsh-emacs--workspaces-by-session ()
   "Hash table session-id → owning workspace-id for `dsh-emacs--workspaces'."
@@ -1296,12 +1361,18 @@ it as usual, so older sessions stay reachable."
 Hands the completion framework a bounded candidate universe (see
 `dsh-emacs--switch-candidates') with standard programmed-completion
 semantics: trivial boundaries/metadata, and the entries the framework
-filters with the user's `completion-styles'."
-  (lambda (string pred action)
-    (if (or (eq (car-safe action) 'boundaries) (eq action 'metadata))
-        nil
-      (let ((cands (dsh-emacs--switch-candidates vec string limit)))
-        (complete-with-action action cands string pred)))))
+filters with the user's `completion-styles'.  Both candidate universes are
+fixed for this VEC and LIMIT, so they are computed once when the picker
+starts rather than rebuilt on every keystroke; the returned label lists
+are shared read-only inputs to `complete-with-action'."
+  (let ((bounded (dsh-emacs--switch-candidates vec "" limit))
+        (all (dsh-emacs--switch-candidates vec "x" limit)))
+    (lambda (string pred action)
+      (if (or (eq (car-safe action) 'boundaries) (eq action 'metadata))
+          nil
+        (complete-with-action action
+                              (if (string-empty-p string) bounded all)
+                              string pred)))))
 
 (defun dsh-emacs--switch-id-table (vec)
   "Hash display label → session id for VEC; the most recent one wins.
@@ -2809,35 +2880,22 @@ and fetches any missing catalogs.  A cold session cache is fetched as before;
   "Return (START . END) of the source-block body containing POS, or nil.
 The renderer tags every fenced-block body with the text property
 `dsh-emacs-markdown-source-block-body'; the label above the block is not
-part of the body (RET on the label already copies there)."
+part of the body (RET on the label already copies there).  The region is
+the property run at POS, found directly from POS with property-change
+boundaries; POS must satisfy START <= POS < END (END is exclusive), so a
+block's last character is inside while END itself is outside."
   (let ((prop 'dsh-emacs-markdown-source-block-body))
-    (save-excursion
-      (goto-char (point-min))
-      (catch 'found
-        (while (<= (point) (point-max))
-          (let ((start (if (get-text-property (point) prop)
-                           (point)
-                         (next-single-property-change (point) prop nil
-                                                      (point-max)))))
-            ;; `next-single-property-change' returns its LIMIT, not nil, when
-            ;; the property never occurs; treat that as "no block left" or the
-            ;; loop below spins forever at `point-max'.
-            (if (or (null start) (>= start (point-max)))
-                (throw 'found nil)
-              (let ((end (or (next-single-property-change start prop nil
-                                                          (point-max))
-                             (point-max))))
-                (cond
-                 ((<= start pos)
-                  ;; REGION starts at/before POS: inside when POS < END,
-                  ;; otherwise move past it and keep scanning.
-                  (if (< pos end)
-                      (throw 'found (cons start end))
-                    (goto-char end)))
-                 (t
-                  ;; First region found starts after POS: POS is not inside
-                  ;; any block; no later region can contain it either.
-                  (throw 'found nil)))))))))))
+    (when (and (>= pos (point-min))
+               (< pos (point-max))
+               (get-text-property pos prop))
+      (let ((start (or (previous-single-property-change
+                        (1+ pos) prop nil (point-min))
+                       (point-min)))
+            (end (or (next-single-property-change
+                      pos prop nil (point-max))
+                     (point-max))))
+        (when (and (<= start pos) (< pos end))
+          (cons start end))))))
 
 ;;;###autoload
 (defun dsh-emacs-copy-code-block ()
@@ -3105,7 +3163,8 @@ Interactive calls set RECONNECT.  The service must already be running."
     (cancel-timer dsh-emacs--reading-timer)
     (setq dsh-emacs--reading-timer nil))
   (cl-incf dsh-emacs--session-list-fetch-generation)
-  (setq dsh-emacs--sessions nil dsh-emacs--workspaces nil
+  (dsh-emacs--sessions-install nil)
+  (setq dsh-emacs--workspaces nil
         dsh-emacs--agent-presets nil dsh-emacs--archived-sessions nil
         dsh-emacs--pinned-sessions nil
         dsh-emacs--current-session nil dsh-emacs--current-buffer nil)

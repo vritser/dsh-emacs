@@ -397,6 +397,57 @@ header row uses the muted `dsh-emacs-event-row-face'."
       'dsh-emacs-event-row-face
     face))
 
+;;; ---------------------------------------------------------------------------
+;;; SVG icon tinting and cache
+;;; ---------------------------------------------------------------------------
+;; Face foregrounds may resolve to X11 names such as "red1" that librsvg does
+;; not accept; every icon that bakes a color into SVG or passes one to
+;; `create-image' normalizes it through #rrggbb first.  Built images are cached
+;; per icon, variant and tint so redraws reuse them.  The cache is bounded
+;; because themes and user faces can supply arbitrarily many colors.
+
+(defconst dsh-emacs-render--icon-cache-limit 64
+  "Maximum SVG icon images retained by `dsh-emacs-render--icon-cache'.")
+
+(defvar dsh-emacs-render--icon-cache nil
+  "Alist of (KEY . IMAGE-STRING) for rendered SVG icons.
+KEY is a small list naming the icon kind and its tint inputs; IMAGE-STRING is
+the propertized glyph returned by the icon function.")
+
+(defun dsh-emacs-render--svg-color (foreground &optional fallback)
+  "Return FOREGROUND as an SVG-ready #rrggbb color, or FALLBACK.
+Emacs faces can carry X11 color names (for example \"red1\" or \"grey70\")
+that an SVG renderer does not accept.  `color-values' resolves any named or
+hex color to 16-bit channels; a nil or \"unspecified\" foreground, or a color
+that cannot be resolved on this display, yields FALLBACK unchanged."
+  (let ((rgb (and foreground
+                  (not (equal foreground "unspecified"))
+                  ;; A terminal or batch frame has no color map; an
+                  ;; unresolvable tint falls back instead of failing a
+                  ;; redraw.  Real graphical frames resolve every valid
+                  ;; face foreground here.
+                  (condition-case nil
+                      (color-values foreground)
+                    (error nil)))))
+    (if rgb
+        (apply #'format "#%02x%02x%02x"
+               (mapcar (lambda (channel) (/ channel 257)) rgb))
+      fallback)))
+
+(defun dsh-emacs-render--cached-icon (key builder)
+  "Return the cached icon for KEY, building it with BUILDER when absent.
+BUILDER returns the propertized display string; a nil result is not cached.
+When the cache is full it is cleared before storing the new entry, keeping
+arbitrary face colors from growing it without bound."
+  (or (cdr (assoc key dsh-emacs-render--icon-cache))
+      (let ((icon (funcall builder)))
+        (when icon
+          (when (>= (length dsh-emacs-render--icon-cache)
+                    dsh-emacs-render--icon-cache-limit)
+            (setq dsh-emacs-render--icon-cache nil))
+          (push (cons key icon) dsh-emacs-render--icon-cache))
+        icon)))
+
 (defun dsh-emacs-render--tool-icon-svg (variant color &optional tool-name)
   "Return the dsh-web SVG icon for VARIANT, filled with COLOR.
 TOOL-NAME selects a per-tool icon override (`dsh-emacs--tool-name-icon-keys')
@@ -421,16 +472,19 @@ for the variant."
                     (image-type-available-p 'svg))))
       (dsh-emacs-render--simple-icon 'dsh-emacs-tool-icon-face)
     (condition-case nil
-        (let* ((fg (face-foreground 'dsh-emacs-tool-icon-face nil t))
-               (color (if (and fg (not (equal fg "unspecified")))
-                          fg
-                        "#a78bfa")))
-          (propertize "●"
-                      'face 'dsh-emacs-tool-icon-face
-                      'display
-                      (create-image
-                       (dsh-emacs-render--tool-icon-svg variant color tool-name)
-                       'svg t :ascent 'center :height 1.0)))
+        (let ((color (dsh-emacs-render--svg-color
+                      (face-foreground 'dsh-emacs-tool-icon-face nil t)
+                      "#a78bfa")))
+          (dsh-emacs-render--cached-icon
+           (list 'tool variant tool-name color)
+           (lambda ()
+             (propertize "●"
+                         'face 'dsh-emacs-tool-icon-face
+                         'display
+                         (create-image
+                          (dsh-emacs-render--tool-icon-svg
+                           variant color tool-name)
+                          'svg t :ascent 'center :height 1.0)))))
       (error (dsh-emacs-render--simple-icon 'dsh-emacs-tool-icon-face)))))
 
 (defun dsh-emacs-render--event-icon (state)
@@ -443,21 +497,19 @@ STATE is `retry', `error' or `idle'; the adjacent title supplies its meaning."
                  (_ 'dsh-emacs-timestamp-face)))
          (glyph (propertize "●" 'face face)))
     (if (and (display-graphic-p) (image-type-available-p 'svg))
-        (let* ((foreground (face-foreground face nil t))
-               ;; Emacs/X11 names such as red1 are not SVG/CSS colors.
-               (rgb (and foreground (color-values foreground)))
-               (color (if rgb
-                          (apply #'format "#%02x%02x%02x"
-                                 (mapcar (lambda (channel) (/ channel 257)) rgb))
-                        "#808080")))
-          (propertize
-           glyph 'display
-           (create-image
-            (format (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" "
-                            "width=\"16\" height=\"16\" viewBox=\"0 0 16 16\">"
-                            "<circle cx=\"8\" cy=\"8\" r=\"3\" fill=\"%s\"/></svg>")
-                    color)
-            'svg t :ascent 'center :height 1.0)))
+        (let ((color (dsh-emacs-render--svg-color
+                      (face-foreground face nil t) "#808080")))
+          (dsh-emacs-render--cached-icon
+           (list 'event state color)
+           (lambda ()
+             (propertize
+              glyph 'display
+              (create-image
+               (format (concat "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                               "width=\"16\" height=\"16\" viewBox=\"0 0 16 16\">"
+                               "<circle cx=\"8\" cy=\"8\" r=\"3\" fill=\"%s\"/></svg>")
+                       color)
+               'svg t :ascent 'center :height 1.0)))))
       glyph)))
 
 (defun dsh-emacs-render--think-icon-svg (color)
@@ -476,15 +528,17 @@ IconThinkOutline14 sparkle, tinted with the thinking color (matching
              (fboundp 'image-type-available-p)
              (image-type-available-p 'svg))
         (condition-case nil
-            (let* ((fg (face-foreground 'dsh-emacs-thinking-face nil t))
-                   (color (if (and fg (not (equal fg "unspecified")))
-                              fg
-                            "#b45f06")))
-              (propertize "✶"
-                          'display
-                          (create-image
-                           (dsh-emacs-render--think-icon-svg color)
-                           'svg t :ascent 'center :height 1.0)))
+            (let ((color (dsh-emacs-render--svg-color
+                          (face-foreground 'dsh-emacs-thinking-face nil t)
+                          "#b45f06")))
+              (dsh-emacs-render--cached-icon
+               (list 'think color)
+               (lambda ()
+                 (propertize "✶"
+                             'display
+                             (create-image
+                              (dsh-emacs-render--think-icon-svg color)
+                              'svg t :ascent 'center :height 1.0)))))
           (error "✶"))
       "✶")))
 
@@ -513,15 +567,20 @@ face."
                           (fboundp 'image-type-available-p)
                           (image-type-available-p 'svg))
                      (condition-case nil
-                         (let* ((fg (face-foreground 'dsh-emacs-tool-icon-face nil t))
-                                (color (if (and fg (not (equal fg "unspecified")))
-                                           fg
-                                         "#a78bfa")))
-                           (propertize "▤"
-                                       'display
-                                       (create-image
-                                        (dsh-emacs-render--todo-icon-svg color)
-                                        'svg t :ascent 'center :height 1.0)))
+                         (let ((color (dsh-emacs-render--svg-color
+                                       (face-foreground
+                                        'dsh-emacs-tool-icon-face nil t)
+                                       "#a78bfa")))
+                           (dsh-emacs-render--cached-icon
+                            (list 'todo color)
+                            (lambda ()
+                              (propertize "▤"
+                                          'display
+                                          (create-image
+                                           (dsh-emacs-render--todo-icon-svg
+                                            color)
+                                           'svg t :ascent 'center
+                                           :height 1.0)))))
                        (error "▤"))
                    "▤")))
       (propertize glyph 'face 'dsh-emacs-tool-icon-face))))
@@ -567,17 +626,20 @@ glyph carrying that face."
                (fboundp 'image-type-available-p)
                (image-type-available-p 'svg))
           (condition-case nil
-              (let* ((fg (face-foreground 'dsh-emacs-meta-face nil t))
-                     (color (if (and fg (not (equal fg "unspecified"))) fg
-                              "#8b949e")))
-                (propertize glyph
-                            'display
-                            (create-image
-                             (replace-regexp-in-string
-                              "__C__" color
-                              dsh-emacs-render--turn-trigger-icon-svg-template
-                              t t)
-                             'svg t :ascent 'center :height 1.0)))
+              (let ((color (dsh-emacs-render--svg-color
+                            (face-foreground 'dsh-emacs-meta-face nil t)
+                            "#8b949e")))
+                (dsh-emacs-render--cached-icon
+                 (list 'turn-trigger color)
+                 (lambda ()
+                   (propertize glyph
+                               'display
+                               (create-image
+                                (replace-regexp-in-string
+                                 "__C__" color
+                                 dsh-emacs-render--turn-trigger-icon-svg-template
+                                 t t)
+                                'svg t :ascent 'center :height 1.0)))))
             (error glyph))
         glyph))))
 
@@ -618,6 +680,15 @@ ARGS is the decoded `dsh-protocol-tool-arguments' view of the call."
       (cons "Tool Call" tool-name))
      (t (cons (dsh-emacs-render--humanize-name tool-name)
               (dsh-emacs-render--tool-summary tool-name args))))))
+
+(defun dsh-emacs-render--blank-region-p (beg end)
+  "Return non-nil when the current buffer's BEG..END is whitespace only.
+Matches `string-blank-p' exactly (space, tab, newline and carriage return
+are blank) but scans the buffer in place instead of copying the region."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward " \t\n\r" end)
+    (>= (point) end)))
 
 (defun dsh-emacs-render--first-line (text)
   "First line of TEXT, trimmed."
@@ -724,11 +795,34 @@ live calls keep only ARGS-RAW and format it when a card actually prints it."
 The first line, capped at `dsh-emacs-max-tool-result-chars' chars, with a
 trailing \" …\" when TEXT carried more lines.  Used as the collapsed row's
 summary when the call's arguments yield none (a zero-argument tool), so the
-row states its outcome instead of showing a bare title."
-  (let* ((lines (split-string text "\n" t))
-         (first (or (car lines) ""))
-         (line (dsh-emacs-render--trim first dsh-emacs-max-tool-result-chars)))
-    (concat line (when (> (length lines) 1) " …"))))
+row states its outcome instead of showing a bare title.
+Only newline characters separate lines: leading and trailing empty lines are
+ignored, and a CR stays on its line for the trimmer to fold.  The scan stops
+at the first line and the first character of any following line rather than
+splitting the entire output."
+  (let* ((len (length text))
+         (start 0)
+         (nl nil))
+    ;; `split-string' with OMIT-NULLS ignored runs of empty lines; find the
+    ;; first non-empty line (a line may still consist of spaces or a CR).
+    (while (and (< start len) (eq (aref text start) ?\n))
+      (setq start (1+ start)))
+    (when (< start len)
+      (setq nl (string-match "\n" text start)))
+    (let* ((first (if (or (null nl) (>= start len))
+                      (substring text start)
+                    (substring text start nl)))
+           (line (dsh-emacs-render--trim first dsh-emacs-max-tool-result-chars))
+           ;; More lines exist only when a newline is followed by at least
+           ;; one non-newline character; empty lines and trailing newlines
+           ;; do not add the ellipsis.
+           (more (and nl
+                      (let ((probe (1+ nl)))
+                        (while (and (< probe len)
+                                    (eq (aref text probe) ?\n))
+                          (setq probe (1+ probe)))
+                        (< probe len)))))
+      (concat line (when more " …")))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; content block extraction
@@ -4504,7 +4598,7 @@ split groups.  This is Web's detailed/history policy, not step grouping."
                 (when-let* ((name (cdr (assoc call-id (plist-get state :tool-names)))))
                   (push (cons call-id name) (plist-get current :calls))))
                ((and (null fragment)
-                     (string-blank-p (buffer-substring-no-properties (point) next))))
+                     (dsh-emacs-render--blank-region-p (point) next)))
                (t (flush)))
               (goto-char next))))
         (flush)))

@@ -50,6 +50,9 @@
 ;; render here to avoid a cycle.  Input-marker geometry is owned by
 ;; dsh-emacs-input.el; this module only reads the shared variable.
 (declare-function dsh-emacs-render--input-insert-point "dsh-emacs-render" (&optional raw))
+(declare-function dsh-emacs-render--svg-color "dsh-emacs-render"
+                  (foreground &optional fallback))
+(declare-function dsh-emacs--input-end "dsh-emacs-input" ())
 (declare-function dsh-emacs-reference-fontify "dsh-emacs-reference"
                   (string &optional references))
 (declare-function dsh-emacs-queue-next-item "dsh-emacs-queue" ())
@@ -137,6 +140,26 @@ Its insertion type is nil so text inserted at the prompt stays outside chrome.")
 Colored via `currentColor', mapped to the goal face's foreground by
 `dsh-emacs-composer--goal-icon'.")
 
+(defconst dsh-emacs-composer--icon-cache-limit 64
+  "Maximum Composer icon entries retained by `dsh-emacs-composer--icon-cache'.")
+
+(defvar dsh-emacs-composer--icon-cache nil
+  "Alist of (KEY . ICON) for Composer SVG images.
+KEY records the icon kind, face tint (as normalized #rrggbb) and frame-dependent
+icon width; ICON is the display string or image spec the caller expects.")
+
+(defun dsh-emacs-composer--cached-icon (key builder)
+  "Return the cached Composer icon for KEY, building it with BUILDER.
+A full cache is cleared before storing a new entry so arbitrary theme colors
+or frame widths cannot grow it without bound."
+  (or (cdr (assoc key dsh-emacs-composer--icon-cache))
+      (let ((icon (funcall builder)))
+        (when (>= (length dsh-emacs-composer--icon-cache)
+                  dsh-emacs-composer--icon-cache-limit)
+          (setq dsh-emacs-composer--icon-cache nil))
+        (push (cons key icon) dsh-emacs-composer--icon-cache)
+        icon)))
+
 (defun dsh-emacs-composer--icon-width ()
   "Return an icon pixel width fitting two columns in every viewing frame."
   (let ((windows (get-buffer-window-list (current-buffer) nil t)))
@@ -154,16 +177,22 @@ draw their text fallback.  The result reserves two columns carrying the icon
 `display' property plus the composer goal face, so the row's chrome tag /
 read-only stay one run."
   (when (and (display-graphic-p) (image-type-available-p 'svg))
-    (let ((fg (face-foreground 'dsh-emacs-composer-goal-face nil t)))
-      (propertize "  "
-                  'face 'dsh-emacs-composer-goal-face
-                  'display
-                  (create-image dsh-emacs-composer--goal-icon-svg
-                                'svg t
-                                :ascent 'center
-                                :scale 1.0
-                                :width (dsh-emacs-composer--icon-width)
-                                :foreground (or fg "gray50"))))))
+    (let ((color (dsh-emacs-render--svg-color
+                  (face-foreground 'dsh-emacs-composer-goal-face nil t)
+                  "#808080"))
+          (width (dsh-emacs-composer--icon-width)))
+      (dsh-emacs-composer--cached-icon
+       (list 'goal color width)
+       (lambda ()
+         (propertize "  "
+                     'face 'dsh-emacs-composer-goal-face
+                     'display
+                     (create-image dsh-emacs-composer--goal-icon-svg
+                                   'svg t
+                                   :ascent 'center
+                                   :scale 1.0
+                                   :width width
+                                   :foreground color)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; dsh web GoalBar action icons (IconPause/Play/Edit/TrashOutline16, 16px
@@ -245,11 +274,16 @@ foreground, defaulting to `dsh-emacs-composer-goal-action-face'."
   (and (display-graphic-p)
        (image-type-available-p 'svg)
        (let* ((face (or face 'dsh-emacs-composer-goal-action-face))
-              (color (or (face-foreground face nil t) "gray50")))
-         (create-image svg 'svg t
-                       :ascent 'center :scale 1.0
-                       :width (dsh-emacs-composer--icon-width)
-                       :foreground color))))
+              (color (dsh-emacs-render--svg-color
+                      (face-foreground face nil t) "#808080"))
+              (width (dsh-emacs-composer--icon-width)))
+         (dsh-emacs-composer--cached-icon
+          (list 'action svg face color width)
+          (lambda ()
+            (create-image svg 'svg t
+                          :ascent 'center :scale 1.0
+                          :width width
+                          :foreground color))))))
 
 (defun dsh-emacs-composer--phase-text (goal)
   "Return the phase label text for GOAL (empty string when absent)."
@@ -458,14 +492,19 @@ Row's dartboard takes; terminal Emacs falls back to that face's one-column
 `≡' plus a space, so both paths keep the row's column budget.  Callers add
 the separating space."
   (if (and (display-graphic-p) (image-type-available-p 'svg))
-      (propertize
-       "  " 'face 'dsh-emacs-composer-next-face 'display
-       (create-image dsh-emacs-composer--next-icon-svg 'svg t
-                     :ascent 'center :scale 1.0
-                     :width (dsh-emacs-composer--icon-width)
-                     :foreground
-                     (or (face-foreground 'dsh-emacs-composer-next-face nil t)
-                         "gray50")))
+      (let ((color (dsh-emacs-render--svg-color
+                    (face-foreground 'dsh-emacs-composer-next-face nil t)
+                    "#808080"))
+            (width (dsh-emacs-composer--icon-width)))
+        (dsh-emacs-composer--cached-icon
+         (list 'next color width)
+         (lambda ()
+           (propertize
+            "  " 'face 'dsh-emacs-composer-next-face 'display
+            (create-image dsh-emacs-composer--next-icon-svg 'svg t
+                          :ascent 'center :scale 1.0
+                          :width width
+                          :foreground color)))))
     (propertize "≡ " 'face 'dsh-emacs-composer-next-face)))
 
 (defconst dsh-emacs-composer--send-svg
@@ -585,15 +624,19 @@ Graphical Emacs renders the SVG Repo `attachment' icon tinted from
 \"▤\" glyph.  Sized like the transcript's tool icons (a 16px canvas at
 one line height); callers add the separating space before the name."
   (if (and (display-graphic-p) (image-type-available-p 'svg))
-      (propertize
-       "  " 'display
-       (create-image
-        (replace-regexp-in-string
-         "__C__"
-         (let ((fg (face-foreground 'dsh-emacs-composer-attachment-face nil t)))
-           (if (and fg (not (equal fg "unspecified"))) fg "gray50"))
-         dsh-emacs-composer--attachment-icon-svg-template t t)
-        'svg t :ascent 'center :height 1.0))
+      (let ((color (dsh-emacs-render--svg-color
+                    (face-foreground 'dsh-emacs-composer-attachment-face nil t)
+                    "#808080")))
+        (dsh-emacs-composer--cached-icon
+         (list 'attachment color)
+         (lambda ()
+           (propertize
+            "  " 'display
+            (create-image
+             (replace-regexp-in-string
+              "__C__" color
+              dsh-emacs-composer--attachment-icon-svg-template t t)
+             'svg t :ascent 'center :height 1.0)))))
     (propertize "▤ " 'face 'dsh-emacs-composer-attachment-face)))
 
 (defun dsh-emacs-composer--attachment-cell (attachment)
@@ -670,11 +713,27 @@ goal is a finished target, not an active strip.  Paused/blocked stay visible."
   (and goal
        (not (equal (dsh-protocol-goal-phase goal) "complete"))))
 
+(defun dsh-emacs-composer--draft-blank-p ()
+  "Non-nil when the editable draft contains no non-whitespace characters."
+  (let ((marker dsh-emacs--input-marker))
+    (if (and (markerp marker)
+             (eq (marker-buffer marker) (current-buffer)))
+        (let ((start (marker-position marker))
+              (end (dsh-emacs--input-end)))
+          (save-excursion
+            (goto-char (min start end))
+            (skip-chars-forward " \t\n\r" end)
+            (>= (point) end)))
+      t)))
+
 (defun dsh-emacs-composer-render ()
   "Render the Next Message and Goal rows as one owned region above the input.
 Queue selection and visibility belong to the queue module.  Composer reads
 that mirror without copying it, and retains only a presentation signature.
-Repeated renders preserve the region when content and width are unchanged."
+Repeated renders preserve the region when content and width are unchanged.
+An entirely empty composer (no rows, no chrome region, blank draft) does no
+window-width query work, so window-configuration changes stay cheap in idle
+chat buffers; any later nonempty state takes the normal render path."
   (when (and (markerp dsh-emacs--input-marker)
              (eq (marker-buffer dsh-emacs--input-marker) (current-buffer)))
     (let* ((goal (and (dsh-emacs-composer--visible-p dsh-emacs--composer-goal)
@@ -682,40 +741,43 @@ Repeated renders preserve the region when content and width are unchanged."
            (next (dsh-emacs-queue-next-item))
            (attachments (dsh-emacs-pending-attachments))
            (notice (and (bound-and-true-p dsh-emacs--buffer-subagent)
-                        (dsh-emacs-subagent-input-reason dsh-emacs--buffer-subagent)))
-           (sig (cons notice (dsh-emacs-composer--sig goal next attachments))))
-      (unless (and (equal sig dsh-emacs--composer-sig)
-                   (or (not (or goal next attachments notice))
-                       (dsh-emacs-composer--region)))
-        (let ((text (concat
-                     (when notice
-                       (propertize (concat notice "\n") 'face 'dsh-emacs-hint-face))
-                     (when next
-                       (propertize
-                        (concat (dsh-emacs-composer--render-next-row next) "\n")
-                        'dsh-emacs-composer-next-row t))
-                     (when goal
-                       (propertize
-                        (concat (dsh-emacs-composer--render-row goal) "\n")
-                        'dsh-emacs-composer-goal-row t))
-                     (when attachments
-                       (propertize
-                        (concat (dsh-emacs-composer--render-attachments-row
-                                 attachments)
-                                "\n")
-                        'dsh-emacs-composer-attachments-row t))))
-              (inhibit-read-only t)
-              (buffer-undo-list t))
-          (save-excursion
-            (dsh-emacs-composer--clear)
-            (unless (string-empty-p text)
-              (goto-char (dsh-emacs-render--input-insert-point t))
-              (let ((beg (point)))
-                (insert (propertize text 'dsh-emacs-composer-chrome t
-                                    'read-only t 'rear-nonsticky t))
-                (setq dsh-emacs--composer-top-marker (copy-marker beg t)
-                      dsh-emacs--composer-end-marker (copy-marker (point) nil))))
-            (setq dsh-emacs--composer-sig sig)))))))
+                        (dsh-emacs-subagent-input-reason dsh-emacs--buffer-subagent))))
+      (unless (and (null goal) (null next) (null attachments) (null notice)
+                   (null (dsh-emacs-composer--region))
+                   (dsh-emacs-composer--draft-blank-p))
+        (let ((sig (cons notice (dsh-emacs-composer--sig goal next attachments))))
+          (unless (and (equal sig dsh-emacs--composer-sig)
+                       (or (not (or goal next attachments notice))
+                           (dsh-emacs-composer--region)))
+            (let ((text (concat
+                         (when notice
+                           (propertize (concat notice "\n") 'face 'dsh-emacs-hint-face))
+                         (when next
+                           (propertize
+                            (concat (dsh-emacs-composer--render-next-row next) "\n")
+                            'dsh-emacs-composer-next-row t))
+                         (when goal
+                           (propertize
+                            (concat (dsh-emacs-composer--render-row goal) "\n")
+                            'dsh-emacs-composer-goal-row t))
+                         (when attachments
+                           (propertize
+                            (concat (dsh-emacs-composer--render-attachments-row
+                                     attachments)
+                                    "\n")
+                            'dsh-emacs-composer-attachments-row t))))
+                  (inhibit-read-only t)
+                  (buffer-undo-list t))
+              (save-excursion
+                (dsh-emacs-composer--clear)
+                (unless (string-empty-p text)
+                  (goto-char (dsh-emacs-render--input-insert-point t))
+                  (let ((beg (point)))
+                    (insert (propertize text 'dsh-emacs-composer-chrome t
+                                        'read-only t 'rear-nonsticky t))
+                    (setq dsh-emacs--composer-top-marker (copy-marker beg t)
+                          dsh-emacs--composer-end-marker (copy-marker (point) nil))))
+                (setq dsh-emacs--composer-sig sig)))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Public API

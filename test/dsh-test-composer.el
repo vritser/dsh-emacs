@@ -1342,13 +1342,14 @@
 ;; Both SVGs must fit their backing text even in a frame with tiny cells.
 (ert-deftest dsh-emacs-test-composer-goal-svg-fits-reserved-columns ()
   :tags '(dsh-unit)
-  (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-            ((symbol-function 'image-type-available-p) (lambda (_type) t))
-            ((symbol-function 'get-buffer-window-list) (lambda (&rest _args) nil))
-            ((symbol-function 'frame-char-width) (lambda (&optional _frame) 5))
-            ((symbol-function 'create-image)
-             (lambda (_data _type _data-p &rest props) (cons 'image props))))
-    (let* ((icon (dsh-emacs-composer--goal-icon))
+  (let ((dsh-emacs-composer--icon-cache nil))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'image-type-available-p) (lambda (_type) t))
+              ((symbol-function 'get-buffer-window-list) (lambda (&rest _args) nil))
+              ((symbol-function 'frame-char-width) (lambda (&optional _frame) 5))
+              ((symbol-function 'create-image)
+               (lambda (_data _type _data-p &rest props) (cons 'image props))))
+      (let* ((icon (dsh-emacs-composer--goal-icon))
            (action (dsh-emacs-composer--action-cell
                     "||" dsh-emacs-composer--pause-svg
                     'dsh-emacs-composer-goal-action-face
@@ -1357,7 +1358,7 @@
         (should (= (plist-get (cdr (get-text-property 0 'display icon)) :width) 10))
         (should (= (plist-get (cdr (get-text-property 0 'display action)) :width) 10))
         (should (= (string-width icon) 2))
-        (should (= (string-width action) 2))))))
+        (should (= (string-width action) 2)))))))
 
 ;; Composer owns both rows; queue state must never become prompt text.
 (ert-deftest dsh-emacs-test-composer-composer-next-has-own-row-and-preserves-draft-point ()
@@ -1465,6 +1466,131 @@
     (ert-info ((format "%s" "composer-all-markers-release-when-empty"))
       (should (null dsh-emacs--composer-top-marker))
       (should (null dsh-emacs--composer-end-marker)))))
+
+
+;; An empty composer/draft needs no width or icon layout work when the window
+;; configuration changes; later nonempty changes must still lay out rows.
+(ert-deftest dsh-emacs-test-composer-empty-window-change-skips-layout ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((row-calls 0)
+          (icon-calls 0))
+      (cl-letf (((symbol-function 'dsh-emacs-composer--row-width)
+                 (lambda () (cl-incf row-calls) 80))
+                ((symbol-function 'dsh-emacs-composer--icon-width)
+                 (lambda () (cl-incf icon-calls) 13)))
+        (dsh-emacs-composer--window-configuration-change)
+        (ert-info ((format "%s" "composer-empty-window-change-skips-width"))
+          (should (zerop row-calls))
+          (should (zerop icon-calls)))
+        ;; A later nonempty composer change renders rows and queries width.
+        (setq dsh-emacs--queue-items
+              (list (dsh-emacs-test--queue-item "q" "queued" "Queued work")))
+        (dsh-emacs-composer-render)
+        (ert-info ((format "%s" "composer-empty-hook-later-row-refreshes"))
+          (should (> row-calls 0))
+          (should (> icon-calls 0))
+          (should (string-match-p "Queued work" (dsh-test-composer-next-row))))
+        ;; Removing the row returns to empty; the next window change is free.
+        (setq dsh-emacs--queue-items nil)
+        (dsh-emacs-composer-render)
+        (should-not (dsh-test-composer-next-row))
+        (let ((rows row-calls)
+              (icons icon-calls))
+          (dsh-emacs-composer--window-configuration-change)
+          (ert-info ((format "%s" "composer-empty-again-skips-width"))
+            (should (= rows row-calls))
+            (should (= icons icon-calls))))
+        ;; Typing a draft is a nonempty change; the hook evaluates layout again.
+        (dsh-emacs--replace-input "hello")
+        (let ((rows row-calls))
+          (dsh-emacs-composer--window-configuration-change)
+          (ert-info ((format "%s" "composer-nonempty-draft-refreshes-hook"))
+            (should (> row-calls rows))))))))
+
+;; Composer SVG images are built once per icon, tint and icon width; X11 color
+;; names resolve to #rrggbb for both `currentColor' images and substituted SVGs.
+(ert-deftest dsh-emacs-test-composer-svg-icons-cache-and-normalize ()
+  :tags '(dsh-unit)
+  (let ((create-count 0)
+        (dsh-emacs-composer--icon-cache nil)
+        (face-foreground-value "grey70"))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'image-type-available-p) (lambda (_type) t))
+              ((symbol-function 'face-foreground)
+               (lambda (&rest _) face-foreground-value))
+              ((symbol-function 'color-values)
+               (lambda (color &optional _frame)
+                 (pcase color
+                   ("grey70" '(32639 32639 32639))
+                   ("red1" '(65535 0 0))
+                   ("blue" '(0 0 65535))
+                   (_ '(65535 65535 65535)))))
+              ((symbol-function 'get-buffer-window-list)
+               (lambda (&rest _args) nil))
+              ((symbol-function 'frame-char-width) (lambda (&optional _frame) 8))
+              ((symbol-function 'create-image)
+               (lambda (data type data-p &rest props)
+                 (cl-incf create-count)
+                 (list 'image :data data :type type :data-p data-p
+                       :props props))))
+      (let ((goal (dsh-emacs-composer--goal-icon))
+            (next (dsh-emacs-composer--next-icon))
+            (attachment (dsh-emacs-composer--attachment-icon))
+            (action (dsh-emacs-composer--action-image
+                     dsh-emacs-composer--pause-svg)))
+        (dotimes (_ 20)
+          (dsh-emacs-composer--goal-icon)
+          (dsh-emacs-composer--next-icon)
+          (dsh-emacs-composer--attachment-icon)
+          (dsh-emacs-composer--action-image dsh-emacs-composer--pause-svg))
+        (ert-info ((format "%s" "composer-svg-icons-build-once-per-key"))
+          (should (= create-count 4)))
+        (ert-info ((format "%s" "composer-svg-icons-normalize-x11-colors"))
+          (let ((goal-props (plist-get (cdr (get-text-property 0 'display goal))
+                                       :props))
+                (next-props (plist-get (cdr (get-text-property 0 'display next))
+                                       :props))
+                (attach-data (plist-get (cdr (get-text-property 0 'display attachment))
+                                        :data))
+                (action-props (plist-get (cdr action) :props)))
+            (should (equal (plist-get goal-props :foreground) "#7f7f7f"))
+            (should (= (plist-get goal-props :width) 13))
+            (should (equal (plist-get next-props :foreground) "#7f7f7f"))
+            (should (string-match-p "#7f7f7f" attach-data))
+            (should-not (string-match-p "grey70" attach-data))
+            (should (equal (plist-get action-props :foreground) "#7f7f7f"))
+            (should (= (plist-get action-props :width) 13))))
+        ;; A theme color change builds a new image for the new tint.
+        (setq face-foreground-value "red1")
+        (let ((rebuilt (dsh-emacs-composer--goal-icon)))
+          (ert-info ((format "%s" "composer-svg-icons-rebuild-on-tint"))
+            (should (= create-count 5))
+            (should (equal (plist-get (plist-get (cdr (get-text-property
+                                                      0 'display rebuilt))
+                                                 :props)
+                                      :foreground)
+                           "#ff0000"))))
+        ;; Width is part of the key: a narrower frame gets its own icon.
+        (cl-letf (((symbol-function 'frame-char-width)
+                   (lambda (&optional _frame) 5)))
+          (let ((narrow (dsh-emacs-composer--goal-icon)))
+            (ert-info ((format "%s" "composer-svg-icons-key-includes-width"))
+              (should (= create-count 6))
+              (should (= (plist-get (plist-get (cdr (get-text-property
+                                                     0 'display narrow))
+                                               :props)
+                                    :width)
+                         10)))))))
+    ;; The cache stays bounded for arbitrary tint/width combinations.
+    (let ((dsh-emacs-composer--icon-cache nil))
+      (dotimes (index (+ dsh-emacs-composer--icon-cache-limit 5))
+        (dsh-emacs-composer--cached-icon
+         (list 'bounded index) (lambda () (format "icon-%d" index))))
+      (ert-info ((format "%s" "composer-svg-icon-cache-is-bounded"))
+        (should (<= (length dsh-emacs-composer--icon-cache)
+                    dsh-emacs-composer--icon-cache-limit))))))
 
 (provide 'dsh-test-composer)
 ;;; dsh-test-composer.el ends here

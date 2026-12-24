@@ -39,6 +39,8 @@
 (declare-function dsh-emacs-subagent-indicator "dsh-emacs-subagent" (&optional phase))
 (declare-function dsh-emacs-subagent-animation-text "dsh-emacs-subagent" ())
 (declare-function dsh-emacs-subagent--child-p "dsh-emacs-subagent" ())
+(declare-function dsh-emacs-render--svg-color "dsh-emacs-render"
+                  (foreground &optional fallback))
 
 (require 'cl-lib)
 (require 'color)
@@ -183,10 +185,12 @@ cell wide and inherit the segment's face color, which emoji do not."
 
 (defcustom dsh-emacs-modeline-branch-refresh-interval 10
   "Seconds to cache the git branch shown in the mode-line.
-The branch segment runs `git rev-parse' in a subprocess, which is far too
-expensive to re-run on every mode-line redraw (the running animation alone
-can request a redraw ~20x/s while dsh is executing).  Within this interval the
-last result — including a \"not a git repo\" nil — is reused."
+The branch segment probes `git rev-parse' in a subprocess, which is far too
+expensive to run in a mode-line redraw (the running animation alone can
+request a redraw ~20x/s while dsh is executing).  Within this interval the
+last result — including a \"not a git repo\" nil — is reused.  When the cache
+is stale or missing the last value stays displayed and one background probe
+revalidates it, so redraw never waits for git."
   :type 'number
   :group 'dsh-emacs-modeline)
 
@@ -197,6 +201,11 @@ last result — including a \"not a git repo\" nil — is reused."
 (defvar-local dsh-emacs--modeline-branch-cache nil
   "Cons (branch-or-nil . timestamp) memoizing git branch detection.
 Nil (no repo) is cached too so non-git dirs never spawn git per redraw.")
+
+(defvar-local dsh-emacs--modeline-branch-process nil
+  "In-flight `git rev-parse' process for this buffer's branch probe, or nil.
+At most one probe runs per buffer; killing the buffer, changing major mode or
+disconnecting the chat stream cancels it so no process outlives its owner.")
 
 (defvar-local dsh-emacs--modeline-model nil
   "Model id displayed in the mode-line.")
@@ -270,30 +279,126 @@ input-area geometry relies on (not part of the mode line proper).")
         (concat "~" (substring (expand-file-name cwd) (length home-dir)))
       cwd)))
 
-(defun dsh-emacs-modeline--detect-branch ()
-  "Return current git branch, or nil.
-Uses `call-process' straight on the git binary -- no intermediate shell --
-because this runs in the mode-line path and must stay cheap."
-  (when (and default-directory (not (file-remote-p default-directory)))
-    (ignore-errors
-      (with-temp-buffer
-        (let ((ret (call-process "git" nil t nil
-                                 "rev-parse" "--abbrev-ref" "HEAD")))
-          (when (eq 0 ret)
-            (string-trim (buffer-string))))))))
+(defun dsh-emacs-modeline--parse-branch (output)
+  "Return the branch name from git rev-parse OUTPUT, or nil when empty."
+  (let ((branch (string-trim (or output ""))))
+    (and (not (string-empty-p branch)) branch)))
+
+(defun dsh-emacs-modeline--branch-filter (process chunk)
+  "Accumulate CHUNK output from git branch probe PROCESS."
+  (process-put process 'dsh-branch-output
+               (cons chunk (process-get process 'dsh-branch-output))))
+
+(defun dsh-emacs-modeline--branch-sentinel (process _event)
+  "Deliver finished git branch probe PROCESS's result to its callback.
+A probe that is no longer the buffer's current one (cancelled, or already
+superseded) is ignored, so a late sentinel cannot clobber a newer probe.
+Transient `run' and `stop' status changes keep the probe and its callback
+intact; only a terminal status releases the handle."
+  (let ((callback (process-get process 'dsh-branch-callback))
+        (buffer (process-get process 'dsh-branch-buffer)))
+    (when (and callback
+               (buffer-live-p buffer)
+               (not (memq (process-status process) '(run stop)))
+               (with-current-buffer buffer
+                 (eq process dsh-emacs--modeline-branch-process)))
+      (process-put process 'dsh-branch-callback nil)
+      (funcall callback
+               (and (eq (process-status process) 'exit)
+                    (zerop (process-exit-status process))
+                    (dsh-emacs-modeline--parse-branch
+                     (apply #'concat
+                            (reverse (process-get process 'dsh-branch-output)))))))))
+
+(defun dsh-emacs-modeline--spawn-branch (callback)
+  "Start an asynchronous `git rev-parse' probe and return its process.
+CALLBACK receives the branch string, or nil when git cannot report one (not a
+repository, missing binary, or failed probe).  The probe runs in the current
+buffer's `default-directory' and never blocks the caller.  Return nil when no
+process could be started."
+  (condition-case nil
+      (let ((process (make-process
+                      :name "dsh-git-branch"
+                      :buffer nil
+                      :command '("git" "rev-parse" "--abbrev-ref" "HEAD")
+                      :connection-type 'pipe
+                      :noquery t
+                      :filter #'dsh-emacs-modeline--branch-filter
+                      :sentinel #'dsh-emacs-modeline--branch-sentinel)))
+        (process-put process 'dsh-branch-callback callback)
+        (process-put process 'dsh-branch-buffer (current-buffer))
+        process)
+    ;; `git' missing or process creation refused: the caller caches nil until
+    ;; the next refresh interval instead of retrying on every redraw.
+    (error nil)))
+
+(defun dsh-emacs-modeline--branch-complete (buffer directory branch)
+  "Record BRANCH for BUFFER's probe started in DIRECTORY.
+Runs in BUFFER when it is still live; a probe for an old directory is
+discarded.  Requests a redraw only when the displayed branch changed."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq dsh-emacs--modeline-branch-process nil)
+      (when (equal directory default-directory)
+        (let ((previous (car-safe dsh-emacs--modeline-branch-cache)))
+          (setq dsh-emacs--modeline-branch-cache (cons branch (float-time)))
+          (unless (equal previous branch)
+            (dsh-emacs-modeline-update)))))))
+
+(defun dsh-emacs-modeline--cancel-branch-refresh ()
+  "Stop this buffer's in-flight git branch probe, if any."
+  (let ((process dsh-emacs--modeline-branch-process))
+    (setq dsh-emacs--modeline-branch-process nil)
+    (when (processp process)
+      (process-put process 'dsh-branch-callback nil)
+      (when (process-live-p process)
+        (delete-process process)))))
+
+(defun dsh-emacs-modeline--refresh-branch ()
+  "Start one asynchronous branch probe for this buffer when none is running."
+  (let* ((running dsh-emacs--modeline-branch-process)
+         (active (and running (process-live-p running)))
+         (buffer (current-buffer))
+         (directory default-directory))
+    (unless active
+      (setq dsh-emacs--modeline-branch-process nil)
+      (cond
+       ((or (null directory) (file-remote-p directory))
+        ;; Nothing local to inspect; cache nil so redraws stay cheap.
+        (setq dsh-emacs--modeline-branch-cache (cons nil (float-time))))
+       (t
+        ;; Buffers that never ran `dsh-emacs-modeline-setup' still cancel
+        ;; their probe on kill/mode change.
+        (add-hook 'kill-buffer-hook
+                  #'dsh-emacs-modeline--cancel-branch-refresh nil t)
+        (add-hook 'change-major-mode-hook
+                  #'dsh-emacs-modeline--cancel-branch-refresh nil t)
+        (let ((process
+               (dsh-emacs-modeline--spawn-branch
+                (lambda (branch)
+                  (dsh-emacs-modeline--branch-complete
+                   buffer directory branch)))))
+          (if process
+              (setq dsh-emacs--modeline-branch-process process)
+            ;; Git missing or spawn failed: cache nil so redraws do not retry
+            ;; a failing spawn until the refresh interval passes.
+            (setq dsh-emacs--modeline-branch-cache
+                  (cons nil (float-time))))))))))
 
 (defun dsh-emacs-modeline--cached-branch ()
-  "Return the git branch from cache, refreshing when stale.
-Refreshes at most once per `dsh-emacs-modeline-branch-refresh-interval'
-seconds; a nil (non-repo) result is cached the same way."
+  "Return the git branch from cache, revalidating stale values asynchronously.
+A fresh cache is returned directly.  A stale or missing cache returns the last
+branch (nil on the first redraw) and starts at most one background
+`git rev-parse' probe; the mode-line redraw never waits for git.  When the
+probe completes, the cache and mode line update.  A nil (non-repo) result is
+cached the same way."
   (let* ((now (float-time))
          (cached dsh-emacs--modeline-branch-cache))
-    (if (and cached (<= (- now (cdr cached))
-                        dsh-emacs-modeline-branch-refresh-interval))
-        (car cached)
-      (let ((branch (dsh-emacs-modeline--detect-branch)))
-        (setq dsh-emacs--modeline-branch-cache (cons branch now))
-        branch))))
+    (unless (and cached
+                 (<= (- now (cdr cached))
+                     dsh-emacs-modeline-branch-refresh-interval))
+      (dsh-emacs-modeline--refresh-branch))
+    (and cached (car cached))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Per-segment formatting
@@ -403,6 +508,15 @@ Their marks mirror the SVGs: check / pencil / exclamation.")
     ("danger-full-access" . "full"))
   "Compact text for a preset whose icon cannot be drawn.")
 
+(defconst dsh-emacs-modeline--permission-icon-cache-limit 24
+  "Maximum shield images retained by `dsh-emacs-modeline--permission-icon-cache'.")
+
+(defvar dsh-emacs-modeline--permission-icon-cache nil
+  "Alist of (VALUE FACE COLOR) to cached permission shield display strings.
+The tint is baked into the SVG image, so the cache key carries the normalized
+face foreground; a theme change builds a new entry and the bound keeps
+arbitrary theme colors from growing the cache without limit.")
+
 (defun dsh-emacs-modeline--permission-svg (value color)
   "Return permission VALUE's shield SVG tinted COLOR, or nil.
 VALUE outside the design set (a host-configured preset, `auto', `custom')
@@ -412,9 +526,12 @@ has no shield."
       (replace-regexp-in-string "__C__" color template t t))))
 
 (defun dsh-emacs-modeline--permission-color (face)
-  "A concrete foreground color for FACE, or nil when it resolves to none."
+  "A concrete foreground color for FACE as #rrggbb, or nil when none.
+X11 names from the face are normalized because the shield bakes the color
+into SVG attributes librsvg must parse."
   (let ((fg (face-foreground face nil t)))
-    (and fg (not (equal fg "unspecified")) fg)))
+    (and fg (not (equal fg "unspecified"))
+         (dsh-emacs-render--svg-color fg))))
 
 (defun dsh-emacs-modeline--permission-face (value)
   "The mode-line face for permission VALUE.
@@ -426,18 +543,31 @@ value (including the live `auto') uses the plain permission face."
 
 (defun dsh-emacs-modeline--permission-image (value face)
   "Return VALUE's shield as an SVG display string tinted with FACE, or nil.
-Requires a graphical frame whose Emacs can render SVG."
+Requires a graphical frame whose Emacs can render SVG.  Images are cached by
+preset, face and normalized tint, so repeated redraws reuse the shield and a
+theme change only rebuilds it for the new color."
   (when (and (display-graphic-p)
              (fboundp 'image-type-available-p)
              (image-type-available-p 'svg))
-    (let ((color (dsh-emacs-modeline--permission-color face)))
+    (let* ((color (dsh-emacs-modeline--permission-color face))
+           (key (list value face color)))
       (when color
-        (let ((svg (dsh-emacs-modeline--permission-svg value color)))
-          (when svg
-            (condition-case nil
-                (propertize " " 'display
-                            (create-image svg 'svg t :ascent 'center :height 1.0))
-              (error nil))))))))
+        (or (cdr (assoc key dsh-emacs-modeline--permission-icon-cache))
+            (let ((svg (dsh-emacs-modeline--permission-svg value color)))
+              (when svg
+                (let ((label (condition-case nil
+                                 (propertize
+                                  " " 'display
+                                  (create-image svg 'svg t
+                                                :ascent 'center :height 1.0))
+                               (error nil))))
+                  (when label
+                    (when (>= (length dsh-emacs-modeline--permission-icon-cache)
+                              dsh-emacs-modeline--permission-icon-cache-limit)
+                      (setq dsh-emacs-modeline--permission-icon-cache nil))
+                    (push (cons key label)
+                          dsh-emacs-modeline--permission-icon-cache)
+                    label)))))))))
 
 (defun dsh-emacs-modeline--permission-nerd-icon (value face)
   "Return VALUE's Nerd Font shield glyph inheriting FACE, or nil.
@@ -837,38 +967,52 @@ divisor paired across model switches.  Nil hides the ctx segment.
 A non-positive PRESSURE is the degenerate sample of a provider-rejected run
 (quota/rate reports usage 0/0 and the fold's last-wins sample collapses to
 0), never a real occupancy reading: the previous snapshot is kept untouched
-until the next genuine usage sample lands the live pair."
-  (let ((p (and pressure (integerp pressure) pressure)))
+until the next genuine usage sample lands the live pair.
+Repeating the already displayed pair does not request a redraw."
+  (let ((p (and pressure (integerp pressure) pressure))
+        (w (and window (integerp window) window)))
     (when (or (null p) (> p 0))
-      (setq dsh-emacs--modeline-context-pressure p
-            dsh-emacs--modeline-context-window-server (and window (integerp window) window))
-      (dsh-emacs-modeline-update))))
+      (unless (and (equal dsh-emacs--modeline-context-pressure p)
+                   (equal dsh-emacs--modeline-context-window-server w))
+        (setq dsh-emacs--modeline-context-pressure p
+              dsh-emacs--modeline-context-window-server w)
+        (dsh-emacs-modeline-update)))))
 
 (defun dsh-emacs-modeline-set-model (model)
-  "Set the displayed model name to MODEL (a string)."
-  (setq dsh-emacs--modeline-model model)
-  (dsh-emacs-modeline-update))
+  "Set the displayed model name to MODEL (a string).
+No redraw is requested when MODEL already equals the displayed value."
+  (unless (equal dsh-emacs--modeline-model model)
+    (setq dsh-emacs--modeline-model model)
+    (dsh-emacs-modeline-update)))
 
 (defun dsh-emacs-modeline-set-provider (provider)
-  "Set the provider owning the displayed model to PROVIDER (a string or nil)."
-  (setq dsh-emacs--modeline-provider provider)
-  (dsh-emacs-modeline-update))
+  "Set the provider owning the displayed model to PROVIDER (a string or nil).
+No redraw is requested when PROVIDER already equals the displayed value."
+  (unless (equal dsh-emacs--modeline-provider provider)
+    (setq dsh-emacs--modeline-provider provider)
+    (dsh-emacs-modeline-update)))
 
 (defun dsh-emacs-modeline-set-effort (effort)
-  "Set the displayed reasoning effort to EFFORT (an effortId string, or nil)."
-  (setq dsh-emacs--modeline-effort effort)
-  (dsh-emacs-modeline-update))
+  "Set the displayed reasoning effort to EFFORT (an effortId string, or nil).
+No redraw is requested when EFFORT already equals the displayed value."
+  (unless (equal dsh-emacs--modeline-effort effort)
+    (setq dsh-emacs--modeline-effort effort)
+    (dsh-emacs-modeline-update)))
 
 (defun dsh-emacs-modeline-set-preset (preset)
-  "Set the displayed agent preset to PRESET (an agentPreset id string, or nil)."
-  (setq dsh-emacs--modeline-preset preset)
-  (dsh-emacs-modeline-update))
+  "Set the displayed agent preset to PRESET (an agentPreset id string, or nil).
+No redraw is requested when PRESET already equals the displayed value."
+  (unless (equal dsh-emacs--modeline-preset preset)
+    (setq dsh-emacs--modeline-preset preset)
+    (dsh-emacs-modeline-update)))
 
 (defun dsh-emacs-modeline-set-permission (permission)
   "Set the displayed permission preset to PERMISSION (a preset key, or nil).
-PERMISSION is the `permissions' projection's `currentValue'."
-  (setq dsh-emacs--modeline-permission permission)
-  (dsh-emacs-modeline-update))
+PERMISSION is the `permissions' projection's `currentValue'.  No redraw is
+requested when PERMISSION already equals the displayed value."
+  (unless (equal dsh-emacs--modeline-permission permission)
+    (setq dsh-emacs--modeline-permission permission)
+    (dsh-emacs-modeline-update)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Mode line running-state animation
@@ -965,7 +1109,10 @@ also drops the finished turn's step badge."
   (dsh-emacs-modeline--sync-animation dsh-emacs--modeline-compaction))
 
 (defun dsh-emacs--ml-busy-clear ()
-  "Clear execution status and release this buffer's running animation."
+  "Clear execution status and release this buffer's running animation.
+Also cancels an in-flight git branch probe: disconnecting the stream stops
+mode-line activity, so the background probe should not outlive it."
+  (dsh-emacs-modeline--cancel-branch-refresh)
   (setq dsh-emacs--modeline-subagent-active nil)
   (dsh-emacs--ml-busy-set nil)
   (dsh-emacs-modeline-reset-execution))
@@ -1493,7 +1640,8 @@ third-party icon backend itself.  Buffer contents and running state stay live."
   (setq dsh-emacs-modeline--logo-labels nil
         dsh-emacs-modeline--whale-tail-labels nil
         dsh-emacs-modeline--whale-tail-frames nil
-        dsh-emacs-modeline--whale-tail-gif-data nil)
+        dsh-emacs-modeline--whale-tail-gif-data nil
+        dsh-emacs-modeline--permission-icon-cache nil)
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (derived-mode-p 'dsh-emacs-mode 'dsh-emacs-session-mode)

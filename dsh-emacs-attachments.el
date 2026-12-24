@@ -251,7 +251,7 @@ something else, which `create-image' and the host would both reject."
                         (unibyte-string 82 73 70 70) bytes)
                        (dsh-emacs--bytes-prefix-p
                         (unibyte-string 87 69 66 80)
-                        (substring bytes 8))))
+                        (substring bytes 8 12))))
     ("image/tiff" (or (dsh-emacs--bytes-prefix-p
                        (unibyte-string 73 73 42 0) bytes)
                       (dsh-emacs--bytes-prefix-p
@@ -305,19 +305,42 @@ as a unibyte string."
                   (png (dsh-emacs--tiff-bytes-to-png tiff)))
         (cons "image/png" png))))
 
-(defun dsh-emacs--clipboard-image-present-p ()
+(defun dsh-emacs--clipboard-targets ()
+  "Return the clipboard TARGETS list, or nil when the display cannot tell."
+  (condition-case nil
+      (let ((targets (gui-get-selection 'CLIPBOARD 'TARGETS)))
+        (and (sequencep targets) (not (stringp targets)) targets))
+    (error nil)))
+
+(defun dsh-emacs--clipboard-image-target-p (target)
+  "Non-nil when clipboard TARGET names an image flavor."
+  (and (symbolp target)
+       (let ((name (symbol-name target)))
+         (or (string-prefix-p "image/" name)
+             (member name '("PNG" "TIFF" "JPEG" "JPG" "GIF" "WEBP"))))))
+
+(defun dsh-emacs--clipboard-image-present-p (&optional targets)
   "Non-nil when the clipboard advertises any image flavor at all.
 A cheap TARGETS probe that reads no image bytes; it only sharpens the
 error wording, distinguishing \"nothing to paste\" from \"the image's
 type is not accepted\"."
-  (let ((targets (condition-case nil
-                     (gui-get-selection 'CLIPBOARD 'TARGETS)
-                   (error nil))))
-    (and (sequencep targets)
-         (cl-some (lambda (target)
-                    (and (symbolp target)
-                         (string-prefix-p "image/" (symbol-name target))))
-                  (append targets nil)))))
+  (cl-some #'dsh-emacs--clipboard-image-target-p
+           (append (or targets (dsh-emacs--clipboard-targets)) nil)))
+
+(defun dsh-emacs--clipboard-text-only-targets-p (targets)
+  "Non-nil when TARGETS advertises text and no image flavor.
+Only a positive text target without any image target lets `s-v' skip the
+per-image selections; an unknown or empty TARGETS reply falls back to
+probing each accepted image type."
+  (and targets
+       (let ((items (append targets nil)))
+         (and (cl-some (lambda (target)
+                         (and (symbolp target)
+                              (member (symbol-name target)
+                                      '("STRING" "UTF8_STRING" "TEXT"
+                                        "text/plain"))))
+                       items)
+              (not (cl-some #'dsh-emacs--clipboard-image-target-p items))))))
 
 (defun dsh-emacs--clipboard-image-name (media-type)
   "Return a display name for a pasted MEDIA-TYPE clipboard image."
@@ -425,9 +448,12 @@ a plain text yank, so a clipboard holding an image and text (a copied
 picture and its URL, say) can still paste the text."
   (interactive)
   (dsh-emacs--ensure-chat-buffer)
-  (if-let* ((image (dsh-emacs--clipboard-image)))
-      (dsh-emacs--stage-clipboard-image image)
-    (call-interactively #'yank)))
+  (let* ((targets (dsh-emacs--clipboard-targets))
+         (image (unless (dsh-emacs--clipboard-text-only-targets-p targets)
+                  (dsh-emacs--clipboard-image))))
+    (if image
+        (dsh-emacs--stage-clipboard-image image)
+      (call-interactively #'yank))))
 
 (defun dsh-emacs--yank-media-handler (media-type data)
   "`yank-media' handler: stage clipboard DATA as a pending attachment.

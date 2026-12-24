@@ -167,6 +167,27 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Keep session lists, mode-line chrome and the composer responsive.** The
+  session cache now keeps a persistent id → session index for constant-time
+  lookups. High-frequency status and activity events coalesce session-list
+  repaints, repeated pin icons reuse cached images, and focused-row lookup
+  uses a linear row index. Mode-line Git
+  branch detection is asynchronous and stale-while-revalidate: redraws render
+  the cached branch immediately and at most one background probe runs after
+  the cache expires. SVG icons in the mode line, transcript, subagents and
+  composer are cached, all icon colors use normalized hex values, and
+  modeline setters refresh only when a displayed value changes.
+- **Trim `@` completion and paste work.** Installed plugin bundles are cached
+  per server connection instead of refetched for every `@` keystroke, plain
+  transcript text without `@` skips reference font-lock scanning, and pasting
+  plain text asks the clipboard for `TARGETS` once instead of probing every
+  image type. WebP magic detection reads only the four bytes it needs.
+- **Avoid hot-path allocations while rendering.** Tool-result previews scan
+  only the first line and blank-region checks scan in place; UI fragment
+  updates reuse one copy of the block text; composer cursor refresh does no
+  width or icon queries for an empty draft; code-block lookup and switcher
+  candidate lists use bounded lookups/cached candidates instead of rescanning.
+
 - **Keep history loading, large transcripts and streaming replies responsive.**
   Batch history loading now defers per-fragment viewport checks and recenters
   to one final follow instead of running them for every fragment. Reply footer

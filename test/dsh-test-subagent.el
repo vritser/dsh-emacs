@@ -1202,5 +1202,101 @@
               (should (equal (dsh-emacs--ml-busy-indicator) "")))
           (delete-process process))))))
 
+
+;; The idle child-count icon and the Nerd Font availability probe are built
+;; once per tint/display rather than on every mode-line redraw.
+(ert-deftest dsh-emacs-test-subagent-indicator-caches-static-icon-and-font ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (dsh-emacs--buffer-session "cache-parent")
+        (dsh-emacs--buffer-subagent nil)
+        (dsh-emacs--subagent-host-live nil)
+        (dsh-emacs-subagent--icon-frames nil)
+        (dsh-emacs-subagent--icon-cache nil)
+        (dsh-emacs-subagent--nerd-icon-cache nil)
+        (create-count 0)
+        (svg nil))
+    (puthash "cache-parent"
+             (list :cells (list (cons 'subagentCatalog
+                                      (dsh-protocol-subagent-cell--from-alist
+                                       '((key . "subagentCatalog") (seq . 1)
+                                         (value . [((id . "a"))]))))))
+             dsh-emacs--subagent-catalogs)
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) t))
+                ((symbol-function 'image-type-available-p) (lambda (_type) t))
+                ((symbol-function 'face-foreground)
+                 (lambda (face &optional _frame _inherit)
+                   (pcase face
+                     ('dsh-emacs-status-running-face "blue")
+                     (_ "red"))))
+                ((symbol-function 'color-values)
+                 (lambda (color &optional _frame)
+                   (pcase color
+                     ("red" '(65535 0 0))
+                     ("blue" '(0 0 65535))
+                     (_ '(65535 65535 65535)))))
+                ((symbol-function 'create-image)
+                 (lambda (data &rest _)
+                   (cl-incf create-count)
+                   (setq svg data)
+                   (list 'image :data data))))
+        (dotimes (_ 25)
+          (should (equal (substring-no-properties
+                          (dsh-emacs-subagent-indicator))
+                         "   1")))
+        (ert-info ((format "%s" "subagent-static-icon-cached-per-tint"))
+          (should (= create-count 1))
+          (should (string-match-p "stroke=\"#ff0000\"" svg)))))
+    ;; A graphical frame without SVG uses the Nerd Font glyph path, which
+    ;; probes find-font; the availability result and glyph are cached too.
+    (let ((font-calls 0)
+          (glyph-calls 0)
+          (old-bound (boundp 'nerd-icons-font-family))
+          (old-value (and (boundp 'nerd-icons-font-family)
+                          nerd-icons-font-family)))
+      (unwind-protect
+          (progn
+            (setq nerd-icons-font-family "Symbols Nerd Font")
+            (cl-letf (((symbol-function 'featurep)
+                       (lambda (feature &optional _)
+                         (eq feature 'nerd-icons)))
+                      ((symbol-function 'display-graphic-p)
+                       (lambda (&optional _) t))
+                      ((symbol-function 'image-type-available-p)
+                       (lambda (_type) nil))
+                      ((symbol-function 'find-font)
+                       (lambda (&rest _) (cl-incf font-calls) 'font))
+                      ((symbol-function 'nerd-icons-mdicon)
+                       (lambda (&rest _)
+                         (cl-incf glyph-calls)
+                         (propertize "G" 'face 'dsh-emacs-modeline-face))))
+              (with-temp-buffer
+                (dotimes (_ 25)
+                  (should (equal (substring-no-properties
+                                  (dsh-emacs-subagent-indicator))
+                                 " G 1")))
+                (ert-info ((format "%s" "subagent-nerd-font-probe-cached"))
+                  (should (= font-calls 1))
+                  (should (= glyph-calls 1)))))
+        (if old-bound
+            (setq nerd-icons-font-family old-value)
+          (makunbound 'nerd-icons-font-family)))))))
+
+(ert-deftest dsh-emacs-test-subagent-static-icon-cache-is-bounded ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-subagent--icon-cache nil)
+        (create-count 0))
+    (cl-letf (((symbol-function 'create-image)
+               (lambda (data &rest _)
+                 (cl-incf create-count)
+                 (list 'image :data data))))
+      (dotimes (index (+ dsh-emacs-subagent--icon-cache-limit 5))
+        (dsh-emacs-subagent--cached-icon-image (format "#%06x" index)))
+      (ert-info ((format "%s" "subagent-icon-cache-bounded"))
+        (should (<= (length dsh-emacs-subagent--icon-cache)
+                    dsh-emacs-subagent--icon-cache-limit))
+        (should (> create-count 0))))))
+
 (provide 'dsh-test-subagent)
 ;;; dsh-test-subagent.el ends here

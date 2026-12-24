@@ -356,11 +356,14 @@ external calls to them. Doom segment registration stays package-scoped,
 not a per-chat teardown operation. Opening a chat no longer prints internal
 mode-line setup flags. See [decision record 138](../postmortem/138-unused-helpers-and-modeline-overrides.md).
 
-The branch segment has a 10-second TTL cache
+The branch segment uses a 10-second stale-while-revalidate cache
 (`dsh-emacs-modeline-branch-refresh-interval`): the running whale animation
-can trigger a mode-line recomputation about every 50ms, and without caching each
-tick would fork a `git rev-parse` subprocess (~30ms+), which would freeze Emacs;
-the nil result for non-git directories is cached too, so it never respawns.
+can trigger a mode-line recomputation about every 50ms, so a redraw returns
+the cached branch (or cached nil for a non-git directory) immediately and never
+waits for Git. When the cache expires, at most one asynchronous `git rev-parse`
+probe runs for that buffer; a changed result triggers one redraw and a failed
+probe caches nil until the next interval. Killing the buffer, changing major
+mode or disconnecting cancels the pending probe.
 
 ## Subagents
 

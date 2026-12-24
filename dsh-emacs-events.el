@@ -109,6 +109,20 @@ generation and a new clientId.")
 (defvar dsh-emacs-events--defer-host-repaint nil
   "Non-nil while applying a whole host baseline before its final repaint.")
 
+(defconst dsh-emacs-events--host-repaint-interval 0.05
+  "Seconds grouped activity/status repaints are coalesced into one paint.
+The first repaint in a quiet period is immediate; later requests inside
+this window collapse into one trailing timer repaint.")
+
+(defvar dsh-emacs-events--host-repaint-timer nil
+  "Pending trailing timer for a coalesced session-list repaint, or nil.")
+
+(defvar dsh-emacs-events--host-repaint-pending-buffer nil
+  "Session-list buffer awaiting a coalesced trailing repaint, or nil.")
+
+(defvar dsh-emacs-events--host-repaint-last nil
+  "Time of the last coalescible repaint, or nil when none is pending.")
+
 ;; `:nowait' network process filters installed as native-compiled subrs are
 ;; never invoked (repeatedly) on some Emacs builds: the socket is read once
 ;; at most, then Emacs stops dispatching to the subr while HTTP/url-retrieve
@@ -157,6 +171,9 @@ generation and a new clientId.")
 (declare-function dsh-emacs-history--start-load "dsh-emacs-history"
                   (count &optional visit))
 (declare-function dsh-emacs--chat-session-item "dsh-emacs" (session-id))
+(declare-function dsh-emacs--sessions-add "dsh-emacs" (session))
+(declare-function dsh-emacs--sessions-remove "dsh-emacs" (session-id))
+(declare-function dsh-emacs--sessions-promote "dsh-emacs" (session))
 (declare-function dsh-emacs--approval-find "dsh-emacs-interaction" (event-id))
 (declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--seed-input-history "dsh-emacs-input" (events session-id &optional older))
@@ -359,13 +376,9 @@ NEXT is the byte offset following this frame; INPUT is never copied as a tail."
     ;; `projections.values.title' (dsh web convention); a real title also
     ;; clears the placeholder `blank' flag, or `display-title' would keep
     ;; showing "New Session" on top of it.
-    (let ((item (cl-find-if (lambda (s)
-                              (equal session-id
-                                     (and s (dsh-protocol-session-session-id s))))
-                            dsh-emacs--sessions)))
-      (when item
-        (setf (dsh-protocol-session-title-value item) title)
-        (setf (dsh-protocol-session-blank item) nil)))
+    (when-let* ((item (dsh-emacs--chat-session-item session-id)))
+      (setf (dsh-protocol-session-title-value item) title)
+      (setf (dsh-protocol-session-blank item) nil))
     (dsh-emacs-events--host-repaint)
     ;; The live chat buffer of that session (if any) renames immediately;
     ;; `dsh-emacs--chat-buffer-sync' also refreshes default-directory.
@@ -1612,21 +1625,67 @@ If a close handler fails, keep the retired process handle for a retry."
          (process-get core 'dsh-control-baseline)
          (process-get core 'dsh-workspace-baseline))))
 
-(defun dsh-emacs-events--host-repaint ()
-  "Repaint the session list buffer, if it is live.
+(defun dsh-emacs-events--host-repaint-eligible-p ()
+  "Return non-nil when the current session-list buffer should be painted.
 Wait for the first directory before painting workspace-only frames.
 A loaded directory can be empty, including after its last removal."
+  (or dsh-emacs--sessions
+      (memq dsh-emacs--connection-session-status '(ready stale))
+      ;; A refresh can fail or still be pending while the stream removes the
+      ;; last previously displayed row.
+      (text-property-not-all (point-min) (point-max)
+                             'dsh-emacs-row-id nil)))
+
+(defun dsh-emacs-events--host-repaint-cancel ()
+  "Cancel a pending coalesced session-list repaint and reset its timing."
+  (when (timerp dsh-emacs-events--host-repaint-timer)
+    (cancel-timer dsh-emacs-events--host-repaint-timer))
+  (setq dsh-emacs-events--host-repaint-timer nil
+        dsh-emacs-events--host-repaint-pending-buffer nil
+        dsh-emacs-events--host-repaint-last nil))
+
+(defun dsh-emacs-events--host-repaint-flush ()
+  "Paint the buffer waiting for a coalesced session-list repaint.
+Also the trailing timer callback.  A killed or replaced list buffer is
+dropped without rendering, leaving no pending state behind."
+  (let ((buffer dsh-emacs-events--host-repaint-pending-buffer))
+    (dsh-emacs-events--host-repaint-cancel)
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (when (dsh-emacs-events--host-repaint-eligible-p)
+          ;; A new burst arriving right after this paint still coalesces
+          ;; against its paint time.
+          (setq dsh-emacs-events--host-repaint-last (float-time))
+          (dsh-emacs-session--render))))))
+
+(defun dsh-emacs-events--host-repaint (&optional coalesce)
+  "Repaint the session list buffer, if it is live.
+Wait for the first directory before painting workspace-only frames.
+A loaded directory can be empty, including after its last removal.
+COALESCE non-nil marks a low-priority repaint (session status/activity):
+the first paint in a quiet period is immediate, while later requests
+within `dsh-emacs-events--host-repaint-interval' collapse into one trailing
+timer repaint.  Without COALESCE the buffer repaints immediately and any
+pending coalesced repaint is superseded."
   (when-let* (((not dsh-emacs-events--defer-host-repaint))
               (name dsh-emacs--sessions-buffer)
               (buffer (get-buffer name)))
     (with-current-buffer buffer
-      (when (or dsh-emacs--sessions
-                (memq dsh-emacs--connection-session-status '(ready stale))
-                ;; A refresh can fail or still be pending while the
-                ;; stream removes the last previously displayed row.
-                (text-property-not-all (point-min) (point-max)
-                                       'dsh-emacs-row-id nil))
-        (dsh-emacs-session--render)))))
+      (when (dsh-emacs-events--host-repaint-eligible-p)
+        (if (and coalesce
+                 dsh-emacs-events--host-repaint-last
+                 (< (- (float-time) dsh-emacs-events--host-repaint-last)
+                    dsh-emacs-events--host-repaint-interval))
+            (progn
+              (setq dsh-emacs-events--host-repaint-pending-buffer buffer)
+              (unless (timerp dsh-emacs-events--host-repaint-timer)
+                (setq dsh-emacs-events--host-repaint-timer
+                      (run-at-time dsh-emacs-events--host-repaint-interval nil
+                                   #'dsh-emacs-events--host-repaint-flush))))
+          (dsh-emacs-events--host-repaint-cancel)
+          (when coalesce
+            (setq dsh-emacs-events--host-repaint-last (float-time)))
+          (dsh-emacs-session--render))))))
 
 (defun dsh-emacs-events--host-frame-record (frame)
   "Record FRAME while a list refresh is in flight (best-effort).
@@ -1762,14 +1821,15 @@ Unknown trailing ids (a workspace appearing in the payload before its
   (setq dsh-emacs--archived-sessions
         (dsh-emacs--normalize-archived archived-ids)))
 
-(defun dsh-emacs-events--host-summary-changed (session-id change)
-  "Refresh commands and views after a summary CHANGE for SESSION-ID."
+(defun dsh-emacs-events--host-summary-changed (session-id change &optional coalesce)
+  "Refresh commands and views after a summary CHANGE for SESSION-ID.
+With COALESCE non-nil the list repaint may fold into a pending burst."
   (dsh-emacs-subagent-summary-changed session-id (eq change 'status))
   (when-let* ((chat (dsh-emacs-events--chat-buffer session-id))
               ((buffer-live-p chat)))
     (with-current-buffer chat
       (dsh-emacs--refresh-continuation (and (eq change 'removed) :reset))))
-  (dsh-emacs-events--host-repaint))
+  (dsh-emacs-events--host-repaint coalesce))
 
 (defun dsh-emacs-events--host-session-added (summary)
   "Merge live facts from SUMMARY without replacing newer projection cells."
@@ -1786,7 +1846,7 @@ Unknown trailing ids (a workspace appearing in the payload before its
                 (dsh-protocol-session-agent-available incoming)
                 (dsh-protocol-session-updated-at existing)
                 (dsh-protocol-session-updated-at incoming))
-        (push incoming dsh-emacs--sessions))
+        (dsh-emacs--sessions-add incoming))
       (dsh-emacs-events--host-summary-changed id 'added))))
 
 (defun dsh-emacs-events--host-session-removed (session-id)
@@ -1794,12 +1854,7 @@ Unknown trailing ids (a workspace appearing in the payload before its
   (when-let* ((core dsh-emacs-events--host-process)
               (inboxes (process-get core 'dsh-emacs-inboxes)))
     (remhash session-id inboxes))
-  (setq dsh-emacs--sessions
-        (cl-remove-if-not
-         (lambda (s)
-           (not (equal session-id
-                       (dsh-protocol-session-session-id s))))
-         dsh-emacs--sessions))
+  (dsh-emacs--sessions-remove session-id)
   (dsh-emacs-events--host-summary-changed session-id 'removed))
 
 (defun dsh-emacs-events--host-session-status (session-id running)
@@ -1807,7 +1862,7 @@ Unknown trailing ids (a workspace appearing in the payload before its
   (let ((item (dsh-emacs--chat-session-item session-id)))
     (when item
       (setf (dsh-protocol-session-running item) running)))
-  (dsh-emacs-events--host-summary-changed session-id 'status))
+  (dsh-emacs-events--host-summary-changed session-id 'status t))
 
 (defvar dsh-emacs-events--readings nil
   "Current Host reading records by session id, nil until a baseline arrives.")
@@ -2160,9 +2215,8 @@ snapshot.  UPDATED-AT is the host's timestamp in milliseconds."
   (let ((item (dsh-emacs--chat-session-item session-id)))
     (when (and item (> updated-at (or (dsh-protocol-session-updated-at item) 0)))
       (setf (dsh-protocol-session-updated-at item) updated-at)
-      (setq dsh-emacs--sessions
-            (cons item (delq item dsh-emacs--sessions)))
-      (dsh-emacs-events--host-repaint))))
+      (dsh-emacs--sessions-promote item)
+      (dsh-emacs-events--host-repaint t))))
 
 (defun dsh-emacs-events--host-schedule-reconnect ()
   "Schedule one core reconnect while a list or chat still needs it.
@@ -2487,6 +2541,7 @@ the retired process handle so another call can finish cleanup."
     (cancel-timer dsh-emacs-events--host-reconnect-timer))
   (setq dsh-emacs-events--host-reconnect-timer nil)
   (dsh-emacs-events--host-health-stop)
+  (dsh-emacs-events--host-repaint-cancel)
   (let ((process dsh-emacs-events--host-process))
     (setq dsh-emacs-events--host-ready nil
           dsh-emacs-events--client-id nil)

@@ -60,8 +60,10 @@ read or plugin-resolution logic of its own.
   breaks the reference.
 - **Plugins** — installed packages reported by `pluginManager/listBundles`
   (`installed: true`), filtered client-side by package name or localized
-  display title. The request is parameter-less, so plugin matching is the
-  same ordered-character, case-insensitive search used for the other kinds.
+  display title. The request is parameter-less, so its result is cached for
+  the current server connection and reused by later `@` queries; a new
+  connection refreshes it. Plugin matching is the same ordered-character,
+  case-insensitive search used for the other kinds.
   Rows are the short `@title` (unique against session and file rows) with a
   plug icon (nerd-icons `plug`, all-the-icons `plug`). Picking one inserts the
   canonical `@[title](dsh-plugin:package-name)`; the title is display-only and
