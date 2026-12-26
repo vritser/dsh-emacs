@@ -1060,7 +1060,7 @@ The full server bootstrap behavior lives in `dsh-emacs-server.el`:
 (setq dsh-emacs-server-start-on-init nil)    ; eager background start 1s after after-init-hook
 (setq dsh-emacs-server-wait-seconds 30)      ; how long to wait for the server to become ready
 (setq dsh-emacs-server-install-command
-      '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.4"))
+      '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.5"))
 ```
 
 Remote deployments need nothing special: a non-loopback base URL is only probed

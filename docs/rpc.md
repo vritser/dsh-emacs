@@ -1,4 +1,4 @@
-# dsh RPC protocol reference for 0.3.0-rc.4
+# dsh RPC protocol reference for 0.3.0
 
 This source audit compares
 [`dsh-v0.2.2-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.1)
@@ -8,7 +8,8 @@ This source audit compares
 release-candidate changes.
 
 **Client compatibility.** The development version of dsh-emacs 0.9.0
-targets 0.3.0-rc.4. See the [migration table](#08-030-migration)
+targets [0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5).
+See the [migration table](#08-030-migration)
 for the changed requests and the [adoption notes](#13-client-adoption-for-030)
 for verification scope.
 
@@ -3202,8 +3203,9 @@ The [migration table](#08-030-migration) covers existing commands. ERT
 exercises the pickers, cancellation on disconnect, child request shapes,
 nested input, session visibility, preset recovery and repeated projections.
 
-The [default E2E suite](../test/dsh-e2e.el) passed 42 checks on an isolated
-0.3.0-rc.4 Web server with Node.js 26.15.0. These included the model
+The [default E2E suite](../test/dsh-e2e.el) passed all 42 checks on each of
+two isolated Web servers running 0.3.0-rc.4 and 0.3.0-rc.5 respectively
+with Node.js 26.15.0. These included the model
 catalog, reading baseline and marks, pinning and unpinning through the
 workspace stream, interrupting a missing child, prompt
 confirmation, reading that prompt through `session/events` and a fresh follow

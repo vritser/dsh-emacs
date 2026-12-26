@@ -772,7 +772,7 @@ gates each run behind `y-or-n-p` (see docs/shell-commands.md).
 
 ## Protocol layer (`dsh-emacs-protocol.el`)
 
-The implementation targets [dsh 0.3.0-rc.4](rpc.md#08-030-migration).
+The implementation targets [dsh 0.3.0-rc.5](rpc.md#13-client-adoption-for-030).
 A control `projection` frame contains a batch of `{key, val}` changes.
 Its sequence is the watermark shared by the values. At 0.3.0-rc.4
 one frame can cover a whole log append batch. The protocol

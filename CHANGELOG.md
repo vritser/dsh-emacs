@@ -46,7 +46,7 @@ minor) and stay undated until the release is cut.
   Send live chunks through `dsh-emacs-render-event`.
   (rationale: [postmortem/198](postmortem/198-transcript-replay.md))
 
-- **Upgrade the server to dsh 0.3.0-rc.4 alongside the client.**
+- **Upgrade the server to dsh 0.3.0-rc.5 alongside the client.**
   Model and effort selection and both subagent stop commands now use the
   new endpoints. The installer offers this exact version if the CLI is
   missing. For an existing installation,
