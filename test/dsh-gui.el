@@ -403,6 +403,45 @@ phantom line and bottom clamping match an opened chat."
               (should (= (point) (+ input-start 8))))))
       (set-frame-size frame width height))))
 
+(ert-deftest dsh-emacs-gui-chat-line-move-wrapped-first-row ()
+  "An unbroken wrapped first draft row does not trap upward motion."
+  (skip-unless (display-graphic-p))
+  (let* ((frame (selected-frame))
+         (width (frame-width frame))
+         (height (frame-height frame)))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (set-frame-size frame 80 30)
+          (with-temp-buffer
+            (let* ((long (apply #'concat
+                                (make-list 6 "abcdefghijklmnopqrstuvwxyz")))
+                   (input-start
+                    (dsh-emacs-gui-test--line-move-chat
+                     "FIRST LINE\nSECOND LINE\n" "abc\ndef\nghi")))
+              (goto-char (1+ input-start))
+              (kill-new (concat long "\n"))
+              (let ((interprogram-paste-function nil))
+                (execute-kbd-macro (kbd "C-y")))
+              ;; Climb to the first editable position.  Depending on the
+              ;; font, the unbroken line may use more than two display rows.
+              (let ((limit 30))
+                (while (and (> (point) input-start) (> limit 0))
+                  (execute-kbd-macro (kbd "C-p"))
+                  (setq limit (1- limit))))
+              (should (= (point) input-start))
+              ;; The next Up must leave the composer, not clamp back to the
+              ;; editable start behind the prompt.
+              (execute-kbd-macro (kbd "C-p"))
+              (should (= (point) 12))
+              (should (looking-at "SECOND LINE"))
+              ;; Prefix arguments skip the phantom prompt-row stop too.
+              (goto-char input-start)
+              (execute-kbd-macro (kbd "C-u 2 C-p"))
+              (should (= (point) 1))
+              (should (looking-at "FIRST LINE")))))
+      (set-frame-size frame width height))))
+
 (defun dsh-emacs-gui-test-run-and-exit ()
   "Run GUI display tests, write their log, then exit this Emacs process."
   (let ((log (or (getenv "DSH_GUI_TEST_LOG")

@@ -294,6 +294,11 @@ minor) and stay undated until the release is cut.
   or tool call no longer hides an earlier answer under **Completed**.
   (rationale: [postmortem/224](postmortem/224-fold-work-between-replies.md))
 
+- **Move up out of a wrapped multiline draft.** When a long unbroken first
+  input line wraps, `Up` / `C-p` after its top visual row now lands on the
+  previous transcript row instead of bouncing at the `❯` prompt. Prefix
+  arguments cross the same boundary.
+
 - **Confirm mode-line visibility.** `C-c C-f` again reports whether the
   mode line is shown or hidden.
 

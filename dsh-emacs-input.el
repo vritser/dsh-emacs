@@ -207,7 +207,25 @@ the input need stock goal-column handling."
                            (save-excursion
                              (goto-char dsh-emacs--input-marker)
                              (line-beginning-position))))
-             (moved (vertical-motion (cons 0 arg))))
+             ;; On an unbroken wrapped first row, column-zero vertical
+             ;; motion can stop at the start of the prompt line instead
+             ;; of the row above.  That stop is the no-park zone:
+             ;; counting it would bounce point back to the editable
+             ;; start forever.  Probe from the line beginning to skip
+             ;; the prompt-only stop.
+             (wrapped-first-row-p
+              (and input-line (< arg 0)
+                   (= (line-beginning-position) input-line)
+                   (save-excursion
+                     (vertical-motion (cons 0 -1))
+                     (and (>= (point) input-line)
+                          (< (point)
+                             (marker-position dsh-emacs--input-marker))))))
+             (moved (if wrapped-first-row-p
+                        (progn
+                          (goto-char input-line)
+                          (vertical-motion (cons 0 arg)))
+                      (vertical-motion (cons 0 arg)))))
         (if (and input-line (>= (point) input-line))
             (progn
               (goto-char start)
