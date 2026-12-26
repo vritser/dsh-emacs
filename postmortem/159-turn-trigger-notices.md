@@ -1,5 +1,8 @@
 # 159 — Turn-trigger notices for waking host messages
 
+_The generic settlement title is superseded by
+[224](224-fold-work-between-replies.md)._
+
 ## Background
 
 dsh web paints a non-human `user/message` that opens a Turn as a turn-trigger

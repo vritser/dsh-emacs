@@ -1750,6 +1750,29 @@ so the turn owns a foldable activity."
                          (gethash 1 dsh-emacs-render--reply-turns)
                          :work-overlay))))))))
 
+(ert-deftest dsh-emacs-test-render-subagent-trigger-stop-reason ()
+  :tags '(dsh-unit)
+  (pcase-dolist (`(,reason ,title)
+                 '(("completed" "Subagent run completed")
+                   ("aborted" "Subagent run stopped")
+                   ("error" "Subagent run failed")
+                   ("max-tokens" "Subagent reached the token limit")
+                   ("refusal" "Subagent declined the task")
+                   ("other" "Subagent run ended unexpectedly")
+                   (42 "Subtask status updated")
+                   ("" "Subtask status updated")))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (let* ((events (dsh-emacs-test--turn-trigger-events
+                      1 1 1793007494000 "subagent-settled" nil t))
+             (notice (alist-get 'data (nth 4 events))))
+        (setf (alist-get 'stopReason (alist-get 'source notice)) reason)
+        (mapc #'dsh-emacs-render-event events)
+        (goto-char (point-min))
+        (search-forward title)
+        (should-not (invisible-p (match-beginning 0)))
+        (should (search-forward "Completed in" nil t))))))
+
 (ert-deftest dsh-emacs-test-render-turn-trigger-requires-claim ()
   :tags '(dsh-unit)
   (with-temp-buffer

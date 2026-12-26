@@ -2844,6 +2844,8 @@ source filter, so without this check the same tool card is painted twice."
                                     (source-name (dsh-protocol--field 'name source))
                                     (source-provider
                                      (dsh-protocol--field 'provider source))
+                                    (source-stop-reason
+                                     (dsh-protocol--field 'stopReason source))
                                     (content
                                      (mapcar #'dsh-protocol-content-block--from-alist
                                              (dsh-protocol--list
@@ -2864,10 +2866,10 @@ source filter, so without this check the same tool card is painted twice."
                                         collect (cons label id)))))))
   "Content and source evidence of a user or assistant message.
 ID identifies the durable message.  REQUEST-ID is the optional ID of the
-prompt that created it.  SOURCE-PROVIDER is
-the recorded provider for webhook triggers.  Source-less optimistic user
-echoes use the same content boundary and leave both nil."
-  id content source-kind source-name source-provider references request-id)
+prompt that created it.  SOURCE-PROVIDER identifies webhook providers.
+SOURCE-STOP-REASON records how a waking subagent run ended."
+  id content source-kind source-name source-provider source-stop-reason
+  references request-id)
 
 (defun dsh-protocol-attachment-data--from-alist (value)
   "Return the encoded bytes in a session/attachment response VALUE."

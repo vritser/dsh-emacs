@@ -2560,7 +2560,16 @@ falls back to `Execution requested' without claiming an identity."
     ("retry" "Continuation requested")
     ("agent-message" "Task message received")
     ("team-message" "Team message received")
-    ("subagent-settled" "Subtask status updated")
+    ("subagent-settled"
+     (pcase (dsh-protocol-message-source-stop-reason message)
+       ("completed" "Subagent run completed")
+       ("aborted" "Subagent run stopped")
+       ("error" "Subagent run failed")
+       ("max-tokens" "Subagent reached the token limit")
+       ("refusal" "Subagent declined the task")
+       ((and (pred stringp) (pred (not string-empty-p)))
+        "Subagent run ended unexpectedly")
+       (_ "Subtask status updated")))
     ("webhook" (if (equal (dsh-protocol-message-source-provider message)
                           "github")
                    "GitHub event received"

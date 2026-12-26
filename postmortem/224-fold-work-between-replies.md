@@ -16,6 +16,9 @@ reply actions. A single button controls those spans. Interleaved visible
 input still prevents the outer fold. The protocol's final-answer predicate
 and the renderer's answer candidate are redundant and have been removed.
 
+The recorded subagent stop reason supplies the waking notice title, as in
+Web `066f615cdf`. Missing or malformed reasons keep the generic title.
+
 ## Why
 
 A later step does not tell us whether the main answer has already appeared.
