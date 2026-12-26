@@ -147,24 +147,17 @@
                             ((type . "text") (text . "**answer**"))])))
         (should (= 17 (dsh-protocol-reply-event-seq reply)))
         (should (= 4 (dsh-protocol-reply-event-turn reply)))
-        (should (dsh-protocol-reply-event-answer-p reply))
         (should (equal "**answer**" (dsh-protocol-reply-event-text reply)))
         (should (equal '(:input 10 :output 2 :cache-read 0 :cache-write 0)
                        (dsh-protocol-reply-event-usage reply))))
-      (dolist (content '([((type . "text") (text . ""))]
-                         [((type . "text") (text . " \t\n"))]
-                         [((type . "reasoning") (text . "only thinking"))]
-                         [((type . "text") (text . "calling tool"))
-                          ((type . "tool-call") (name . "read"))]
-                         []))
-        (should-not (dsh-protocol-reply-event-answer-p
-                     (decode "assistant/message" content))))
+      (should (equal "calling tool"
+                     (dsh-protocol-reply-event-text
+                      (decode "assistant/message"
+                              [((type . "text") (text . "calling tool"))
+                               ((type . "tool-call") (name . "read"))]))))
       (dolist (type '("assistant/attempt" "step/start" "tool/call"
                       "turn/start" "turn/end"))
-        (let ((event (decode type [((type . "text") (text . "not an answer"))]
-                             "completed")))
-          (should (equal type (dsh-protocol-reply-event-type event)))
-          (should-not (dsh-protocol-reply-event-answer-p event))))
+        (should (equal type (dsh-protocol-reply-event-type (decode type [])))))
       (dolist (reason '("completed" "error" "aborted" "interrupted" "forked"))
         (let ((event (decode "turn/end" [] reason)))
           (should (equal reason (dsh-protocol-reply-event-reason event)))

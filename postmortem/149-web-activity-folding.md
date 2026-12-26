@@ -1,5 +1,8 @@
 # 149 - Separate turn folding from activity groups
 
+_The outer fold's final-reply boundary is superseded by
+[224](224-fold-work-between-replies.md)._
+
 ## Background
 
 The task-work design introduced by `2d1b0db` and recorded in

@@ -942,9 +942,10 @@ Silent no-op when no fragment exists at or after point."
 
 (defun dsh-emacs-ui--set-work-details-expanded (overlay expanded)
   "Set OVERLAY's work-detail visibility to EXPANDED."
-  (overlay-put overlay 'invisible (unless expanded 'dsh-emacs-work-details))
-  ;; A hidden first character's image display can otherwise remain visible.
-  (overlay-put overlay 'display (unless expanded ""))
+  (dolist (part (cons overlay (overlay-get overlay 'dsh-emacs-work-parts)))
+    (overlay-put part 'invisible (unless expanded 'dsh-emacs-work-details))
+    ;; A hidden first character's image display can otherwise remain visible.
+    (overlay-put part 'display (unless expanded "")))
   (when-let* ((block (dsh-emacs-ui-find-block
                       (overlay-get overlay 'namespace)
                       (overlay-get overlay 'block-id)))
@@ -991,34 +992,47 @@ Silent no-op when no fragment exists at or after point."
 
 (defun dsh-emacs-ui--isearch-open-work-details (overlay)
   "Reveal work details in OVERLAY when search finds hidden content."
-  (dsh-emacs-ui--set-work-details-expanded overlay t))
+  (dsh-emacs-ui--set-work-details-expanded
+   (or (overlay-get overlay 'dsh-emacs-work-owner) overlay) t))
 
 (defun dsh-emacs-ui-fold-region (namespace block-id start end
-                                           &optional overlay label status)
+                                          &optional overlay label status ranges)
   "Fold START..END behind a control named NAMESPACE and BLOCK-ID.
 Keep original text and child fragments in place.  Reuse OVERLAY when supplied,
 preserving manual expansion as older history extends the region.  LABEL
 is the summary, defaulting to Completed.  STATUS distinguishes a task's
-work-details header from an activity-details header."
+work-details header from an activity-details header.  When RANGES is
+supplied, hide only those ordered (BEG . LIMIT) spans within START..END.
+The header still precedes START, even when the first row is a reply."
   (let* ((live (and overlay (overlay-buffer overlay)))
          (header (and live (dsh-emacs-ui-find-block namespace block-id)))
          (expanded (and live (not (overlay-get overlay 'invisible))))
          (previous (and live (overlay-get overlay 'dsh-emacs-work-label)))
-         (caption (or label "Completed")))
-    (when live (overlay-put overlay 'dsh-emacs-work-label caption))
-    (if (and header (<= (car header) start) (<= start (cdr header))
-             (equal previous caption))
-        (move-overlay overlay (cdr header) end)
-      (unless live
-        (setq overlay (make-overlay start end nil nil nil))
-        (overlay-put overlay 'dsh-emacs-work-label caption)
-        (overlay-put overlay 'namespace namespace)
-        (overlay-put overlay 'block-id block-id)
-        (overlay-put overlay 'isearch-open-invisible
-                     #'dsh-emacs-ui--isearch-open-work-details)
-        (add-to-invisibility-spec 'dsh-emacs-work-details))
-      (let ((end-marker (copy-marker end t))
-            (start-marker (copy-marker start nil)))
+         (caption (or label "Completed"))
+         (first (or (car ranges) (cons start end))))
+    ;; Anchor all spans before inserting or relocating the header.  Only
+    ;; the first overlay owns the button and the reader's expansion choice.
+    (if live
+        (progn
+          (mapc #'delete-overlay (overlay-get overlay 'dsh-emacs-work-parts))
+          (move-overlay overlay (car first) (cdr first)))
+      (setq overlay (make-overlay (car first) (cdr first)))
+      (overlay-put overlay 'namespace namespace)
+      (overlay-put overlay 'block-id block-id)
+      (overlay-put overlay 'isearch-open-invisible
+                   #'dsh-emacs-ui--isearch-open-work-details)
+      (add-to-invisibility-spec 'dsh-emacs-work-details))
+    (overlay-put overlay 'dsh-emacs-work-label caption)
+    (overlay-put overlay 'dsh-emacs-work-parts
+                 (cl-loop for (beg . limit) in (cdr ranges)
+                          for part = (make-overlay beg limit)
+                          do (overlay-put part 'dsh-emacs-work-owner overlay)
+                          do (overlay-put part 'isearch-open-invisible
+                                          #'dsh-emacs-ui--isearch-open-work-details)
+                          collect part))
+    (unless (and header (<= (car header) start) (<= start (cdr header))
+                 (equal previous caption))
+      (let ((start-marker (copy-marker start nil)))
         (unwind-protect
             (progn
               (when header (dsh-emacs-ui-delete-fragment namespace block-id))
@@ -1035,15 +1049,17 @@ work-details header from an activity-details header."
                        'dsh-emacs-work-details overlay)
                       :style 'minimal :status (or status 'work-details)
                       :non-foldable t)
-                     :insert-before start-marker))
-              (move-overlay overlay (cdr header) end-marker))
-          (set-marker start-marker nil)
-          (set-marker end-marker nil))))
+                     :insert-before start-marker)))
+          (set-marker start-marker nil))))
+    (when (< (overlay-start overlay) (cdr header))
+      (move-overlay overlay (cdr header) (overlay-end overlay)))
     (dsh-emacs-ui--set-work-details-expanded overlay expanded)
     overlay))
 
 (defun dsh-emacs-ui-delete-work-details (overlay)
   "Release OVERLAY and its disclosure header."
+  (mapc #'delete-overlay (overlay-get overlay 'dsh-emacs-work-parts))
+  (overlay-put overlay 'dsh-emacs-work-parts nil)
   (dsh-emacs-ui-delete-fragment (overlay-get overlay 'namespace)
                                 (overlay-get overlay 'block-id))
   (delete-overlay overlay))

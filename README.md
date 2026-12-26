@@ -142,8 +142,9 @@ line counts. Set `dsh-emacs-show-workspace-changes` to nil to hide it.
 Once a turn ends,
 continuous thinking and tool cards between replies fold into activity summaries
 such as **Read files and ran commands**. Replies stay outside these groups.
-Successful turns without mid-turn input additionally fold their whole process
-under **Completed…**, leaving any final answer visible. **Failed** and **Stopped**
+Successful turns without mid-turn input also fold these activities under
+**Completed…**. Every assistant reply stays visible, including progress
+updates and answers followed by a tool call or a follow-up. **Failed** and **Stopped**
 are non-foldable status rows, as are completion rows for turns with mid-turn input;
 their internal activities still fold independently. Running turns stay open.
 Earlier history extends disclosures without resetting manual expansion.

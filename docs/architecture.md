@@ -340,12 +340,10 @@ region-scoped face contract is [decision record
 ## Task work details (`dsh-emacs-render.el`, `dsh-emacs-ui.el`)
 
 The per-turn reply facts also own task-fold eligibility and boundary markers.
-The protocol decoder exposes completion reason and final-prose eligibility;
-`step/start`, `tool/call` and assistant settlements update the answer candidate
-in sequence order. Step starts and tool calls do not enter footer token totals;
-assistant usage accounting is unchanged. The Copy/Fork target remains the
-latest nonempty reply, a different contract from a final answer that has no
-later work. Facts are collected when either footers or task folding are enabled.
+The protocol decoder exposes completion reason, tool identities and reply text.
+Step starts and tool calls do not enter footer token totals. Copy/Fork still
+target the latest nonempty reply. Facts are collected when either footers
+or task folding are enabled.
 
 After `turn/end`, the renderer partitions visible thinking and tool fragments
 around replies, input and process-external rows. Each activity has an independent
@@ -355,18 +353,19 @@ Replies never become activity members. Group headers retain their identity when
 older history extends their members; temporary markers protect ranges while
 headers are inserted or updated.
 
-Successful turns without interleaved input additionally fold the whole process
-before their final answer, or through the pre-`turn/end` boundary if there is no
-answer. Failed/stopped turns and turns with interleaved input instead have a
+For successful turns, `dsh-emacs-render--process-ranges` partitions the
+loaded work at each `dsh-emacs-assistant-message` body. It excludes reply
+footers and leaves every reply visible, including prose in a tool-calling
+step. Failed/stopped turns and turns with interleaved input have a
 non-foldable status header. Terminal diagnostics, deliverables and reply actions
 remain outside. Missing `turn/start` does not prevent folding a loaded tail, but
 elapsed-time accounting still requires the actual start timestamp. Active and
 unknown-ending turns get no whole-turn fold.
 
-The UI owns one contiguous overlay per disclosure, not disjoint spans around
-human input. The renderer owns both levels' lifetime; trim/reset releases all
-activity overlays and the outer overlay or disabled header. See
-[149](../postmortem/149-web-activity-folding.md) and
+The first work overlay owns the turn button, its expansion state and any
+additional spans. Search in any span reveals the same turn. Each activity
+keeps its own independent overlay. Trim and reset release both levels. See
+[224](../postmortem/224-fold-work-between-replies.md) and
 [the audited Web rules](web-folding.md).
 
 History batches bind `inhibit-redisplay` through final footer/fold
@@ -378,7 +377,7 @@ it avoids extra intermediate paints without reducing the work to render a
 large batch.
 
 `dsh-emacs-ui-fold-region` adds a stock-button header and an invisibility
-overlay over the original region. It does not copy or replace child cards,
+overlay for each region. It does not copy or replace child cards,
 so their identities, late updates, links and independent fold states survive.
 The overlay retains the reader's choice across reconciliation; full transcript
 reset releases it, and trimming a start boundary unfolds the surviving text.

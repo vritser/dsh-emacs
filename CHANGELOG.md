@@ -10,6 +10,11 @@ minor) and stay undated until the release is cut.
 
 ### Breaking Changes
 
+- **Update Lisp consumers of reply events.** The obsolete
+  `dsh-protocol-reply-event-answer-p` accessor is gone. Use
+  `dsh-protocol-reply-event-text` for the text of each assistant message.
+  (rationale: [postmortem/224](postmortem/224-fold-work-between-replies.md))
+
 - **Remove unused theme settings.** Drop the 15 inactive faces and eight
   palette options from saved customizations. See
   [theme settings](docs/customization.md#theme-settings) for the faces
@@ -284,6 +289,10 @@ minor) and stay undated until the release is cut.
   intervening line once, reducing delays in long chats.
 
 ### Fixed
+
+- **Keep all assistant replies visible when work folds.** A later follow-up
+  or tool call no longer hides an earlier answer under **Completed**.
+  (rationale: [postmortem/224](postmortem/224-fold-work-between-replies.md))
 
 - **Confirm mode-line visibility.** `C-c C-f` again reports whether the
   mode line is shown or hidden.

@@ -392,7 +392,7 @@ their content. Layout is recomputed when a card updates or folds.
 
 Tool cards retain their independent folds inside the completed task
 compact **Completed in 4m 10s** disclosure using theme typography, directly
-above the answer without a separator. On graphical displays its newline
+above the replies without a separator. On graphical displays its newline
 requests half a line of space below the summary, leaving larger user-defined
 line spacing intact. Terminals retain ordinary line spacing. Summary and footer
 text use `dsh-emacs-reply-meta-face` at normal weight, inheriting the theme's
@@ -403,8 +403,8 @@ The disclosure shows **Completed** when full turn timestamps are
 unavailable, rather than estimating duration from a partial
 page. Its small, rounded-stroke SVG chevron uses the summary face color
 and points up when expanded, down when collapsed. Terminal/non-SVG displays
-retain a character fallback. The button hides or reveals the
-original work region, not a copied card body; final answers remain outside it.
+retain a character fallback. The button toggles all work regions in the turn
+together. Each assistant reply stays visible in its original position.
 The summary row keeps the displaying window's truncation instead of widening
 a narrow row. Failed rounds use **Failed**, while canceled and interrupted
 rounds use **Stopped**, matching Web's process titles without elapsed time.

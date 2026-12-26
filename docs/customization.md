@@ -55,13 +55,13 @@ for the faces used by the transcript, tool cards and session list.
 ## Task folding
 
 `dsh-emacs-fold-work-details` defaults to `t`. Once a task completes
-successfully without mid-turn input, its process before any final answer
-collapses into a muted **Completed in 4m 10s** summary with an
-SVG chevron directly above the answer, without a separator. The duration uses
-server turn timestamps;
-without both timestamps the label is **Completed**. The question, final answer,
-deliverables and reply actions remain visible. Click the row or press `RET`
-on it to toggle the work without changing the individual tool-card folds.
+successfully without mid-turn input, one **Completed in 4m 10s** row
+controls the work before, between and after assistant replies. Every reply
+stays visible, even when a tool call or a short follow-up comes after the
+main answer. The duration uses server turn timestamps. Without both
+timestamps the label is **Completed**. The question, deliverables and reply
+actions remain visible. Click the row or press `RET` on it to toggle the
+work without changing the individual tool-card folds.
 
 This applies to live completion and loaded history, independently of
 `dsh-emacs-reply-footer-items`. Reconnects and older-page loads preserve manual

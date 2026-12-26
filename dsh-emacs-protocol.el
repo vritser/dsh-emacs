@@ -1895,12 +1895,11 @@ stays raw for its event-specific consumers.  Unknown types have no payload."
 ;; Turn footer facts are independent of the cumulative session projections.
 (cl-defstruct (dsh-protocol-reply-event
                (:constructor dsh-protocol--make-reply-event))
-  type seq turn time text usage reason answer-p tool-name call-id)
+  type seq turn time text usage reason tool-name call-id)
 
 (defun dsh-protocol-reply-event--from-alist (event)
   "Decode turn, step, tool-call or assistant facts from wire EVENT.
 USAGE is a normalized plist, or nil when no token counts were reported.
-ANSWER-P marks assistant prose without tool calls, not turn completion.
 Synthetic fork endings have no usable elapsed-time endpoint."
   (let ((type (dsh-protocol--field 'type event)))
     (when (member type '("turn/start" "turn/end" "step/start" "tool/call"
@@ -1932,13 +1931,6 @@ Synthetic fork endings have no usable elapsed-time endpoint."
          :time (unless (equal reason "forked")
                  (dsh-protocol--field 'time event))
          :text text
-         :answer-p (and (equal type "assistant/message")
-                        (not (string-blank-p text))
-                        (not (cl-some
-                              (lambda (block)
-                                (equal (dsh-protocol--field 'type block)
-                                       "tool-call"))
-                              content)))
          :usage (when (cl-some #'numberp counts)
                   (cl-loop for key in '(:input :output :cache-read :cache-write)
                            for count in counts

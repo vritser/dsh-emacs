@@ -228,7 +228,7 @@ opens the original."
   "Whether to use Web-style task and activity disclosures.
 When a turn ends, thinking and tool cards between visible messages fold
 into activity summaries.  Successful turns without mid-turn input also
-fold their whole process, leaving any final answer visible.  Failed and
+fold the process between replies, keeping every reply visible.  Failed and
 stopped turns keep their replies visible and their status row non-foldable.
 Active turns stay open.  RET or click toggles a disclosure independently
 of individual cards.  Set to nil and reopen the chat buffer for a flat
@@ -4606,11 +4606,38 @@ split groups.  This is Web's detailed/history policy, not step grouping."
       (unless (memq overlay kept) (dsh-emacs-ui-delete-work-details overlay)))
     (setf (plist-get state :activity-overlays) (nreverse kept))))
 
+(defun dsh-emacs-render--process-ranges (start end)
+  "Return foldable spans between replies, or nil for interleaved input.
+START..END excludes opening input but can include a padded reply footer.
+Use rendered bodies so text accompanying a tool call stays visible too."
+  (unless (text-property-any start end 'dsh-emacs-user-message t)
+    (save-excursion
+      (goto-char start)
+      (let (ranges current interleaved)
+        (while (and (< (point) end) (not interleaved))
+          (let* ((status (map-elt (get-text-property (point) 'dsh-emacs-ui-state)
+                                  :status))
+                 (next (min (next-single-property-change
+                             (point) 'dsh-emacs-ui-state nil end)
+                            (next-single-property-change
+                             (point) 'dsh-emacs-assistant-message nil end))))
+            (cond
+             ((memq status '(goal-trigger turn-trigger)) (setq interleaved t))
+             ((or (memq status '(reply-footer work-details))
+                  (get-text-property (point) 'dsh-emacs-assistant-message))
+              (setq current nil))
+             (current (setcdr current next))
+             ((not (dsh-emacs-render--blank-region-p (point) next))
+              (setq current (cons (point) next))
+              (push current ranges)))
+            (goto-char next)))
+        (unless interleaved (nreverse ranges))))))
+
 (defun dsh-emacs-render--work-details (turn state)
   "Reconcile TURN's two disclosure levels from STATE.
 As in Web's detailed mode, settled activity groups leave every reply outside.
 Only successful turns without interleaved input may also hide the whole
-process.  Their final answer, if any, remains outside that outer fold."
+process.  All assistant replies remain outside both folds."
   (dsh-emacs-render--activity-details turn state)
   (let* ((overlay (plist-get state :work-overlay))
          (namespace (dsh-emacs-render--make-namespace))
@@ -4647,11 +4674,6 @@ process.  Their final answer, if any, remains outside that outer fold."
                         (goto-char (next-single-property-change
                                     (point) 'dsh-emacs-ui-state nil end)))))))
         (let* ((start (copy-marker (line-beginning-position)))
-               (answer (and (plist-get state :answer-seq)
-                            (text-property-any start end 'dsh-emacs-message-seq
-                                               (plist-get state :answer-seq))))
-               (boundary (or answer end))
-               (interleaved (text-property-any start end 'dsh-emacs-user-message t))
                (caption
                 (cond
                  ((equal reason "error") "Failed")
@@ -4670,23 +4692,13 @@ process.  Their final answer, if any, remains outside that outer fold."
                                     (format "%dm %ds" (/ seconds 60) (% seconds 60)))
                                    (t (format "%ds" seconds)))))
                       "Completed"))))))
-          ;; Mid-turn automatic input has a visible trigger rather than a bubble.
-          (while (and (not interleaved) (< (point) end))
-            (when (memq (map-elt (get-text-property
-                                  (point) 'dsh-emacs-ui-state) :status)
-                        '(goal-trigger turn-trigger))
-              (setq interleaved t))
-            (goto-char (next-single-property-change
-                        (point) 'dsh-emacs-ui-state nil end)))
           (unwind-protect
-              (cond
-               ((and (equal reason "completed") (not interleaved)
-                     (< start boundary))
-                (setf (plist-get state :work-overlay)
-                      (dsh-emacs-ui-fold-region
-                       namespace id start boundary overlay caption)
-                      (plist-get state :work-header) (cons namespace id)))
-               (t
+              (if-let* (((equal reason "completed"))
+                        (ranges (dsh-emacs-render--process-ranges start end)))
+                  (setf (plist-get state :work-overlay)
+                        (dsh-emacs-ui-fold-region
+                         namespace id start end overlay caption nil ranges)
+                        (plist-get state :work-header) (cons namespace id))
                 (when overlay
                   (dsh-emacs-ui-delete-work-details overlay)
                   (setf (plist-get state :work-overlay) nil))
@@ -4698,7 +4710,7 @@ process.  Their final answer, if any, remains outside that outer fold."
                                  (propertize code 'face 'dsh-emacs-reply-meta-face))
                   :style 'minimal :status 'work-details :non-foldable t)
                  :insert-before start)
-                (setf (plist-get state :work-header) (cons namespace id))))
+                (setf (plist-get state :work-header) (cons namespace id)))
             (set-marker start nil)))))))
 
 (defun dsh-emacs-render--release-work-details (state)
@@ -4794,14 +4806,6 @@ The earliest loaded event bounds visible work even without `turn/start'."
                     (> seq (or (plist-get state :reply-seq) -1)))
            (setf (plist-get state :reply-seq) seq
                  (plist-get state :text) (dsh-protocol-reply-event-text event)))))
-      ;; Unlike the Copy target, a final answer cannot precede more work.
-      ;; Sequence ordering also protects it from older history page facts.
-      (when (and (member type '("step/start" "tool/call" "assistant/message"
-                                "assistant/attempt"))
-                 (> seq (or (plist-get state :answer-event-seq) -1)))
-        (setf (plist-get state :answer-event-seq) seq
-              (plist-get state :answer-seq)
-              (and (dsh-protocol-reply-event-answer-p event) seq)))
       (puthash turn state dsh-emacs-render--reply-turns)
       (if (eq dsh-emacs-render--footer-batch (current-buffer))
           (cl-pushnew turn dsh-emacs-render--footer-dirty)

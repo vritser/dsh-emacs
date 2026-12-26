@@ -1,19 +1,21 @@
 # Web folding reference
 
-This reference audits the shipped `lib/client.js` bundles without browser
-inspection. The installed `@deepseek-ai/dsh` and `@deepseek-ai/dsh-client-ui-chat`
-packages both report version `0.2.1-rc.2`.
+The original audit used the shipped `0.2.1-rc.2` bundles. The reply rules
+below also reflect dsh Web commit `94ebbf124e`, verified against
+`9e7a095561` in `ui-chat/src/chat-settings.ts` and `client/chat/ChatNodeSeat.tsx`.
 
-Emacs now implements the default `detailed + completion` core: separate turn
-and activity folds, visible reply boundaries, and deterministic group summaries.
+Emacs implements the default `detailed + completion` core with
+`foldedReplies = all`, separate turn and activity folds, and deterministic
+group summaries.
 The sections below describe Web rules; the final section distinguishes remaining
-Emacs differences. See [decision 149](<../postmortem/149-web-activity-folding.md>).
+Emacs differences. See [decision 149](<../postmortem/149-web-activity-folding.md>)
+and [decision 224](<../postmortem/224-fold-work-between-replies.md>).
 
 ## Four independent layers
 
 | Layer | Owner | Meaning |
 |---|---|---|
-| Turn process | `TurnProcessNodeView`, `ChatNodeSeat` | Hide work before the final reply, including that reply's reasoning |
+| Turn process | `TurnProcessNodeView`, `ChatNodeSeat` | Hide work around every reply, including each reply's reasoning |
 | Activity group | `ChatGroupSeat`, `TurnGroups` | Fold a contiguous process range between visible replies or other boundaries |
 | Atomic detail | `ToolRow`, `ReasoningRow` | Independently disclose one tool's body or one reasoning block |
 | Changed files | `ChangedFiles` | A turn-tail result card, not an activity group or a count of edit calls |
@@ -45,14 +47,20 @@ manual turn choice overrides them; replay does not open everything.
 | Situation | Outer process behavior |
 |---|---|
 | Running | Always open; settled-turn header is absent |
-| Successful, with final reply | Fold work and reasoning; retain the final response outside |
-| Successful, no final reply | Still foldable if there is visible process content; all such work can fold |
+| Successful, with replies | Fold work and reasoning around all replies, including text sent with tool calls |
+| Successful, no replies | Fold any visible process content |
 | No process content | Header is disabled; nothing can be disclosed |
 | Aborted or interrupted | `Stopped`; outer process always open, but local groups can fold |
 | Error | `Failed`; outer process always open, but local groups can fold |
 | Interleaved input | Outer process always open; disclosure disabled, without a chevron |
 
-The final reply must be the last step's finalized assistant content, contain
+Web's **Replies After Collapse** defaults to **All replies**. A follow-up
+notice or tool call can occur after the main answer. Both the main answer
+and any later text remain visible. A turn containing only replies has no
+work to disclose.
+
+Web also offers **Final answer only**. For that policy the final reply
+must be the last step's finalized assistant content, contain
 visible reply material, and contain no tool-call block. Nonblank text, images,
 and other non-reasoning/non-tool blocks qualify; reasoning alone does not.
 Without a final reply, `answerStep` and `answerAnchorSeq` are null; a nonempty
@@ -158,6 +166,7 @@ Chat source modules: `presentation-policy`, `chat-settings`, `stores`,
   answer-step generation invalidation are not implemented.
 - Summaries count decoded `tool/call` identities, not PTC-only child tools.
 - Existing attempt diagnostics/non-tool cards remain; not all Web Nodes are reproduced.
-- Final-answer boundaries use text replies; image-only projection is not added.
+- Emacs keeps all rendered text replies. There is no final-only setting or
+  image-only reply projection.
 - The Host-backed `ChangedFiles` row is implemented (postmortem/207), but it
   has no diff review pane or hover preview; a click opens the file.
