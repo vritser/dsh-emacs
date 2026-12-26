@@ -160,7 +160,7 @@ The most commonly used options, straight in your config:
 (setq dsh-emacs-session-recents-limit 15)          ; recently updated sessions (0 = hide Recents)
 (setq dsh-emacs-session-recents-show-workspace t)  ; prefix Pinned and Recents titles with [workspace]
 (setq dsh-emacs-workspaces-collapsed-by-default nil) ; workspace and Ungrouped groups start expanded (t = collapsed); TAB/RET overrides a group in the current list buffer
-(setq dsh-emacs-composer-goal-actions t)             ; show pause/resume/edit/clear buttons on the Goal Row (nil = hide them; C-c C-g keys still work; C-c C-g a / dsh-emacs-goal-actions-toggle toggles the current buffer)
+(setq dsh-emacs-composer-goal-actions t)             ; show pause/resume/edit/clear buttons on the Goal Row (nil = hide them; M-x dsh-emacs-goal-* commands still work; dsh-emacs-goal-actions-toggle toggles the current buffer)
 (setq dsh-emacs-reference-auto-complete t)          ; typing "@" in the input pops the file/session/plugin reference menu (TAB and M-x dsh-emacs-reference always work; see docs/reference.md)
 (setq dsh-emacs-reference-prefetch t)               ; first-open async pre-fetch of bare "@" candidates for every frontend, including Corfu
 (setq dsh-emacs-reference-prefetch-delay 0.5)       ; idle gap before the @ pre-fetch runs
@@ -645,17 +645,23 @@ return to your draft. Prompts with attachments stay out of text history.
 ## Goal actions
 
 The composer shows the session's current goal above the input; when a message
-is queued, its preview sits above the goal row, still above the input. In a
-chat buffer, `C-c C-g` opens the goal-action prefix:
+is queued, its preview sits above the goal row, still above the input. Goal
+actions are available as inline buttons on the Goal Row, via `M-x`, or by
+binding the optional `dsh-emacs-goal-map` prefix (not bound by default so
+`C-c C-g` keeps Emacs's `keyboard-quit` behavior):
 
-| Key | Action |
-|---|---|
-| `C-c C-g p` | Pause the goal |
-| `C-c C-g r` | Resume the goal |
-| `C-c C-g e` | Edit the objective |
-| `C-c C-g d` | Clear the goal |
-| `C-c C-g a` | Toggle inline action buttons in this buffer |
-| `C-c C-g ?` | Show the full objective and blocked reason |
+```emacs-lisp
+(define-key dsh-emacs-mode-map (kbd "C-c M-g") dsh-emacs-goal-map)
+```
+
+| Key in `dsh-emacs-goal-map` | Command | Action |
+|---|---|---|
+| `p` | `dsh-emacs-goal-pause` | Pause the goal |
+| `r` | `dsh-emacs-goal-resume` | Resume the goal |
+| `e` | `dsh-emacs-goal-edit` | Edit the objective |
+| `d` | `dsh-emacs-goal-clear` | Clear the goal |
+| `a` | `dsh-emacs-goal-actions-toggle` | Toggle inline action buttons in this buffer |
+| `?` | `dsh-emacs-goal-describe` | Show the full objective and blocked reason |
 
 `dsh-emacs-composer-goal-actions` controls whether inline action buttons are
 shown by default. Hiding them leaves the keyboard commands available. When

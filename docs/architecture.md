@@ -504,15 +504,15 @@ and never sent to the model.
 
 The goal **actions** (pause/resume/edit/clear) are `goals.*` RPCs
 (`rpc.md §4.10`) issued on the current goal's CAS `ref` `{id, revision}`:
-`dsh-emacs-goal-pause|resume|edit|clear` commands under a `C-c C-g` prefix
-keymap, and each action glyph on the row binds RET/mouse-1 to the same
+`dsh-emacs-goal-pause|resume|edit|clear` commands (grouped in the optional
+`dsh-emacs-goal-map`, unbound by default), and each action glyph on the row binds RET/mouse-1 to the same
 command via a text-region keymap.  A pending request token guards against a
 second mutation mid-flight; a successful verb optimistically re-renders the row from
 the returned view only while its request token and CAS ref remain current (a
 clear removes it), so an already-newer projection always wins.  Failures
 surface via `message` and leave the row unchanged (see postmortem/018).
 
-`C-c C-g ?` (`dsh-emacs-goal-describe`) opens a read-only help buffer with
+`dsh-emacs-goal-describe` (`?` in `dsh-emacs-goal-map`) opens a read-only help buffer with
 the full objective, phase and blocked reason. The objective's tooltip also
 exposes the full text and reason. Editing starts from the original objective,
 preserving embedded line breaks; display folding is confined to the row.

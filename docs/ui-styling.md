@@ -489,9 +489,9 @@ action cluster one space after it, with one space between icons and no trailing
 stretch padding. While an operation
 is pending its progress (for example, “Pausing…”) replaces the status label
 and action icons are hidden. In narrow windows it drops
-inline actions to preserve objective and status space; the `C-c C-g` commands
-remain available. Action tooltips show readable labels and keyboard shortcuts.
-Use `C-c C-g ?` for the full objective and blocked reason, also available in
+inline actions to preserve objective and status space; the `dsh-emacs-goal-*`
+commands remain available. Action tooltips show readable labels.
+Use `M-x dsh-emacs-goal-describe` for the full objective and blocked reason, also available in
 the objective tooltip. SVG icons occupy at most two columns of pixel space.
 
 The Next Message row sits above the Goal Row and above `❯`, built like that

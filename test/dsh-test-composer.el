@@ -353,7 +353,7 @@
         (should (and ref
                      (equal "RET/mouse-1: open this session"
                             (get-text-property ref 'help-echo row))))
-        (should (string-match-p "C-c C-g ?"
+        (should (string-match-p "dsh-emacs-goal-describe"
                                 (or (get-text-property (string-match-p "review" text)
                                                        'help-echo row)
                                     "")))
@@ -1113,10 +1113,11 @@
                        (dsh-test-goal-strip-binds strip 'dsh-emacs-goal-edit)
                        (dsh-test-goal-strip-binds strip 'dsh-emacs-goal-clear))))))))
 
-;; --- Goal actions: C-c C-g prefix bindings ---
+;; --- Goal actions: optional prefix keymap (C-c C-g stays unbound for keyboard-quit) ---
 (ert-deftest dsh-emacs-test-composer-goal-keymap-binds-verbs ()
   :tags '(dsh-unit)
   (ert-info ((format "%s" "goal-keymap-binds-verbs"))
+    (should-not (lookup-key dsh-emacs-mode-map (kbd "C-c C-g")))
     (should (eq (lookup-key dsh-emacs-goal-map (kbd "p")) #'dsh-emacs-goal-pause))
     (should (eq (lookup-key dsh-emacs-goal-map (kbd "r")) #'dsh-emacs-goal-resume))
     (should (eq (lookup-key dsh-emacs-goal-map (kbd "e")) #'dsh-emacs-goal-edit))
@@ -1353,7 +1354,7 @@
            (action (dsh-emacs-composer--action-cell
                     "||" dsh-emacs-composer--pause-svg
                     'dsh-emacs-composer-goal-action-face
-                    "Pause goal · C-c C-g p" #'dsh-emacs-goal-pause)))
+                    "Pause goal" #'dsh-emacs-goal-pause)))
       (ert-info ((format "%s" "goal-svg-fits-reserved-columns"))
         (should (= (plist-get (cdr (get-text-property 0 'display icon)) :width) 10))
         (should (= (plist-get (cdr (get-text-property 0 'display action)) :width) 10))

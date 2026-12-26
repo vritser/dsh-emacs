@@ -218,7 +218,7 @@ Emacs composer needs no plugin-specific transport.
 > working directory (`find-file` of `cwd + path`), and a plugin mention is
 > display-only (dsh-emacs has no local plugin view). The same collapse applies
 > wherever a goal objective is shown — the Goal Row and its tooltip,
-> `C-c C-g ?` and the goal tool card — since a goal objective is a projection
+> `dsh-emacs-goal-describe` and the goal tool card — since a goal objective is a projection
 > of the message that named it. The buffer still holds the
 > canonical text, so the wire is unchanged. Assistant bodies render via the
 > markdown layer and are not linkified. When history is re-seeded by a

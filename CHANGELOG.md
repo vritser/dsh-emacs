@@ -10,6 +10,12 @@ minor) and stay undated until the release is cut.
 
 ### Breaking Changes
 
+- **Remove default `C-c C-g` binding for goal actions.** `C-c C-g` is no
+  longer bound in `dsh-emacs-mode-map` so `C-g` preserves Emacs's default
+  `keyboard-quit` behavior after `C-c`. Goal actions remain available via
+  inline Goal Row buttons, `M-x dsh-emacs-goal-*`, or by binding the
+  optional `dsh-emacs-goal-map` prefix in your configuration.
+
 - **Update Lisp consumers of reply events.** The obsolete
   `dsh-protocol-reply-event-answer-p` accessor is gone. Use
   `dsh-protocol-reply-event-text` for the text of each assistant message.

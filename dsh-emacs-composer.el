@@ -76,9 +76,10 @@
 (defcustom dsh-emacs-composer-goal-actions t
   "Whether the Goal Row shows the inline action buttons.
 When non-nil the row appends clickable pause/resume/edit/clear dsh-web icons
-after the objective (RET or mouse-1 runs the action; see `C-c C-g'); when nil
+after the objective (RET or mouse-1 runs the action); when nil
 the row stays a plain read-only icon + objective + phase and the actions are
-reachable only through the `C-c C-g' prefix keys.  Turning this off leaves any
+reachable through `M-x dsh-emacs-goal-*' or a user-bound
+`dsh-emacs-goal-map'.  Turning this off leaves any
 already-rendered goal row stale until the next repaint; call
 `dsh-emacs-composer-refresh' (or toggle via `dsh-emacs-goal-actions-toggle')
 to re-render the current buffer immediately."
@@ -390,7 +391,8 @@ active → pause · edit · clear; paused → resume · edit · clear; else (blo
 → edit · clear.  Each cell shows the dsh web action SVG (unicode fallback when
 Emacs lacks SVG support) and carries its own keymap (mouse-1 + RET) plus
 `mouse-face' and `help-echo', so it is a real click target on the read-only
-row.  The keys `C-c C-g <p|r|e|d>' do the same.  Returns nil when
+row.  The `dsh-emacs-goal-*' commands (also in `dsh-emacs-goal-map') do the
+same.  Returns nil when
 `dsh-emacs-composer-goal-actions' is off or no actions apply (e.g. no goal /
 complete)."
   (let* ((phase (dsh-emacs-composer--phase-text goal))
@@ -407,13 +409,13 @@ complete)."
                         (let* ((spec (dsh-emacs-composer--goal-action-spec key))
                                (verb (pcase key
                                        ('pause (cons 'dsh-emacs-goal-pause
-                                                     "Pause goal · C-c C-g p"))
+                                                     "Pause goal"))
                                        ('resume (cons 'dsh-emacs-goal-resume
-                                                      "Resume goal · C-c C-g r"))
+                                                      "Resume goal"))
                                        ('edit (cons 'dsh-emacs-goal-edit
-                                                    "Edit goal · C-c C-g e"))
+                                                    "Edit goal"))
                                        ('clear (cons 'dsh-emacs-goal-clear
-                                                     "Clear goal · C-c C-g d")))))
+                                                     "Clear goal")))))
                           (dsh-emacs-composer--action-cell
                            (car spec) (cdr spec)
                            'dsh-emacs-composer-goal-action-face
@@ -454,7 +456,7 @@ then the dartboard to keep status visible.  Callers add read-only chrome."
                        (when-let* ((reason
                                     (dsh-protocol-goal-blocked-reason goal)))
                          (format "\nBlocked: %s" reason))
-                       "\nC-c C-g ? for full details"))
+                       "\nM-x dsh-emacs-goal-describe for full details"))
          (label (propertize (dsh-emacs-composer--goal-label goal)
                             'face 'dsh-emacs-composer-goal-label-face
                             'help-echo help))
@@ -974,7 +976,7 @@ tombstone identity).  Failures surface via `message' and leave the row unchanged
 (defun dsh-emacs-goal-actions-toggle ()
   "Toggle whether the Goal Row shows its inline action buttons.
 Flips `dsh-emacs-composer-goal-actions' and re-renders the current buffer's
-Goal Row immediately.  The `C-c C-g' prefix keys keep working either way."
+Goal Row immediately.  The `dsh-emacs-goal-*' commands keep working either way."
   (interactive)
   (unless (and (markerp dsh-emacs--input-marker)
                (eq (marker-buffer dsh-emacs--input-marker) (current-buffer)))
@@ -985,7 +987,7 @@ Goal Row immediately.  The `C-c C-g' prefix keys keep working either way."
   (message "Goal Row action buttons %s"
            (if dsh-emacs-composer-goal-actions "shown" "hidden")))
 
-;; Prefix keymap: C-c C-g <?|p|r|e|d|a>.
+;; Optional prefix keymap for Goal actions: <?|p|r|e|d|a>.
 (defvar dsh-emacs-goal-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "?") #'dsh-emacs-goal-describe)
@@ -995,7 +997,7 @@ Goal Row immediately.  The `C-c C-g' prefix keys keep working either way."
     (define-key map (kbd "d") #'dsh-emacs-goal-clear)
     (define-key map (kbd "a") #'dsh-emacs-goal-actions-toggle)
     map)
-  "Prefix keymap for Goal actions (`C-c C-g').")
+  "Optional prefix keymap for Goal actions (not bound by default).")
 
 (provide 'dsh-emacs-composer)
 

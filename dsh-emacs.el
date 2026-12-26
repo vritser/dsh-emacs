@@ -1454,7 +1454,6 @@ action return to the draft.  Text in the composer keeps its completion."
     (define-key map (kbd "s-v") #'dsh-emacs-paste)
     (define-key map (kbd "C-c C-m") #'dsh-emacs-select-model)
     (define-key map (kbd "C-c C-e") #'dsh-emacs-select-effort)
-    (define-key map (kbd "C-c C-g") dsh-emacs-goal-map)
     (define-key map (kbd "C-c C-!") #'dsh-emacs-shell-process-kill)
     (define-key map (kbd "M-p") #'dsh-emacs-input-history-back)
     (define-key map (kbd "M-n") #'dsh-emacs-input-history-forward)
