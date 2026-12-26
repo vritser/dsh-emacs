@@ -40,7 +40,7 @@ pi-mono):
   and compaction error rows render the title in bold red
   (`dsh-emacs-tool-error-face` in `full`, muted bold in `simple`) and expand
   the readable message below; a model failure's muted error code rides on the
-  turn's `Failed` activity header. For recoverable errors, the `继续生成` link
+  turn's `Failed` activity header. For recoverable errors, the `Continue` link
   stays on its own line even when the explanation is folded. In `full`,
   graphical frames with SVG support show a clockwise retry arrow in the link
   color before the label. In `simple`, the link is text only.

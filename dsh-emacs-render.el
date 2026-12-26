@@ -5019,7 +5019,7 @@ Never recreate missing history.  Updates retain the row's fold state."
                     (make-text-button
                      (concat (when icon
                                (concat (propertize " " 'display icon) " "))
-                             (propertize "继续生成" 'face 'link))
+                             (propertize "Continue" 'face 'link))
                      nil 'follow-link t 'mouse-face 'highlight
                      'help-echo "Continue this failed generation"
                      'action #'dsh-emacs-render--continue-action

@@ -170,7 +170,7 @@ minor) and stay undated until the release is cut.
   to mark a session read or keep a reminder until you clear it.
   (rationale: [postmortem/204](postmortem/204-reading-reminders.md))
 
-- **Continue a failed generation.** Click `继续生成` below a recoverable
+- **Continue a failed generation.** Click `Continue` below a recoverable
   error, press `RET` on it, or run `M-x dsh-emacs-continue-generation`.
   The button stays visible when you fold the details and shows only text
   in `simple` style. The original question stays in context, and your draft
