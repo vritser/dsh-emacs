@@ -58,6 +58,17 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **See context injections in the transcript.** Non-human context records —
+  agent instructions, runtime context, skill catalogs, time context and
+  other `user/message` sources — now appear as collapsed
+  `Context injection · <producer>` rows in the turn's work details, like
+  the Web client; consecutive rows stack without blank lines between them.
+  `AGENTS.md`-style instruction paths, session recall
+  labels and source kinds name each producer; `RET` expands the injected
+  text. Skill-invocation decorations, goal rows and wake-trigger notices
+  are unchanged.
+  (rationale: [postmortem/225](postmortem/225-context-injection-rows.md))
+
 - **See each session's workspace in the all-workspaces switcher.** `C-c M-s`
   and its new `C-c M-l` alias append a muted `[workspace]` tag after every
   session title — `[Ungrouped]` outside a workspace — in its own fixed

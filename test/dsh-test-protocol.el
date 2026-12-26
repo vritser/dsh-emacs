@@ -1520,6 +1520,35 @@
     (should-not (dsh-protocol-message-id message))
     (should-not (dsh-protocol-message-source-provider message))))
 
+(ert-deftest dsh-emacs-test-protocol-message-source-label ()
+  :tags '(dsh-unit)
+  (cl-flet ((label (source)
+              (dsh-protocol-message-source-label
+               (dsh-protocol-message--from-alist
+                (list (cons 'type "user/message")
+                      (cons 'data (list (cons 'content [])
+                                        (cons 'source source))))))))
+    (should (equal
+             (label '((kind . "agent-instructions")
+                      (changes . [((path . "AGENTS.md"))
+                                  ((path . "packages/AGENTS.md"))
+                                  ((path . "AGENTS.md"))])))
+             "AGENTS.md, packages/AGENTS.md"))
+    (should (equal (label '((kind . "agent-instructions")
+                            (changes . [])))
+                   "agent-instructions"))
+    (should (equal
+             (label '((kind . "session-reference")
+                      (references . [((sessionId . "s1")
+                                      (label . "Session A"))
+                                     ((sessionId . "s2")
+                                      (label . "Session B"))])))
+             "Session A, Session B"))
+    (should (equal (label '((kind . "skill-invocation") (name . "probe")))
+                   "probe"))
+    (should (equal (label '((kind . "runtime-context")))
+                   "runtime-context"))))
+
 (ert-deftest dsh-emacs-test-protocol-history-human-rounds ()
   :tags '(dsh-unit)
   (cl-labels ((record (type seq data)

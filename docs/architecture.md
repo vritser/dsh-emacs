@@ -353,6 +353,13 @@ Replies never become activity members. Group headers retain their identity when
 older history extends their members; temporary markers protect ranges while
 headers are inserted or updated.
 
+Non-human `user/message` context records render as collapsed
+`Context injection · <producer>` fragments at their event position.  The
+protocol decoder supplies the producer from instruction paths, recall labels
+or the source kind; a `session-reference` is named `Context recall`.  These
+rows take part in the normal turn work-details folding.  Skill-invocation
+messages keep decorating the preceding user message and add no row.
+
 For successful turns, `dsh-emacs-render--process-ranges` partitions the
 loaded work at each `dsh-emacs-assistant-message` body. It excludes reply
 footers and leaves every reply visible, including prose in a tool-calling

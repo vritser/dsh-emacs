@@ -60,11 +60,12 @@ tool dots follow state — purple (`dsh-emacs-tool-icon-face`) pending, green
 (`dsh-emacs-tool-success-face`) success, red (`dsh-emacs-tool-error-face`)
 error, and `dsh-emacs-tool-stopped-face` stopped. The live Think dot uses
 `dsh-emacs-thinking-face` and settles to the same muted grey when complete;
-todo, goal and turn-trigger dots use `dsh-emacs-tool-icon-face`,
-`dsh-emacs-composer-goal-face` and `dsh-emacs-meta-face`. On non-graphical
-frames and in Emacs builds without SVG support there is no emoji fallback:
-`full` draws ordinary tool rows as one dot in the tool accent, while goal
-tools (the `◎` glyph) and the `✶` Think, `▤` todo and `➤` turn-trigger rows
+todo dots use `dsh-emacs-tool-icon-face`, goal dots use
+`dsh-emacs-composer-goal-face`, and turn-trigger and context-injection
+dots use `dsh-emacs-meta-face`. On non-graphical frames and in Emacs builds
+without SVG support there is no emoji fallback: `full` draws ordinary tool
+rows as one dot in the tool accent, while goal tools (the `◎` glyph) and
+the `✶` Think, `▤` todo, `➤` turn-trigger and `⤓` context-injection rows
 keep their text glyphs. The option restyles newly rendered rows only.
 
 ## User/Assistant messages
@@ -86,6 +87,19 @@ or font overrides. Terminals use a muted `│` glyph and ordinary line spacing.
 Historical user messages contain only their authored text; `❯` belongs to
 the editable input. Copying and yanking a user message preserves its text
 without carrying the rail, spacing or transcript identity into the destination.
+
+### Context injection rows
+
+Non-human `user/message` records — workspace instructions, runtime context,
+skill catalogs, time context and recall records — are shown as collapsed
+`Context injection · <producer>` fragments in the turn's work details; a
+`session-reference` uses `Context recall · <labels>` instead. The producer
+comes from the durable source: instruction paths, recall labels, the skill
+name, or the source kind. `RET` or click expands the model-facing text.
+Unknown source kinds stay visible by that name, and skill-invocation
+evidence continues to decorate the preceding user message rather than adding
+a second row. Consecutive injection rows stack without blank lines between
+them.
 
 ### Slash gestures in user messages
 

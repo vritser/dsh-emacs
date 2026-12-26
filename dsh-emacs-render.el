@@ -134,8 +134,9 @@ nil for a leaner transcript."
 (defcustom dsh-emacs-render-style 'full
   "Leading icon style for transcript event rows.
 `full' draws each row's own dsh-web icon: the per-tool SVG, the Think
-sparkle, the plan checklist, and the goal and turn-trigger glyphs.  Displays
-without SVG use their text or dot fallbacks.  `simple' replaces every event
+sparkle, the plan checklist, the goal and turn-trigger glyphs, and the
+context-injection outline.  Displays without SVG use their text or dot
+fallbacks.  `simple' replaces every event
 icon with one compact dot in the row's accent color, like pi or Claude Code;
 tool dots follow their pending/success/error/stopped state, while row labels
 and summaries use the muted `dsh-emacs-event-row-face' and status text stays
@@ -624,6 +625,55 @@ glyph carrying that face."
                                 (replace-regexp-in-string
                                  "__C__" color
                                  dsh-emacs-render--turn-trigger-icon-svg-template
+                                 t t)
+                                'svg t :ascent 'center :height 1.0)))))
+            (error glyph))
+        glyph))))
+
+(defconst dsh-emacs-render--context-icon-svg-template
+  (concat
+   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 "
+   "16\" fill=\"none\" stroke-width=\"1\"><path vector-effect=\"no"
+   "n-scaling-stroke\" d=\"M5 2.5H3.5C3.23478 2.5 2.98043 2.60"
+   "536 2.79289 2.79289C2.60536 2.98043 2.5 3.23478 2.5 3.5V"
+   "13.5C2.5 13.7652 2.60536 14.0196 2.79289 14.2071C2.98043"
+   " 14.3946 3.23478 14.5 3.5 14.5H12.5C12.7652 14.5 13.0196"
+   " 14.3946 13.2071 14.2071C13.3946 14.0196 13.5 13.7652 13"
+   ".5 13.5V3.5C13.5 3.23478 13.3946 2.98043 13.2071 2.79289"
+   "C13.0196 2.60536 12.7652 2.5 12.5 2.5H11\" stroke=\"__C__\""
+   "></path><path vector-effect=\"non-scaling-stroke\" d=\"M8 0"
+   ".5V7.5\" stroke=\"__C__\"></path><path vector-effect=\"non-s"
+   "caling-stroke\" d=\"M5.5 5L8 7.5L10.5 5\" stroke=\"__C__\"></"
+   "path><path vector-effect=\"non-scaling-stroke\" d=\"M5.5 11"
+   "H10.5\" stroke=\"__C__\"></path></svg>")
+  "dsh web's ContextInjection outline icon with a \"__C__\" stroke
+placeholder.")
+
+(defun dsh-emacs-render--context-injection-icon ()
+  "Return the context-injection leading glyph as a display string.
+With `dsh-emacs-render-style' `simple' this is one muted dot.
+Otherwise it is dsh web's ContextInjection icon tinted from
+`dsh-emacs-meta-face'; terminal Emacs without SVG falls back to the
+`⤓' glyph carrying that face."
+  (if (eq dsh-emacs-render-style 'simple)
+      (dsh-emacs-render--simple-icon 'dsh-emacs-meta-face)
+    (let ((glyph (propertize "⤓" 'face 'dsh-emacs-meta-face)))
+      (if (and (display-graphic-p)
+               (fboundp 'image-type-available-p)
+               (image-type-available-p 'svg))
+          (condition-case nil
+              (let ((color (dsh-emacs-render--svg-color
+                            (face-foreground 'dsh-emacs-meta-face nil t)
+                            "#8b949e")))
+                (dsh-emacs-render--cached-icon
+                 (list 'context-injection color)
+                 (lambda ()
+                   (propertize glyph
+                               'display
+                               (create-image
+                                (replace-regexp-in-string
+                                 "__C__" color
+                                 dsh-emacs-render--context-icon-svg-template
                                  t t)
                                 'svg t :ascent 'center :height 1.0)))))
             (error glyph))
@@ -2610,12 +2660,50 @@ style.  Adjacent text blocks form a single model-facing notice."
      :create-new t :expanded nil
      :insert-before (dsh-emacs-render--input-insert-point))))
 
+(defun dsh-emacs-render--context-injection-block (event message)
+  "Insert a folded row for the context injection MESSAGE from EVENT.
+A non-human user message can carry workspace instructions, runtime
+snapshots, skill catalogs or time context.  Naming that producer and
+leaving the body behind a disclosure matches the Web Context injection
+row.  A session reference is named Context recall; a skill invocation
+keeps decorating the preceding user message instead of adding a row."
+  (let* ((kind (dsh-protocol-message-source-kind message))
+         (title (if (equal kind "session-reference")
+                    "Context recall"
+                  "Context injection"))
+         (producer (dsh-protocol-message-source-label message))
+         (time (dsh-emacs-render--event-time event))
+         (text (dsh-emacs-render--text-from-content
+                (dsh-protocol-message-content message)))
+         (body (unless (string-empty-p text) text)))
+    (dsh-emacs-ui-update-fragment
+     (dsh-emacs-ui-make-fragment
+      :namespace-id (dsh-emacs-render--make-namespace)
+      :block-id (format "context-%s"
+                        (dsh-emacs-render--make-block-id event))
+      :label-left (concat (dsh-emacs-render--context-injection-icon) " "
+                          (propertize
+                           (if producer
+                               (format "%s · %s" title producer)
+                             title)
+                           'face (dsh-emacs-render--row-label-face
+                                  'dsh-emacs-meta-face)))
+      :label-right (and time
+                        (propertize time 'face 'dsh-emacs-timestamp-face))
+      :body body
+      :style 'minimal
+      :status 'context-injection
+      :non-foldable (null body))
+     :create-new t :expanded nil
+     :insert-before (dsh-emacs-render--input-insert-point))))
+
 (defun dsh-emacs-render-user-message (event &optional references)
   "Apply one canonical user message from EVENT, returning its sequence.
 Confirm the existing echo by request ID or insert the author's block with
 any session REFERENCES.  A goal or waking notice opens a visible turn.
-Other injections stay hidden but a skill invocation decorates the preceding
-message even when the skill catalog has not loaded."
+Other context injections become collapsed rows named by their durable
+producer; a skill invocation decorates the preceding message even when
+the skill catalog has not loaded."
   (let* ((message (dsh-protocol-message--from-alist event))
          (kind (dsh-protocol-message-source-kind message))
          (id (dsh-protocol-message-request-id message))
@@ -2649,7 +2737,9 @@ message even when the skill catalog has not loaded."
       (setf (plist-get dsh-emacs-render--turn :painted) t))
      ((equal kind "skill-invocation")
       (when-let* ((name (dsh-protocol-message-source-name message)))
-        (dsh-emacs-render--decorate-last-user-gesture name))))
+        (dsh-emacs-render--decorate-last-user-gesture name)))
+     (t
+      (dsh-emacs-render--context-injection-block event message)))
     ;; Even a hidden injection or a confirmed echo spends its claim slot.
     (when (and turn-start (> (plist-get dsh-emacs-render--turn :slots) 0))
       (cl-decf (plist-get dsh-emacs-render--turn :slots))))

@@ -183,11 +183,12 @@ The most commonly used options, straight in your config:
 
 `dsh-emacs-render-style` chooses what leads each transcript event row.
 `full` (the default) draws dsh-web's own SVG icons: per-tool variant icons,
-the Think sparkle, todo checklist, goal dartboard and turn-trigger paper
-plane. On non-graphical frames and in Emacs builds without SVG support there is
-no emoji fallback: ordinary tool rows use one dot in the tool accent, while
-goal tools and the Think, todo and turn-trigger rows keep their `◎`, `✶`, `▤`
-and `➤` text glyphs.
+the Think sparkle, todo checklist, goal dartboard, turn-trigger paper plane
+and context-injection outline. On non-graphical frames and in Emacs builds
+without SVG support there is no emoji fallback: ordinary tool rows use one
+dot in the tool accent, while goal tools and the Think, todo, turn-trigger and
+context-injection rows keep their `◎`, `✶`, `▤`, `➤` and `⤓` text
+glyphs.
 
 - `simple` leads every event row with one dot and mutes the rest of the row:
   titles and summaries use `dsh-emacs-event-row-face` (readable grey; labels
@@ -198,7 +199,8 @@ and `➤` text glyphs.
   `dsh-emacs-tool-stopped-face` stopped); the live Think dot uses
   `dsh-emacs-thinking-face` and the completed fragment's dot joins the muted
   row (its title text is muted too); todo `dsh-emacs-tool-icon-face`, goal
-  `dsh-emacs-composer-goal-face`, and turn-trigger `dsh-emacs-meta-face`.
+  `dsh-emacs-composer-goal-face`, and turn-trigger and context-injection
+  `dsh-emacs-meta-face`.
 - The option restyles newly rendered rows only; reopen a session or wait for
   new rows to update an existing transcript. The `⏸ interrupted` body line and
   execution-status dots are unchanged; `simple` renders the interrupted tool
