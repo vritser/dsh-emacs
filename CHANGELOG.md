@@ -15,6 +15,11 @@ minor) and stay undated until the release is cut.
   paired results and a regression verdict using Emacs alone.
   (rationale: [postmortem/226](postmortem/226-offline-performance-replay.md))
 
+- **Compare Motion Line performance in GUI Emacs.** The benchmark can
+  capture the client and engine together, then compare animation timing,
+  typing latency, CPU time and redisplay counts.
+  (rationale: [postmortem/231](postmortem/231-motion-line-replay.md))
+
 ### Changed
 
 - **Avoid unnecessary session list refreshes.** Chat-only updates such as

@@ -5,6 +5,7 @@
 ;;   replay [SOURCE]          one checked sample
 ;;   baseline DIR [SOURCE]    freeze sources and a sample in a new DIR
 ;;   compare DIR [SOURCE]     remeasure DIR against SOURCE in fresh processes
+;; Prefix COMMAND with "motion ENGINE-DIR" to use the graphical replay.
 ;; stdout is JSON.  Exit 0 pass, 1 regression, 2 invalid run, 3 inconclusive.
 
 (require 'cl-lib)
@@ -15,10 +16,20 @@
 (defconst dsh-bench--worker
   (expand-file-name "dsh-replay.el" (file-name-directory dsh-bench--driver)))
 
+(defvar dsh-bench--motion-dir nil
+  "Directory containing motion-line.el for a graphical replay.")
+
 (defconst dsh-bench--scenarios
-  '((control renders) (hidden renders) (snapshot)
-    (split pauses deferred) (stream pauses deferred))
-  "Each scenario's additional work counters, all lower is better.")
+  '((control ms cpu-ms conses renders) (hidden ms cpu-ms conses renders)
+    (snapshot ms cpu-ms conses) (split ms cpu-ms conses pauses deferred)
+    (stream ms cpu-ms conses pauses deferred))
+  "Offline metrics to compare, all lower is better.")
+
+(defconst dsh-bench--motion-scenarios
+  '((animation cpu-ms redisplays gap-p95-ms)
+    (typing cpu-ms redisplays gap-p95-ms key-p95-ms)
+    (background cpu-ms redisplays))
+  "GUI metrics to compare, all lower is better.")
 
 (defconst dsh-bench--order '(ab ba ba ab ab ba)
   "Run both sides once per pair, balancing who starts.")
@@ -37,15 +48,18 @@
     files "\n")))
 
 (defun dsh-bench--snapshot (source target)
-  "Copy only package sources from SOURCE into a fresh TARGET and hash them."
+  "Copy the selected package sources into a fresh TARGET and hash them."
   (unless (file-regular-p (expand-file-name "dsh-emacs.el" source))
     (error "No dsh-emacs.el in %s" source))
   (make-directory target)
-  (dsh-bench--digest
-   (cl-loop for name in (directory-files source nil "\\`dsh-emacs.*\\.el\\'")
-            for file = (expand-file-name name target)
-            do (copy-file (expand-file-name name source) file)
-            collect file)))
+  (let ((files (directory-files source t "\\`dsh-emacs.*\\.el\\'")))
+    (when dsh-bench--motion-dir
+      (push (expand-file-name "motion-line.el" dsh-bench--motion-dir) files))
+    (dsh-bench--digest
+     (cl-loop for file in files
+              for dest = (expand-file-name (file-name-nondirectory file) target)
+              do (copy-file file dest)
+              collect dest))))
 
 (defun dsh-bench--read-json ()
   "Read exactly one JSON object from the current buffer."
@@ -62,24 +76,53 @@
   "Reject incomplete or nonsensical SAMPLE data before comparison."
   (unless (alist-get 'environment sample)
     (error "Missing replay environment"))
-  (pcase-dolist (`(,scenario . ,counters) dsh-bench--scenarios)
-    (dolist (metric (append '(ms cpu-ms conses gcs gc-ms) counters))
+  (pcase-dolist (`(,scenario . ,metrics) dsh-bench--scenarios)
+    (dolist (metric (append metrics (unless dsh-bench--motion-dir '(gcs gc-ms))))
       (let ((value (alist-get metric (alist-get scenario sample))))
-        (unless (if (memq metric '(ms cpu-ms gc-ms))
+        (unless (if (memq metric '(ms cpu-ms gc-ms gap-p95-ms key-p95-ms))
                     (and (numberp value) (<= 0 value) (< value 1.0e+INF))
                   (wholenump value))
           (error "Invalid %s/%s value %S" scenario metric value)))))
   sample)
+
+(defun dsh-bench--gui-process (emacs dir)
+  "Run a bounded graphical EMACS against DIR and read its result file.
+GUI builds need not send their output to the parent's pipe."
+  (let* ((process-environment (copy-sequence process-environment))
+         (out (make-temp-file (expand-file-name "motion-" dir)))
+         (deadline (+ (float-time) 30))
+         process)
+    (unwind-protect
+        (progn
+          (setenv "DSH_BENCH_RESULT" out)
+          (setq process
+                (make-process :name "dsh-motion-benchmark" :noquery t
+                              :connection-type 'pipe :buffer (current-buffer)
+                              :sentinel #'ignore
+                              :command (list emacs "-Q" "--no-splash" "-L" dir
+                                             "-l" dsh-bench--worker
+                                             "-f" "dsh-bench-motion-replay")))
+          (while (process-live-p process)
+            (when (> (float-time) deadline)
+              (error "GUI replay timed out in %s: %s" dir (buffer-string)))
+            (accept-process-output process 0.1))
+          (when (> (file-attribute-size (file-attributes out)) 0)
+            (erase-buffer)
+            (insert-file-contents out))
+          (process-exit-status process))
+      (when (process-live-p process) (delete-process process))
+      (delete-file out))))
 
 (defun dsh-bench--sample (dir)
   "Run the same replay script against only DIR in a new Emacs."
   (with-temp-buffer
     (let* ((default-directory (file-name-as-directory dir))
            (coding-system-for-read 'utf-8-unix)
-           (status (call-process
-                    (expand-file-name invocation-name invocation-directory)
-                    nil t nil "-Q" "--batch" "-L" dir
-                    "-l" dsh-bench--worker "-f" "dsh-bench-replay")))
+           (emacs (expand-file-name invocation-name invocation-directory))
+           (status (if dsh-bench--motion-dir
+                       (dsh-bench--gui-process emacs dir)
+                     (call-process emacs nil t nil "-Q" "--batch" "-L" dir
+                                   "-l" dsh-bench--worker "-f" "dsh-bench-replay"))))
       (unless (equal status 0)
         (error "Replay in %s exited %s\n%s" dir status (buffer-string)))
       (condition-case err
@@ -101,6 +144,11 @@ Two to four slower pairs warrant investigation, even on a faster median."
     (error "Incomplete %s comparison" metric))
   (pcase-let* ((`(,relative ,floor)
                 (pcase metric
+                  ('redisplays '(0.15 4))
+                  ('gap-p95-ms '(0.20 12))
+                  ('key-p95-ms '(0.30 8))
+                  ((guard (and dsh-bench--motion-dir (eq metric 'cpu-ms)))
+                   '(0.20 12))
                   ((or 'ms 'cpu-ms) '(0.20 1.0))
                   ('conses '(0.10 1000))
                   (_ '(0 0))))
@@ -134,8 +182,8 @@ Two to four slower pairs warrant investigation, even on a faster median."
                 (b . ,(if ab second first)))
               pairs)))
     (setq pairs (nreverse pairs))
-    (pcase-dolist (`(,scenario . ,counters) dsh-bench--scenarios)
-      (dolist (metric (append '(ms cpu-ms conses) counters))
+    (pcase-dolist (`(,scenario . ,metrics) dsh-bench--scenarios)
+      (dolist (metric metrics)
         (let* ((values
                 (lambda (side)
                   (cl-loop for pair in pairs
@@ -155,7 +203,15 @@ Two to four slower pairs warrant investigation, even on a faster median."
 
 (defun dsh-bench--run (command source dir)
   "Run COMMAND on SOURCE, using DIR for baseline storage when applicable."
-  (let* ((work (make-temp-file "dsh-bench-" t))
+  (let* ((dsh-bench--worker
+          (if dsh-bench--motion-dir
+              (expand-file-name "dsh-motion-replay.el"
+                                (file-name-directory dsh-bench--driver))
+            dsh-bench--worker))
+         (dsh-bench--scenarios (if dsh-bench--motion-dir
+                                   dsh-bench--motion-scenarios
+                                 dsh-bench--scenarios))
+         (work (make-temp-file "dsh-bench-" t))
          (a (expand-file-name "a" work))
          (b (expand-file-name "b" work))
          (record (when dir (expand-file-name "baseline.json" dir)))
@@ -165,6 +221,8 @@ Two to four slower pairs warrant investigation, even on a faster median."
                                                dsh-bench--worker)))
                (hash (dsh-bench--snapshot source b))
                (info `((suite . ,suite) (source . ,source) (sha256 . ,hash)
+                       ,@(when dsh-bench--motion-dir
+                           `((motion-line . ,(expand-file-name dsh-bench--motion-dir))))
                        (utc . ,(format-time-string "%FT%TZ" nil t)))))
           (pcase command
             ("compare"
@@ -172,7 +230,9 @@ Two to four slower pairs warrant investigation, even on a faster median."
                              (insert-file-contents record)
                              (dsh-bench--read-json)))
                     (sample (dsh-bench--check (alist-get 'sample saved)))
-                    (base (dsh-bench--snapshot frozen a)))
+                    (base (let ((dsh-bench--motion-dir
+                                 (and dsh-bench--motion-dir frozen)))
+                            (dsh-bench--snapshot frozen a))))
                (unless (equal suite (alist-get 'suite saved))
                  (error "Benchmark scripts have changed since capture"))
                (unless (equal base (alist-get 'sha256 saved))
@@ -194,7 +254,10 @@ Two to four slower pairs warrant investigation, even on a faster median."
 (defun dsh-bench-batch ()
   "Run the offline benchmark CLI and exit with the comparison status."
   (let* ((args (prog1 command-line-args-left (setq command-line-args-left nil)))
-         (command (progn (when (equal (car args) "--") (pop args)) (pop args)))
+         (_separator (when (equal (car args) "--") (pop args)))
+         (dsh-bench--motion-dir
+          (when (equal (car args) "motion") (pop args) (pop args)))
+         (command (pop args))
          (dir (unless (equal command "replay") (pop args)))
          (root (expand-file-name ".." (file-name-directory dsh-bench--driver))))
     (condition-case err
@@ -202,7 +265,7 @@ Two to four slower pairs warrant investigation, even on a faster median."
           (unless (and (or (equal command "replay")
                            (and dir (member command '("baseline" "compare"))))
                        (<= (length args) 1))
-            (error "Expected replay [SOURCE] or baseline|compare DIR [SOURCE]"))
+              (error "Expected [motion ENGINE] replay or baseline|compare DIR, then optional SOURCE"))
           (let* ((result (dsh-bench--run command
                                          (expand-file-name (or (car args) root))
                                          (and dir (expand-file-name dir))))

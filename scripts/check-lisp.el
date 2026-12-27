@@ -53,7 +53,7 @@
      "extensions/dsh-emacs-switch.el"
      "test/dsh-switch-e2e.el" "test/dsh-test.el" "test/dsh-e2e.el" "test/dsh-gui.el"
      "test/check-lisp-test.el" "scripts/render-report.el"
-     "scripts/dsh-benchmark.el" "scripts/dsh-replay.el"
+     "scripts/dsh-benchmark.el" "scripts/dsh-replay.el" "scripts/dsh-motion-replay.el"
      "scripts/check-lisp.el" "scripts/check-coverage.el")
    (mapcar (lambda (file) (concat "test/" file))
            (directory-files

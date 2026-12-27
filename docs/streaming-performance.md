@@ -45,24 +45,71 @@ pipe after seeding the handshake and attempt. They exercise parsing,
 JSON decoding, ordered dispatch and rendering. Read resumes, dispatch
 continuations and pending writes run immediately. Text scenarios check the
 exact reply, draft, revision, next index, durable cursor and pending work.
-The probe measures synchronous cost. It excludes network waits, timer
-delays, input latency, window layout and animation. Verify those separately
-in a foreground GUI. A reduction in deferred writes alone does not establish
-a reduction in elapsed time.
+The default probe measures synchronous cost. It excludes network waits,
+timer delays, input latency, window layout and animation. A reduction in
+deferred writes alone does not establish a reduction in elapsed time.
+
+### Motion Line GUI replay
+
+Use a graphical Emacs with GIF support. Supply the directory containing
+`motion-line.el` before the command. The GUI profile freezes the engine
+alongside the client, so either or both can change between A and B.
+Use a new baseline when the driver or the selected worker changes.
+
+```sh
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- motion ../motion-line replay
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- motion ../motion-line baseline /tmp/motion-before
+# Run before editing for A/A and after editing for A/B.
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- motion ../motion-line compare /tmp/motion-before > /tmp/motion-result.json
+```
+
+The batch driver opens a fresh graphical Emacs for each observation.
+Allow about two minutes for twelve sequential windows. Leave their focus
+and dimensions alone. The [GUI worker](../scripts/dsh-motion-replay.el)
+checks visibility and records focus. A focus change during observed
+redisplay or different environments across runs invalidate the comparison.
+An unfocused window can still be visible. Check `environment.focus` before
+interpreting the result as foreground performance.
+
+| Phase | Measured workload |
+|---|---|
+| `animation` | 3.1 s of the running caption and whale in a visible chat |
+| `typing` | 3.1 s including 50 timed assistant deltas and 28 scheduled self-inserts |
+| `background` | 1.5 s with an unrelated buffer displayed and the running chat hidden |
+
+The worker checks the exact draft, reply, next index and progress of
+the animation after restoring the chat. It counts window redisplay hooks
+and reads changed GIF indices in the native mode line. Frame gaps cover
+increasing indices 8–45 to exclude the static ends of the loop. Key
+latency runs from the scheduled deadline through the command loop to
+`post-command-hook`. Both use nearest-rank P95 and retain individual
+observations. The measurements exclude hardware input, physical frame
+presentation, network transport and third-party mode-line layouts.
+
+GUI tolerances use the larger of a relative and an absolute allowance.
+The same paired verdict and exit rules below apply.
+
+| Metric | Relative | Absolute |
+|---|---:|---:|
+| `cpu-ms` | 20% | 12 ms |
+| `redisplays` | 15% | 4 calls |
+| `gap-p95-ms` | 20% | 12 ms |
+| `key-p95-ms` | 30% | 8 ms |
 
 ### Reading the result
 
 Standard output is JSON. Compare prints a short table on standard error.
-Each sample records elapsed and process run time in ms, allocated cons
-cells, collections and GC time. Setup and the pre-sample GC are excluded.
+Each default offline sample records elapsed and process run time in ms,
+allocated cons cells, collections and GC time. Setup and the pre-sample GC
+are excluded.
 GC during replay is included. On platforms without process run time,
 Emacs may return wall time for `get-internal-run-time`.
 
 The `pairs` array preserves each observation and its order. Each `metrics`
 row gives both medians, the median of paired B − A differences (`delta`),
-counts beyond tolerance in either direction and a verdict. The gate uses
-the following per-pair tolerances. They are screening defaults for these
-fixtures, not interactive latency targets.
+counts beyond tolerance in either direction and a verdict. The default
+offline workloads use the following per-pair tolerances. They are screening
+defaults for these fixtures.
 
 | Metric | Allowed absolute difference |
 |---|---|

@@ -6,7 +6,71 @@
   (let ((load-path (cons (expand-file-name "scripts" dsh-emacs-test-root)
                          load-path)))
     (require 'dsh-benchmark)
+    (require 'dsh-motion-replay)
     (require 'dsh-replay)))
+
+(ert-deftest dsh-emacs-test-benchmark-motion-samples ()
+  :tags '(dsh-unit)
+  ;; Count gaps between moving frames only, excluding the wrap and holds.
+  (should (equal (dsh-bench--moving-gaps
+                  '((7 . 0) (8 . 1) (10 . 3) (45 . 7) (54 . 8)
+                    (8 . 9) (9 . 10)))
+                 '(2000 4000 1000)))
+  (should (= 19 (dsh-bench--p95 (number-sequence 1 20))))
+  (let ((dsh-bench--motion-dir "engine")
+        (dsh-bench--scenarios dsh-bench--motion-scenarios))
+    (should-error
+     (dsh-bench--check '((environment (gui . "ns"))
+                         (animation (cpu-ms . 1) (redisplays . 2)
+                                    (gap-p95-ms . 60))
+                         (typing (cpu-ms . 1) (redisplays . 2)
+                                 (gap-p95-ms . 70))
+                         (background (cpu-ms . 1) (redisplays . 2)))))
+    (pcase-dolist (`(,metric ,base ,limit)
+                   '((key-p95-ms 10 18) (gap-p95-ms 80 96)
+                     (redisplays 100 115) (cpu-ms 1 13)))
+      (let ((a (make-list 6 base)))
+        (should (equal "stable" (alist-get 'verdict
+                                           (dsh-bench--judge
+                                            metric a (make-list 6 limit)))))
+        (should (equal "regression" (alist-get 'verdict
+                                               (dsh-bench--judge
+                                                metric a (make-list 6 (1+ limit))))))))))
+
+(ert-deftest dsh-emacs-test-benchmark-freezes-motion-line-on-both-sides ()
+  :tags '(dsh-unit)
+  (let* ((root (make-temp-file "dsh-motion-test-" t))
+         (dir (expand-file-name "base" root))
+         (engine (expand-file-name "motion-line.el" root))
+         (dsh-bench--motion-dir root)
+         seen)
+    (unwind-protect
+        (cl-letf (((symbol-function 'dsh-bench--gui-process)
+                   (lambda (_emacs source)
+                     (push (with-temp-buffer
+                             (insert-file-contents (expand-file-name
+                                                    "motion-line.el" source))
+                             (buffer-string)) seen)
+                     (insert (json-encode
+                              (cons '(environment (gui . "test"))
+                                    (cl-loop for (phase . metrics)
+                                             in dsh-bench--motion-scenarios
+                                             collect (cons phase
+                                                           (cl-loop for m in metrics
+                                                                    collect (cons m 1)))))))
+                     0)))
+          (with-temp-file (expand-file-name "dsh-emacs.el" root) (insert "; DSH"))
+          (with-temp-file engine (insert "a"))
+          (dsh-bench--run "baseline" root dir)
+          (with-temp-file engine (insert "b"))
+          (should (equal "pass" (alist-get 'verdict
+                                           (dsh-bench--run "compare" root dir))))
+          (should (equal "aabbabaababba" (apply #'concat (reverse seen))))
+          (with-temp-file (expand-file-name "source/motion-line.el" dir)
+            (insert "modified"))
+          (should-error (dsh-bench--run "compare" root dir))
+          (should (= 13 (length seen))))
+      (delete-directory root t))))
 
 (ert-deftest dsh-emacs-test-benchmark-paired-thresholds ()
   :tags '(dsh-unit)
@@ -34,7 +98,7 @@
 
 (ert-deftest dsh-emacs-test-benchmark-comparison-keeps-sides-and-worst-result ()
   :tags '(dsh-unit)
-  (let* ((dsh-bench--scenarios '((hidden renders)))
+  (let* ((dsh-bench--scenarios '((hidden ms cpu-ms conses renders)))
          (env '((emacs . "test")))
          (fast `((environment . ,env)
                  (hidden (ms . 1) (cpu-ms . 1) (conses . 1) (renders . 2))))
