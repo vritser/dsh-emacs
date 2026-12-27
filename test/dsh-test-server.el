@@ -1279,6 +1279,17 @@
     (ert-info ((format "%s" "list-sessions-fetches-when-alive-with-auto-start-nil"))
       (should fetched))))
 
+(ert-deftest dsh-emacs-test-server-list-remote-never-launches-local-cli ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-base-url "https://remote.example:8080")
+        (dsh-emacs--server-process nil)
+        (dsh-emacs-server-auto-start t))
+    (cl-letf (((symbol-function 'dsh-emacs--server-alive-p) #'ignore)
+              ((symbol-function 'dsh-emacs--server-bin)
+               (lambda () (ert-fail "Attempt to start a local server"))))
+      (should-error (call-interactively #'dsh-emacs-list-sessions)
+                    :type 'user-error))))
+
 (ert-deftest dsh-emacs-test-server-list-refresh-recovers-rejected-cookie ()
   :tags '(dsh-unit)
   (dolist (case '(refresh valid-token missing explicit cancelled twice

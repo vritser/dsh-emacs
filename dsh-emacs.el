@@ -485,7 +485,7 @@ GENERATION and BASE capture the startup that this poll belongs to."
   "Fetch the session list and refresh workspaces.
 Interactively, RETRY-AUTH allows one retry after a rejected login and
 accepts a different service's launch URL at the authentication prompt.
-With `dsh-emacs-server-auto-start' nil this never starts or installs a
+For a remote URL or with `dsh-emacs-server-auto-start' nil, never start a
 server: an unreachable server signals a `user-error' with startup
 instructions instead.  A managed process already being started by the
 user is still awaited; an explicit `dsh-emacs-server-start' is
@@ -499,7 +499,8 @@ unaffected."
         (if (consp auth)
             (dsh-emacs--list-switch-server auth list-generation)
           (dsh-emacs-list-sessions--fetch retry-auth))))
-     ((or (dsh-emacs--server-managed-p) dsh-emacs-server-auto-start)
+     ((or (dsh-emacs--server-managed-p)
+          (and dsh-emacs-server-auto-start (dsh-emacs--server-local-host-p)))
       ;; Launch in the background and poll within the blocking start's
       ;; grace period.  The service may have become ready since the probe.
       (if (dsh-emacs-server-start)
