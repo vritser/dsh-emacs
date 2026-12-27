@@ -164,8 +164,8 @@ UTF-8 otherwise."
 Use nil for null, `:json-false' for false, t for true, alists or hash
 tables for objects and vectors for arrays.  Use native `json-serialize'
 when available, with json.el's encoder as fallback for builds without
-native JSON.  Native output is unibyte UTF-8 JSON text.  Errors propagate
-to callers."
+native JSON.  The result may be multibyte text or unibyte UTF-8 bytes.
+Errors propagate to callers."
   (if (and dsh-protocol--native-json-p (fboundp 'json-serialize))
       (json-serialize value :null-object nil :false-object :json-false)
     (let ((json-null nil)

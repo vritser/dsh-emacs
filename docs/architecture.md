@@ -840,11 +840,12 @@ octet-stream bodies are not RPC/mux JSON and retain their existing owners.
 
 `dsh-protocol-rpc-request-json` and the mux open/cancel encoders own outgoing
 envelopes. `dsh-protocol-write-json` fixes null/false sentinels and compact
-formatting independently of user json.el settings. It intentionally uses the
-Lisp encoder: existing opaque question answers include list arrays that native
-`json-serialize` does not accept. Empty argument objects use hash tables; vector
-arrays, nil/null, t/true and `:json-false`/false retain their wire meaning.
-Transport still owns request/stream id generation, UTF-8 encoding and framing.
+formatting independently of user json.el settings. It uses `json-serialize`
+when available and falls back to `json-encode`. Empty argument objects use
+hash tables. Vector arrays, nil/null, t/true and `:json-false`/false retain
+their wire meaning. The transport generates request and stream IDs and
+frames messages. It encodes multibyte JSON text as UTF-8 and sends
+unibyte UTF-8 output directly.
 See [140](../postmortem/140-outbound-request-encoders.md).
 
 dsh server responses arrive as decoded JSON alists (arrays as vectors). Their
