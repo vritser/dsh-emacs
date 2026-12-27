@@ -55,6 +55,12 @@ minor) and stay undated until the release is cut.
 
 - **Remove default `C-c C-g` binding for goal actions.** `C-c C-g` is no
   longer bound in `dsh-emacs-mode-map` so `C-g` preserves Emacs's default
+- **Keep an approval reauthentication from restarting the server.** A live
+  core event socket proves the server is reachable, so a transient probe
+  miss during reconnect does not launch another server, reset the auth
+  cookie, and reopen the forbidden-approval loop.
+  (rationale: [postmortem/230](postmortem/230-stale-event-peer-reconnect.md))
+
   `keyboard-quit` behavior after `C-c`. Goal actions remain available via
   inline Goal Row buttons, `M-x dsh-emacs-goal-*`, or by binding the
   optional `dsh-emacs-goal-map` prefix in your configuration.

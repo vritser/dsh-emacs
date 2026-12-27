@@ -45,6 +45,19 @@ message is `dsh: event connection expired; reconnecting`.  The same
 rebound applies when the server first reports the peer mismatch at submit
 time.  No protocol or public interface changes.
 
+## Follow-up: a live socket must beat the probe
+
+The first version still looped in a real approval test.  After the
+forbidden reply the stream reconnected, and the session-list callback
+then called `dsh-emacs-list-workspaces' → `dsh-emacs-server-ensure'.
+The alive cache had expired, so the HTTP probe returned nil once; the
+ensuing `dsh-emacs-server-start' reset the cookie and minted yet another
+login Peer.  The next answer was forbidden again.
+
+A connected core event socket now proves reachability before the probe,
+so reconnecting cannot restart the server or rotate the login identity.
+The new unit test pins this precedence.
+
 ## Known limitations
 
 The reconnect relies on the existing cookie transaction and the configured

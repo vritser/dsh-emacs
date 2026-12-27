@@ -160,6 +160,8 @@ cannot start requests or readiness work on behalf of a newer attempt.")
 (defvar dsh-emacs-events--host-process)
 (declare-function dsh-emacs-events--host-retire-stale-peer
                   "dsh-emacs-events" ())
+(declare-function dsh-emacs-events-host-connected-p
+                  "dsh-emacs-events" ())
 
 (define-error 'dsh-emacs-session-state-unavailable
               "Session directory is unavailable" 'user-error)
@@ -443,21 +445,29 @@ The token exchange waits up to three seconds for complete headers."
 
 (defun dsh-emacs--server-alive-p ()
   "Return non-nil when the dsh server answers at the base URL.
-Cached for `dsh-emacs--server-alive-ttl' seconds, so repeated guard calls
-in one command chain do not re-probe."
+A live core event socket proves reachability without another probe; a
+transient probe miss during reconnect must not look like a dead server
+and reset its authentication cookie.  Otherwise the result is cached for
+`dsh-emacs--server-alive-ttl' seconds, so repeated guard calls in one
+command chain do not re-probe."
   (let ((generation dsh-emacs--server-generation)
         (now (float-time))
         (base (dsh-emacs--server-base-url)))
-    (if (and dsh-emacs--server-alive-check
-             (equal base (car dsh-emacs--server-alive-check))
-             (<= (- now (nth 2 dsh-emacs--server-alive-check))
-                 dsh-emacs--server-alive-ttl))
-        (cadr dsh-emacs--server-alive-check)
-      (let ((alive (dsh-emacs--server-probe)))
-        (unless (dsh-emacs--server-startup-current-p generation base)
-          (user-error "Server startup cancelled or endpoint changed during probe"))
-        (setq dsh-emacs--server-alive-check (list base alive now))
-        alive))))
+    ;; A reconnect's session-list callback calls server-ensure.  The socket
+    ;; already proves reachability; a transiently failing HTTP probe here
+    ;; would start the server again and reset its auth cookie.
+    (if (dsh-emacs-events-host-connected-p)
+        t
+      (if (and dsh-emacs--server-alive-check
+               (equal base (car dsh-emacs--server-alive-check))
+               (<= (- now (nth 2 dsh-emacs--server-alive-check))
+                   dsh-emacs--server-alive-ttl))
+          (cadr dsh-emacs--server-alive-check)
+        (let ((alive (dsh-emacs--server-probe)))
+          (unless (dsh-emacs--server-startup-current-p generation base)
+            (user-error "Server startup cancelled or endpoint changed during probe"))
+          (setq dsh-emacs--server-alive-check (list base alive now))
+          alive)))))
 
 (defun dsh-emacs--server-startup-current-p (generation base)
   "Whether a process startup still owns GENERATION and BASE.
