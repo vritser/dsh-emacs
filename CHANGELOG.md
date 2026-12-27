@@ -35,6 +35,11 @@ minor) and stay undated until the release is cut.
   50 ms waits while a large frame arrives in pieces.
   (rationale: [postmortem/229](postmortem/229-frame-read-pacing.md))
 
+- **Skip unchanged whale animation frames.** With a compatible Motion Line,
+  the running indicator waits through static frames while keeping elapsed
+  time and step counters current. Older engines keep their usual timing.
+  (rationale: [postmortem/232](postmortem/232-running-caption-holds.md))
+
 ### Fixed
 
 - **Recover approvals after cookie reauthentication.** When a 401 mints a

@@ -169,8 +169,8 @@ misc-info, and all other existing content are preserved:
 - **Whale-tail animation**: the web animation replaces the old filled progress
   bar. `motion-line` owns one shared timer and independent playback slots
   for all chat buffers. Repeated running snapshots do not reset the loop.
-  Playback controls in another buffer keep the pending tick's deadline, so
-  repeated starts or cleanup cannot starve a running tail.
+  Starting another animation can bring a pending update forward. Repeated
+  starts or cleanup never postpone a running tail.
 - Opening an already-running session seeds the indicator from that session's
   cached host status, including after restarting Emacs when `turn/start` is
   outside the retained history window. The elapsed clock starts at local open.
@@ -395,12 +395,21 @@ usage accumulator and does not estimate cost.
 
 ## Animation backend boundary
 
-All `motion-line` access goes through the public
-`dsh-emacs-modeline-animation-*` facade in `dsh-emacs-modeline.el`.  The whale
-and the subagent pulse ask that facade to play, stop, query playback or return
-the cached animated text; `dsh-emacs-subagent.el` no longer calls
-`motion-line` directly.  Rendering still falls back to static text and colors
-when the backend is absent.
+`dsh-emacs-modeline.el` owns the optional Motion Line integration. The
+whale and subagent pulse use `dsh-emacs-modeline-animation-*` for playback.
+The client leaves `motion-line-interval` unchanged. With an engine that
+schedules absolute deadlines, rendering time counts toward each interval.
+After a stall the engine samples once and skips missed deadlines.
+
+When `motion-line-hold` is available, the whale renderer can skip identical
+frames while the highlight is outside the caption. In terminals the dots
+change once a second. The activity and step clocks limit both waits.
+Another animation can require an earlier update.
+
+With window-aware scheduling and default visibility, a hidden chat needs
+no timer for its looping animation. Playback catches up when visible.
+Older engines keep their normal timer. Without Motion Line the indicator
+stays static.
 
 ## Testing the optional animation integration
 

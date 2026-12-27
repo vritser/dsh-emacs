@@ -54,11 +54,11 @@
 (declare-function motion-line-clip "motion-line" (duration renderer))
 (declare-function motion-line-stop "motion-line" (slot))
 (declare-function motion-line-string "motion-line" (slot))
+(declare-function motion-line-hold "motion-line" (seconds))
 (defvar motion-line-redisplay-function)
 
-;; Public animation facade: the only place this package touches motion-line.
-;; Presentation code asks these helpers instead of featurep/playing checks, so
-;; another backend (or no animation at all) changes one layer.
+;; Playback controls for the whale and subagent indicator.  The whale's
+;; renderer can also give Motion Line a hint about static frames.
 (defun dsh-emacs-modeline-animation-available-p ()
   "Whether the optional motion-line animation engine is installed."
   (featurep 'motion-line))
@@ -1576,8 +1576,9 @@ caption and clock while preserving the enclosing turn's running interval."
                               'face face))
          (start (if compacting dsh-emacs--modeline-compaction-start
                   dsh-emacs--modeline-run-start))
-         (elapsed (max 0 (floor (- (float-time)
-                                   (or start (float-time))))))
+         (now (float-time))
+         (age (max 0 (- now (or start now))))
+         (elapsed (floor age))
          (duration (if (< elapsed 60) (format "%ds" elapsed)
                      (format "%dm%02ds" (/ elapsed 60) (% elapsed 60)))))
     (when (display-graphic-p)
@@ -1602,6 +1603,18 @@ caption and clock while preserving the enclosing turn's running interval."
                                        base peak)
                                       '(2))))
                  caption)))))))
+    ;; At both ends of the loop the caption sweep is outside the text
+    ;; and the GIF masks are identical.  Terminal dots change once a second.
+    (when-let* (((fboundp 'motion-line-hold))
+                (until (cond ((not (display-graphic-p)) (1+ (floor phase)))
+                             ((< phase 0.15) 0.15)
+                             ((>= phase 2.65) 3.0))))
+      (let ((step (and dsh-emacs--ml-busy dsh-emacs-modeline-show-step
+                       (not (plist-get dsh-emacs--modeline-step :end))
+                       (plist-get dsh-emacs--modeline-step :start))))
+        (motion-line-hold
+         (min (- until phase) (- (1+ elapsed) age)
+              (if (numberp step) (- 1 (mod (- now step) 1)) 1)))))
     (concat (dsh-emacs-modeline--running-frame phase) " " caption
             (propertize (concat " · " duration)
                         'face face))))

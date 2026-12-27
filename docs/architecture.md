@@ -1758,6 +1758,9 @@ its status-details map. Doom consumes the same combined output in its existing
 major-mode slot, with its separate static logo unchanged. Without Motion
 Line, the native DSH label remains plain and the activity caption has no clock.
 The modeline sets a buffer-local redisplay callback to preserve batching.
+It can signal static frames through the optional `motion-line-hold` API.
+The engine owns timer scheduling and hidden-window handling. The caption
+limits a hold to the next mask, highlight or clock change.
 See [095](../postmortem/095-running-status.md) and
 [096](../postmortem/096-standalone-motion-line.md).
 The same cached output includes the English Deep diving caption and its
