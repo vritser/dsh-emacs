@@ -163,7 +163,9 @@ Follow [AGENTS.md](AGENTS.md), keep changes focused, and run
 current stable). Optional
 [GUI tests](docs/architecture.md#gui-display-regression-tests) and
 [real-server tests](docs/architecture.md#real-server-e2e-testing) cover display
-and transport behavior. Use `M-x dsh-emacs-reload` to reload local edits into a
+and transport behavior. The [offline benchmark](docs/streaming-performance.md#offline-performance-checks)
+captures a source baseline and compares it with local edits in fresh Emacs
+processes. Use `M-x dsh-emacs-reload` to reload local edits into a
 running Emacs session ([details](docs/customization.md#reloading-local-source)).
 
 ## Acknowledgments

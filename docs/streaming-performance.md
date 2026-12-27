@@ -1,5 +1,94 @@
 # Streaming performance audit
 
+## Offline performance checks
+
+Run from the checkout with Emacs 28.1 or later. The [driver](../scripts/dsh-benchmark.el)
+and [worker](../scripts/dsh-replay.el) use built-in Elisp. No server, package
+installation, Git command or network access is needed. Use trusted source
+trees and baseline directories, since Emacs executes the code under test.
+
+```sh
+# One checked replay of the current tree.
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- replay
+
+# Choose a new directory outside the checkout. Capture before editing.
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- baseline /tmp/dsh-before
+
+# Run once before editing for an A/A control, then again after the change.
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- compare /tmp/dsh-before > /tmp/dsh-aa.json
+emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- compare /tmp/dsh-before > /tmp/dsh-ab.json
+```
+
+Append a source directory to any command to measure a different checkout.
+For example, append the candidate's root after `compare /tmp/dsh-before`.
+The default is the checkout containing the driver. Capture copies the
+top-level `dsh-emacs*.el` sources and writes one checked sample to
+`baseline.json`. Existing baselines are never overwritten. To promote a
+candidate, capture it under a new name after reviewing its results.
+
+Compare verifies the script and baseline source fingerprints. It times
+the frozen sources (A) again alongside a fresh copy of the candidate (B).
+The capture sample supplies the reference environment and stays out of the
+paired statistics. Each side runs under `-Q --batch` in a new Emacs with
+source files only. The six pairs run in order AB, BA, BA, AB, AB, BA.
+Check the A/A control for machine noise before interpreting small changes.
+
+| Scenario | Timed work | Additional checks |
+|---|---|---|
+| `control`, `hidden` | Ten pressure updates in a 500-session directory, with no list or a hidden list | Check the chat pressure and list text. Count renders in a separate burst. A title change must still update the hidden list |
+| `snapshot` | One packed record with 5,000 deltas and 10,000 characters | Include final flush and explicitly run pending Markdown work |
+| `split` | One unmasked WebSocket text frame with 512 KiB of JSON padding in nine reads | Count read pauses and require pacing after the complete frame |
+| `stream` | 240 indexed bilingual deltas in 48 five-frame reads | Count pauses and bursts with deferred text. Check timers before forcing queued writes |
+
+Both wire workloads replay bytes through the real chat filter on a local
+pipe after seeding the handshake and attempt. They exercise parsing,
+JSON decoding, ordered dispatch and rendering. Read resumes, dispatch
+continuations and pending writes run immediately. Text scenarios check the
+exact reply, draft, revision, next index, durable cursor and pending work.
+The probe measures synchronous cost. It excludes network waits, timer
+delays, input latency, window layout and animation. Verify those separately
+in a foreground GUI. A reduction in deferred writes alone does not establish
+a reduction in elapsed time.
+
+### Reading the result
+
+Standard output is JSON. Compare prints a short table on standard error.
+Each sample records elapsed and process run time in ms, allocated cons
+cells, collections and GC time. Setup and the pre-sample GC are excluded.
+GC during replay is included. On platforms without process run time,
+Emacs may return wall time for `get-internal-run-time`.
+
+The `pairs` array preserves each observation and its order. Each `metrics`
+row gives both medians, the median of paired B − A differences (`delta`),
+counts beyond tolerance in either direction and a verdict. The gate uses
+the following per-pair tolerances. They are screening defaults for these
+fixtures, not interactive latency targets.
+
+| Metric | Allowed absolute difference |
+|---|---|
+| `ms`, `cpu-ms` | Larger of 1 ms or 20% of A |
+| `conses` | Larger of 1,000 cells or 10% of A |
+| `renders`, `pauses`, `deferred` | Zero |
+| `gcs`, `gc-ms` | Diagnostic only |
+
+Five or six pairs above tolerance in one direction give `regression` or
+`improved`. Two to four slower pairs give `inconclusive`. The rest are
+`stable` for regression screening. A regression on any metric wins over
+improvements elsewhere. Keep all valid samples, including slow ones.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Capture or replay succeeded, or comparison passed |
+| 1 | At least one regression |
+| 2 | Usage, source, environment, worker or correctness error |
+| 3 | No confirmed regression, but at least one inconclusive metric |
+
+The normal verification gate tests replay integrity and verdict logic
+without using machine-dependent timings as CI pass criteria. See the
+[decision record](../postmortem/226-offline-performance-replay.md).
+
+## Historical measurements
+
 The first pass compares the working tree at `f61cef6` **with the already staged
 029/030 optimizations** against the additional changes in
 [031](../postmortem/031-stream-frontier-and-screen-rows.md). It does not

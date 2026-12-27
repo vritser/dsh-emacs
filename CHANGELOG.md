@@ -8,6 +8,13 @@ minor) and stay undated until the release is cut.
 
 ## 0.9.1 - Unreleased
 
+### Added
+
+- **Check streaming performance offline.** Contributors can now freeze a
+  source baseline, replay the same workloads on two versions and inspect
+  paired results and a regression verdict using Emacs alone.
+  (rationale: [postmortem/226](postmortem/226-offline-performance-replay.md))
+
 ### Changed
 
 - **Avoid unnecessary session list refreshes.** Chat-only updates such as
