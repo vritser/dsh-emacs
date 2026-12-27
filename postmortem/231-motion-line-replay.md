@@ -1,5 +1,7 @@
 # 231 — Replay animation and typing on the GUI event loop
 
+Superseded by [235](235-foreground-stream-replay.md) for focus and typing checks.
+
 ## Background
 
 The paired benchmark at `ab2f63c` drains callbacks synchronously.

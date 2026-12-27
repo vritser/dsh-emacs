@@ -64,12 +64,11 @@ emacs -Q --batch -l scripts/dsh-benchmark.el -f dsh-bench-batch -- motion ../mot
 ```
 
 The batch driver opens a fresh graphical Emacs for each observation.
-Allow about two minutes for twelve sequential windows. Leave their focus
-and dimensions alone. The [GUI worker](../scripts/dsh-motion-replay.el)
-checks visibility and records focus. A focus change during observed
-redisplay or different environments across runs invalidate the comparison.
-An unfocused window can still be visible. Check `environment.focus` before
-interpreting the result as foreground performance.
+Allow about two minutes for twelve sequential windows. Each
+[GUI worker](../scripts/dsh-motion-replay.el) requests keyboard focus.
+Leave the windows alone during the run. The worker checks visibility and
+focus on redisplay, on focus changes and at phase boundaries. An unfocused
+frame or a mismatch between environments invalidates the comparison.
 
 | Phase | Measured workload |
 |---|---|
@@ -81,10 +80,40 @@ The worker checks the exact draft, reply, next index and progress of
 the animation after restoring the chat. It counts window redisplay hooks
 and reads changed GIF indices in the native mode line. Frame gaps cover
 increasing indices 8–45 to exclude the static ends of the loop. Key
-latency runs from the scheduled deadline through the command loop to
+latency adds timer lateness to the time from enqueue through
 `post-command-hook`. Both use nearest-rank P95 and retain individual
 observations. The measurements exclude hardware input, physical frame
 presentation, network transport and third-party mode-line layouts.
+
+The `typing` sample also measures allocation and startup work.
+`conses` counts cons cells allocated in the process during the phase.
+`gcs` and `gc-ms` give the number and total duration of collections
+after the setup GC.
+`first-chunk-ms` measures the first bilingual delta from entry into the
+event handler through its return, including any synchronous font lookup
+and layout. It excludes timer lateness and the subsequent display pass.
+These measurements participate in the paired regression verdict.
+Capture a fresh GUI baseline when adopting this version of the worker.
+
+For each entry of `keys-ms`, `timer-ms` measures how late the timer
+enqueued the key, `queue-ms` measures the wait from enqueue to
+`pre-command-hook` and `exec-ms` measures the command through
+`post-command-hook`. An early timer contributes zero lateness. The
+worker keeps the full queue and execution times even when the command
+starts before its deadline. The driver checks all
+28 sums and recomputes P95 and the share of keys over 20 ms.
+It also reports `key-pooled-p95-ms` and `slow-key-pooled-pct` across
+all 168 keys per side. Either pooled increase beyond tolerance can turn
+a pass into an inconclusive result. Several keys delayed by one pause
+do not establish a repeatable regression on their own.
+
+For a cold first chunk, compare fresh Emacs processes with the same
+frame, fonts and display backend. A font lookup before the timed phase
+can move the cost into startup. Report such a run separately. When a
+single key stalls, inspect `keys-ms` as well as P95. With 28 keys, P95
+is the second slowest key and can miss the first key entirely.
+See [the render costs investigation](../postmortem/234-stream-rendering-costs.md)
+and [foreground replay](../postmortem/235-foreground-stream-replay.md).
 
 GUI tolerances use the larger of a relative and an absolute allowance.
 The same paired verdict and exit rules below apply.
@@ -94,7 +123,12 @@ The same paired verdict and exit rules below apply.
 | `cpu-ms` | 20% | 12 ms |
 | `redisplays` | 15% | 4 calls |
 | `gap-p95-ms` | 20% | 12 ms |
-| `key-p95-ms` | 30% | 8 ms |
+| `key-p95-ms`, `key-pooled-p95-ms` | 30% | 8 ms |
+| `slow-key-pct`, `slow-key-pooled-pct` | 0 | 5 percentage points |
+| `first-chunk-ms` | 20% | 8 ms |
+| `conses` | 10% | 1,000 cells |
+| `gcs` | 0 | 0 |
+| `gc-ms` | 20% | 12 ms |
 
 ### Reading the result
 
@@ -105,11 +139,15 @@ are excluded.
 GC during replay is included. On platforms without process run time,
 Emacs may return wall time for `get-internal-run-time`.
 
-The `pairs` array preserves each observation and its order. Each `metrics`
-row gives both medians, the median of paired B − A differences (`delta`),
-counts beyond tolerance in either direction and a verdict. The default
-offline workloads use the following per-pair tolerances. They are screening
-defaults for these fixtures.
+The `pairs` array preserves each observation and its order. Each paired
+row in `metrics` gives both medians, the median of paired B − A differences
+(`delta`), counts beyond tolerance in either direction and a verdict.
+The two pooled GUI rows give the statistic across all 168 keys on each
+side, the difference between those statistics (`delta`) and a verdict.
+They omit the per-pair counts.
+
+The default offline workloads use the following per-pair tolerances.
+They are screening defaults for these fixtures.
 
 | Metric | Allowed absolute difference |
 |---|---|

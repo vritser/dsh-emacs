@@ -17,8 +17,12 @@ minor) and stay undated until the release is cut.
 
 - **Compare Motion Line performance in GUI Emacs.** The benchmark can
   capture the client and engine together, then compare animation timing,
-  typing latency, CPU time and redisplay counts.
-  (rationale: [postmortem/231](postmortem/231-motion-line-replay.md))
+  typing latency, CPU time and redisplay counts. The foreground test
+  checks focus throughout and flags slow keys, first-chunk time, cons
+  allocation and garbage collection in its regression verdict. Early
+  timers preserve the full queue and command durations.
+  (rationale: [postmortem/231](postmortem/231-motion-line-replay.md),
+  [postmortem/235](postmortem/235-foreground-stream-replay.md))
 
 ### Changed
 

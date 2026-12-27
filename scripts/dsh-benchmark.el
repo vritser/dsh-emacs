@@ -27,7 +27,8 @@
 
 (defconst dsh-bench--motion-scenarios
   '((animation cpu-ms redisplays gap-p95-ms)
-    (typing cpu-ms redisplays gap-p95-ms key-p95-ms)
+    (typing cpu-ms redisplays gap-p95-ms key-p95-ms slow-key-pct
+            first-chunk-ms conses gcs gc-ms)
     (background cpu-ms redisplays))
   "GUI metrics to compare, all lower is better.")
 
@@ -72,6 +73,12 @@
       (error "Invalid benchmark JSON"))
     value))
 
+(defun dsh-bench--key-summary (keys)
+  "Return nearest-rank P95 and percentage exceeding 20 ms for KEYS."
+  (let ((n (length keys)))
+    (list (nth (1- (ceiling (* 95 n) 100)) (sort (append keys nil) #'<))
+          (/ (* 100.0 (cl-count-if (lambda (ms) (> ms 20)) keys)) n))))
+
 (defun dsh-bench--check (sample)
   "Reject incomplete or nonsensical SAMPLE data before comparison."
   (unless (alist-get 'environment sample)
@@ -79,10 +86,33 @@
   (pcase-dolist (`(,scenario . ,metrics) dsh-bench--scenarios)
     (dolist (metric (append metrics (unless dsh-bench--motion-dir '(gcs gc-ms))))
       (let ((value (alist-get metric (alist-get scenario sample))))
-        (unless (if (memq metric '(ms cpu-ms gc-ms gap-p95-ms key-p95-ms))
+        (unless (if (memq metric '(ms cpu-ms gc-ms gap-p95-ms key-p95-ms
+                                      first-chunk-ms slow-key-pct))
                     (and (numberp value) (<= 0 value) (< value 1.0e+INF))
                   (wholenump value))
           (error "Invalid %s/%s value %S" scenario metric value)))))
+  (when dsh-bench--motion-dir
+    (unless (equal "t" (alist-get 'focus (alist-get 'environment sample)))
+      (error "Replay requires a focused frame"))
+    (let* ((typing (alist-get 'typing sample))
+           (keys (alist-get 'keys-ms typing))
+           (timer (alist-get 'timer-ms typing))
+           (queue (alist-get 'queue-ms typing))
+           (exec (alist-get 'exec-ms typing)))
+      (dolist (times (list keys timer queue exec))
+        (unless (and (vectorp times) (= (length times) 28)
+                     (cl-every (lambda (ms)
+                                 (and (numberp ms) (<= 0 ms) (< ms 1.0e+INF)))
+                               times))
+          (error "Expected 28 nonnegative key timings")))
+      (dotimes (i 28)
+        (unless (< (abs (- (aref keys i) (aref timer i)
+                           (aref queue i) (aref exec i))) 0.01)
+          (error "Inconsistent timing for key %d" (1+ i))))
+      (pcase-let ((`(,p95 ,slow) (dsh-bench--key-summary keys)))
+        (unless (and (= p95 (alist-get 'key-p95-ms typing))
+                     (< (abs (- slow (alist-get 'slow-key-pct typing))) 1e-6))
+          (error "Key statistics differ from measured delays")))))
   sample)
 
 (defun dsh-bench--gui-process (emacs dir)
@@ -136,28 +166,32 @@ GUI builds need not send their output to the parent's pipe."
          (n (length sorted)))
     (/ (+ (nth (/ (1- n) 2) sorted) (nth (/ n 2) sorted)) 2.0)))
 
+(defun dsh-bench--limit (metric base)
+  "Absolute allowance for METRIC given its BASE value."
+  (pcase metric
+    ('redisplays (max 4 (* 0.15 base)))
+    ('gap-p95-ms (max 12 (* 0.20 base)))
+    ((or 'key-p95-ms 'key-pooled-p95-ms) (max 8 (* 0.30 base)))
+    ((or 'slow-key-pct 'slow-key-pooled-pct) 5)
+    ('first-chunk-ms (max 8 (* 0.20 base)))
+    ((guard (and dsh-bench--motion-dir (memq metric '(cpu-ms gc-ms))))
+     (max 12 (* 0.20 base)))
+    ((or 'ms 'cpu-ms) (max 1.0 (* 0.20 base)))
+    ('conses (max 1000 (* 0.10 base)))
+    (_ 0)))
+
 (defun dsh-bench--judge (metric a b)
   "Judge METRIC on the six corresponding A and B observations.
 Require five pairs beyond both allowances for a directional claim.
 Two to four slower pairs warrant investigation, even on a faster median."
   (unless (= (length a) (length b) (length dsh-bench--order))
     (error "Incomplete %s comparison" metric))
-  (pcase-let* ((`(,relative ,floor)
-                (pcase metric
-                  ('redisplays '(0.15 4))
-                  ('gap-p95-ms '(0.20 12))
-                  ('key-p95-ms '(0.30 8))
-                  ((guard (and dsh-bench--motion-dir (eq metric 'cpu-ms)))
-                   '(0.20 12))
-                  ((or 'ms 'cpu-ms) '(0.20 1.0))
-                  ('conses '(0.10 1000))
-                  (_ '(0 0))))
-               (delta (cl-mapcar #'- b a))
-               (limits (mapcar (lambda (x) (max floor (* x relative))) a))
-               (slower (cl-loop for d in delta for limit in limits
-                                count (> d limit)))
-               (faster (cl-loop for d in delta for limit in limits
-                                count (< d (- limit)))))
+  (let* ((delta (cl-mapcar #'- b a))
+         (limits (mapcar (lambda (x) (dsh-bench--limit metric x)) a))
+         (slower (cl-loop for d in delta for limit in limits
+                          count (> d limit)))
+         (faster (cl-loop for d in delta for limit in limits
+                          count (< d (- limit)))))
     `((a . ,(dsh-bench--median a))
       (b . ,(dsh-bench--median b))
       (delta . ,(dsh-bench--median delta))
@@ -195,6 +229,26 @@ Two to four slower pairs warrant investigation, even on a faster median."
           (push `((scenario . ,(symbol-name scenario))
                   (metric . ,(symbol-name metric)) ,@row)
                 rows))))
+    (when dsh-bench--motion-dir
+      ;; Several late keys can belong to a single stall.  Pooling can
+      ;; flag that stall, but cannot establish a repeatable regression.
+      (let ((pooled
+             (lambda (side)
+               (dsh-bench--key-summary
+                (cl-loop for pair in pairs
+                         for typing = (alist-get 'typing (alist-get side pair))
+                         append (append (alist-get 'keys-ms typing) nil))))))
+        (cl-loop for metric in '(key-pooled-p95-ms slow-key-pooled-pct)
+                 for base in (funcall pooled 'a)
+                 for value in (funcall pooled 'b)
+                 for delta = (- value base)
+                 for verdict = (if (> delta (dsh-bench--limit metric base))
+                                   "inconclusive" "stable")
+                 do (push verdict verdicts)
+                 (push `((scenario . "typing") (metric . ,(symbol-name metric))
+                         (a . ,base) (b . ,value) (delta . ,delta)
+                         (verdict . ,verdict))
+                       rows))))
     `((verdict . ,(cond ((member "regression" verdicts) "regression")
                         ((member "inconclusive" verdicts) "inconclusive")
                         (t "pass")))

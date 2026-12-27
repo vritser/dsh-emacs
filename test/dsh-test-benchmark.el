@@ -9,6 +9,18 @@
     (require 'dsh-motion-replay)
     (require 'dsh-replay)))
 
+(defun dsh-test--motion-sample ()
+  "Return an independent foreground replay sample with a 4 ms latency."
+  `((environment (gui . "ns") (focus . "t"))
+    (animation (cpu-ms . 1) (redisplays . 2) (gap-p95-ms . 60))
+    (typing (cpu-ms . 1) (redisplays . 2) (gap-p95-ms . 70)
+            (key-p95-ms . 4) (first-chunk-ms . 2.5)
+            (keys-ms . ,(make-vector 28 4)) (slow-key-pct . 0)
+            (timer-ms . ,(make-vector 28 1)) (queue-ms . ,(make-vector 28 2))
+            (exec-ms . ,(make-vector 28 1))
+            (gcs . 0) (gc-ms . 0.0) (conses . 100))
+    (background (cpu-ms . 1) (redisplays . 2))))
+
 (ert-deftest dsh-emacs-test-benchmark-motion-samples ()
   :tags '(dsh-unit)
   ;; Count gaps between moving frames only, excluding the wrap and holds.
@@ -19,15 +31,28 @@
   (should (= 19 (dsh-bench--p95 (number-sequence 1 20))))
   (let ((dsh-bench--motion-dir "engine")
         (dsh-bench--scenarios dsh-bench--motion-scenarios))
-    (should-error
-     (dsh-bench--check '((environment (gui . "ns"))
-                         (animation (cpu-ms . 1) (redisplays . 2)
-                                    (gap-p95-ms . 60))
-                         (typing (cpu-ms . 1) (redisplays . 2)
-                                 (gap-p95-ms . 70))
-                         (background (cpu-ms . 1) (redisplays . 2)))))
+    (let ((sample (dsh-test--motion-sample)))
+      (should (equal (dsh-bench--check sample) sample))
+      (dolist (metric '(key-p95-ms first-chunk-ms gcs gc-ms conses
+                        slow-key-pct keys-ms timer-ms queue-ms exec-ms))
+        (let ((invalid (copy-tree sample)))
+          (setf (alist-get metric (alist-get 'typing invalid)) nil)
+          (should-error (dsh-bench--check invalid))))
+      (pcase-dolist (`(,metric ,value)
+                     '((timer-ms [1]) (queue-ms 2) (key-p95-ms 3)
+                       (slow-key-pct 5)))
+        (let ((invalid (copy-tree sample)))
+          (setf (alist-get metric (alist-get 'typing invalid)) value)
+          (should-error (dsh-bench--check invalid))))
+      (let ((invalid (copy-tree sample)))
+        (setf (alist-get 'focus (alist-get 'environment invalid)) "nil")
+        (should-error (dsh-bench--check invalid)))
+      (aset (alist-get 'exec-ms (alist-get 'typing sample)) 15 3)
+      (should-error (dsh-bench--check sample)))
     (pcase-dolist (`(,metric ,base ,limit)
                    '((key-p95-ms 10 18) (gap-p95-ms 80 96)
+                     (first-chunk-ms 100 120) (slow-key-pct 0 5)
+                     (gcs 4 4) (gc-ms 10 22) (conses 20000 22000)
                      (redisplays 100 115) (cpu-ms 1 13)))
       (let ((a (make-list 6 base)))
         (should (equal "stable" (alist-get 'verdict
@@ -36,6 +61,48 @@
         (should (equal "regression" (alist-get 'verdict
                                                (dsh-bench--judge
                                                 metric a (make-list 6 (1+ limit))))))))))
+
+(ert-deftest dsh-emacs-test-benchmark-early-key-keeps-queue-and-execution ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (insert (apply #'concat (make-list 50 dsh-bench--line)))
+    (let ((dsh-bench--chat (current-buffer))
+          (dsh-emacs--streaming-assistant (list :start (point-min) :end (point)))
+          (dsh-emacs--assistant-stream-attempt '(:next-index 50))
+          (dsh-emacs--input-marker (point-marker))
+          (this-command 'self-insert-command)
+          (now 0.0)
+          unread-command-events dsh-bench--result dsh-bench--phase
+          dsh-bench--start dsh-bench--cpu dsh-bench--redisplays
+          dsh-bench--typing-start dsh-bench--first-chunk-ms
+          dsh-bench--frames dsh-bench--timings dsh-bench--targets)
+      (save-window-excursion
+        (set-window-buffer nil dsh-bench--chat)
+        (cl-letf (((symbol-function 'float-time) (lambda (&rest _) now))
+                  ((symbol-function 'run-at-time) #'ignore)
+                  ((symbol-function 'dsh-emacs-modeline-animation-playing-p)
+                   #'identity))
+          (dsh-bench--begin-phase 'typing)
+          (setq dsh-bench--frames
+                (cl-loop for i downfrom 26 to 8 collect (cons i i)))
+          ;; The first command starts before its deadline and ends after it.
+          (cl-loop for row in dsh-bench--timings
+                   for delay = -0.0005 then 0.001
+                   do (setq now (+ (aref row 0) delay))
+                   (dsh-bench--gui-step 'key row)
+                   (cl-incf now 0.00025)
+                   (dsh-bench--before-key)
+                   (insert (cdr (pop unread-command-events)))
+                   (cl-incf now 0.0005)
+                   (dsh-bench--after-key))
+          (setq now 3.2)
+          (dsh-bench--finish-phase)))
+      (pcase-dolist (`(,name ,early ,late)
+                     '((timer-ms 0 1000) (queue-ms 250 250)
+                       (exec-ms 500 500) (keys-ms 750 1750)))
+        (let ((times (alist-get name (alist-get 'typing dsh-bench--result))))
+          (should (= early (round (* 1000 (aref times 0)))))
+          (should (= late (round (* 1000 (aref times 1))))))))))
 
 (ert-deftest dsh-emacs-test-benchmark-freezes-motion-line-on-both-sides ()
   :tags '(dsh-unit)
@@ -51,13 +118,7 @@
                              (insert-file-contents (expand-file-name
                                                     "motion-line.el" source))
                              (buffer-string)) seen)
-                     (insert (json-encode
-                              (cons '(environment (gui . "test"))
-                                    (cl-loop for (phase . metrics)
-                                             in dsh-bench--motion-scenarios
-                                             collect (cons phase
-                                                           (cl-loop for m in metrics
-                                                                    collect (cons m 1)))))))
+                     (insert (json-encode (dsh-test--motion-sample)))
                      0)))
           (with-temp-file (expand-file-name "dsh-emacs.el" root) (insert "; DSH"))
           (with-temp-file engine (insert "a"))
@@ -71,6 +132,45 @@
           (should-error (dsh-bench--run "compare" root dir))
           (should (= 13 (length seen))))
       (delete-directory root t))))
+
+(ert-deftest dsh-emacs-test-benchmark-pooled-key-delays ()
+  :tags '(dsh-unit)
+  (let* ((dsh-bench--motion-dir "engine")
+         (dsh-bench--scenarios dsh-bench--motion-scenarios)
+         (base (dsh-test--motion-sample))
+         (env (alist-get 'environment base))
+         (gcs 0)
+         (runs 0))
+    (cl-letf (((symbol-function 'dsh-bench--sample)
+               (lambda (dir)
+                 (let* ((sample (copy-tree base t))
+                        (typing (alist-get 'typing sample)))
+                   (when (eq dir 'b)
+                     (setf (alist-get 'gcs typing) gcs)
+                     ;; A single affected run escapes the pair thresholds.
+                     (when (zerop (% (cl-incf runs) 6))
+                       (dotimes (i 14)
+                         (aset (alist-get 'keys-ms typing) i 50)
+                         (aset (alist-get 'timer-ms typing) i 47))
+                       (setf (alist-get 'key-p95-ms typing) 50
+                             (alist-get 'slow-key-pct typing) 50)))
+                   (dsh-bench--check sample)))))
+      (let* ((result (dsh-bench--compare 'a 'b env))
+             (rows (alist-get 'metrics result))
+             (metrics (lambda (name)
+                        (cl-find name rows :test #'equal
+                                 :key (lambda (row) (alist-get 'metric row)))))
+             (pooled (funcall metrics "key-pooled-p95-ms")))
+        (should (equal "inconclusive" (alist-get 'verdict result)))
+        (should (equal "stable" (alist-get 'verdict
+                                           (funcall metrics "key-p95-ms"))))
+        (should (= 4 (alist-get 'a pooled)))
+        (should (= 50 (alist-get 'b pooled)))
+        (should (= (/ 100.0 12)
+                   (alist-get 'b (funcall metrics "slow-key-pooled-pct")))))
+      (setq gcs 1)
+      (should (equal "regression"
+                     (alist-get 'verdict (dsh-bench--compare 'a 'b env)))))))
 
 (ert-deftest dsh-emacs-test-benchmark-paired-thresholds ()
   :tags '(dsh-unit)
