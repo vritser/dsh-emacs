@@ -1798,6 +1798,13 @@ this transport retirement with buffer closure and per-module cache clearing
 (see [RPC API](#rpc-api)). See
 [185](../postmortem/185-event-stream-retirement.md).
 
+A 401 that drops the login cookie leaves the short-lived `$events`
+clientId owned by the old Peer.  Such a socket is retired as a loss
+when the cookie is cleared or a waterfall result is rejected with
+`gateway/interactions-forbidden`; the reconnect gets a fresh clientId
+and DSH re-delivers pending waterfalls. See
+[230](../postmortem/230-stale-event-peer-reconnect.md).
+
 See [decision record 031](../postmortem/031-stream-frontier-and-screen-rows.md)
 and [032](../postmortem/032-partial-line-styling-and-burst-follow.md), and the
 [performance audit](streaming-performance.md).

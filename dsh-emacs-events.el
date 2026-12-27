@@ -2230,6 +2230,17 @@ a chat needs the stream."
     (when (eq process dsh-emacs-events--host-process)
       (setq dsh-emacs-events--host-process nil))))
 
+(defun dsh-emacs-events--host-retire-stale-peer ()
+  "Retire the core stream after the login Peer that owns it is stale.
+`$events' binds its client id to the login Peer that opened the
+stream.  A 401 drops the cached cookie; the next exchange creates a
+new login Peer while this stream still belongs to the old one.  Its
+waterfall results then fail with `gateway/interactions-forbidden'.
+Treat the stream as lost so a fresh connection and client id receive
+pending waterfalls again."
+  (when (processp dsh-emacs-events--host-process)
+    (dsh-emacs-events--host-lost dsh-emacs-events--host-process)))
+
 (defun dsh-emacs-events--host-adoptable-process ()
   "The single live core socket that completed its handshake, or nil.
 A reload can leave the previous build's socket live under a renamed

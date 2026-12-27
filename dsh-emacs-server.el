@@ -158,6 +158,8 @@ cannot start requests or readiness work on behalf of a newer attempt.")
 (declare-function dsh-emacs--connection-initialize "dsh-emacs" (callback))
 (defvar dsh-emacs-events--host-ready)
 (defvar dsh-emacs-events--host-process)
+(declare-function dsh-emacs-events--host-retire-stale-peer
+                  "dsh-emacs-events" ())
 
 (define-error 'dsh-emacs-session-state-unavailable
               "Session directory is unavailable" 'user-error)
@@ -585,11 +587,14 @@ next authenticated call re-mints from the fresh token."
 BASE and COOKIE are captured at dispatch.  Clear only when both still
 match, so a late failure cannot discard newer credentials.  A request
 sent without a cookie cannot invalidate the cache.  The next authenticated
-request can mint a fresh cookie after an external server restart."
+request can mint a fresh cookie after an external server restart.
+A fresh cookie is a new login Peer, so retire the core event stream too:
+its `$events' client id belongs to the old Peer."
   (when (and cookie
              (equal base (dsh-emacs--server-base-url))
              (equal cookie dsh-emacs--server-auth-cookie))
-    (setq dsh-emacs--server-auth-cookie nil)))
+    (setq dsh-emacs--server-auth-cookie nil)
+    (dsh-emacs-events--host-retire-stale-peer)))
 
 (defun dsh-emacs--server-auth-http-401-p (err)
   "Non-nil when ERR is the `url' HTTP 401 error (`(error http 401)')."

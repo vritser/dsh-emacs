@@ -38,6 +38,8 @@
 (declare-function dsh-emacs-render--forget-approval-audit "dsh-emacs-render" (frame))
 (declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" (&optional coalesce))
 (declare-function dsh-emacs-events--host-needed-p "dsh-emacs-events" (&optional except))
+(declare-function dsh-emacs-events--host-retire-stale-peer
+                  "dsh-emacs-events" ())
 (declare-function dsh-emacs-events-host-disconnect "dsh-emacs-events" ())
 (defvar dsh-emacs-events--host-process)
 (defvar dsh-emacs--sessions-buffer)
@@ -424,11 +426,23 @@ OUTCOME is the wire `outcome' object (an alist whose `kind' is
 `result' with a `value', `next', or `rejected' with an `error' body).
 The answer goes as a one-shot unary RPC to POST /api/$events/result with
 args {clientId, eventId, outcome} (rpc.md §3.3).  CALLBACK receives
-(ok-p . value-or-error) like `dsh-emacs--rpc-async'."
+(ok-p . value-or-error) like `dsh-emacs--rpc-async'.  A
+`gateway/interactions-forbidden' reply means the login Peer changed:
+retire the stale core stream and let its reconnect bring pending
+waterfalls back before calling CALLBACK."
   (dsh-emacs--rpc-async
    "$events/result"
    (dsh-protocol-events-result-request client-id event-id outcome)
-   callback))
+   (lambda (ok value)
+     (if (and (not ok)
+              (equal "gateway/interactions-forbidden"
+                     (dsh-protocol-rpc-error-code
+                      (dsh-protocol-rpc-error--from-alist value))))
+         (progn
+           (dsh-emacs-events--host-retire-stale-peer)
+           (funcall callback ok value)
+           (message "dsh: event connection expired; reconnecting"))
+       (funcall callback ok value)))))
 
 (defun dsh-emacs--question-answer (frame)
   "Read and answer one question FRAME in its owning chat buffer.

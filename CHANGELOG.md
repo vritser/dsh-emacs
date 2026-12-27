@@ -23,6 +23,15 @@ minor) and stay undated until the release is cut.
   50 ms waits while a large frame arrives in pieces.
   (rationale: [postmortem/229](postmortem/229-frame-read-pacing.md))
 
+### Fixed
+
+- **Recover approvals after cookie reauthentication.** When a 401 mints a
+  new login Peer, or `$events/result` reports
+  `gateway/interactions-forbidden`, the stale core event stream is retired
+  and reconnected; pending approvals and questions return under the fresh
+  client id instead of leaving an unusable card.
+  (rationale: [postmortem/230](postmortem/230-stale-event-peer-reconnect.md))
+
 ## 0.9.0 - 2026-12-26
 
 ### Breaking Changes

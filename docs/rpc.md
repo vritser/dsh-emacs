@@ -489,6 +489,11 @@ Failure form:
 - The HTTPS token exchange uses its own body-less GET and does not inherit the
   POST method or headers of the RPC that triggered it; both the first call and
   the on-demand exchange after cookie invalidation follow the same rule.
+- A 401 that clears the cookie also retires the core `$events` stream: a
+  fresh cookie is a new login Peer, and the old clientId cannot answer its
+  waterfalls.  The reconnect receives a fresh clientId and DSH re-delivers
+  pending waterfalls; a `$events/result` reply of
+  `gateway/interactions-forbidden` triggers the same recovery.
 
 ### 1.4 Independent API connection (new in 0.2.1)
 
