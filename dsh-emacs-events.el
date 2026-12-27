@@ -444,9 +444,11 @@ like the follow snapshot's reseed is anchor-gated."
         (when (or (not (integerp seq))
                   (> seq (or dsh-emacs--anchor-seq 0)))
           (dsh-emacs-render-event event)
-          ;; Keep windows that already show the bottom pinned to the newest
-          ;; content; never touch windows the user scrolled away.
-          (dsh-emacs-render--follow-stream))))
+          ;; Chunks capture followers before the edit and follow on first
+          ;; paint or flush.  Queued deltas have no viewport work yet.
+          (unless (equal (dsh-protocol-event-kind--from-alist event)
+                         "assistant/chunk")
+            (dsh-emacs-render--follow-stream)))))
       ;; The stream just delivered (even a replayed frame): note it for
       ;; the stall watchdog.
       (setq dsh-emacs--ws-last-event-time (float-time))))

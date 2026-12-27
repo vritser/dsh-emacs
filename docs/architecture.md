@@ -1606,7 +1606,7 @@ refresh (`C-c C-r`):
    chunk and returns its sequence. A live chunk has no sequence, so it
    leaves the durable event anchor unchanged. The first text chunk
    appears immediately. A 50 ms one-shot timer coalesces subsequent insertion,
-   Markdown and viewport following.
+   Markdown and viewport following. Only the renderer follows a chunk.
    Event boundaries, finalization, stream changes and disconnect flush
    pending text.
 3. **assistant/message** → `dsh-emacs-render-assistant-message`: the final snapshot is used to correct the streamed body, avoiding duplicate display
@@ -2193,8 +2193,12 @@ the wire are exactly the ones the code wrote.
 ### Live thinking refresh
 
 The first reasoning delta opens the block. Both styles queue later
-deltas in reverse order and share one 100 ms timer. Event boundaries
-and teardown flush pending output. See [027](../postmortem/027-thinking-refresh.md)
+deltas in reverse order and share one 100 ms timer. If the next block
+arrives first, the renderer cancels the timer and folds the complete
+reasoning, including queued text, directly into the row. It records
+following windows before the fold and follows each draft cursor once
+after inserting the next block. Other event boundaries and teardown
+still flush pending output. See [027](../postmortem/027-thinking-refresh.md)
 and [236](../postmortem/236-thinking-block-transitions.md).
 
 `dsh-emacs-thinking-style` selects the layout when each block opens.

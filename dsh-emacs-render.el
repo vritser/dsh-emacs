@@ -1857,8 +1857,8 @@ would rewrite that block's text and the final repair would delete it."
       (unless state
         ;; A new text block starts: the block above it (reasoning) owns the
         ;; transcript up to here and must be folded before this body opens.
-        (dsh-emacs-render--close-live-thinking-block)
         (setq windows (dsh-emacs-render--following-windows))
+        (dsh-emacs-render--close-live-thinking-block)
         (let* ((insert-point (dsh-emacs-render--input-insert-point))
                (event-id (format "%s-stream-%s"
                                  (dsh-emacs-render--make-namespace) key))
@@ -2050,20 +2050,24 @@ Both shapes batch subsequent deltas until the next flush."
                                    :key (lambda (entry) (plist-get entry :index)))))
         (push text (plist-get closed :all))
         (setf (plist-get closed :text) nil)
-        (dsh-emacs-render--render-thinking-block
-         (plist-get closed :ns) (plist-get closed :block-id)
-         (dsh-emacs-render--thinking-stream-text closed)
-         nil t)
+        (let ((windows (dsh-emacs-render--following-windows))
+              (dsh-emacs-ui--following-windows-function #'ignore))
+          (dsh-emacs-render--render-thinking-block
+           (plist-get closed :ns) (plist-get closed :block-id)
+           (dsh-emacs-render--thinking-stream-text closed)
+           nil t)
+          (dsh-emacs-render--follow-stream windows))
         (setf (plist-get step :reasoning)
               (mapconcat
                #'dsh-emacs-render--thinking-stream-text
                (reverse (plist-get step :thinking-regions)) "\n"))
         (cl-return-from dsh-emacs-render--start-thinking-stream closed))
-      (let (windows)
+      ;; Capture readers before folding the previous block.  Close its
+      ;; region before inserting the new one so Markdown cannot span both.
+      (let ((windows (dsh-emacs-render--following-windows)))
         (if state
             (dsh-emacs-render--close-live-thinking-block)
           (dsh-emacs-render--close-live-text-block))
-        (setq windows (dsh-emacs-render--following-windows))
         (let* ((insert-point (dsh-emacs-render--input-insert-point))
                (inline (eq dsh-emacs-thinking-style 'inline))
                (new (list :key key :index index :inline inline
@@ -2102,57 +2106,46 @@ Both shapes batch subsequent deltas until the next flush."
           (dsh-emacs-render--follow-stream windows)
           new)))))
 
-(defun dsh-emacs-render--replace-live-thinking-text (ns block-id final-text)
-  "Swap the live thinking stream for the final Think fragment.
-NS and BLOCK-ID name the collapsible fragment; FINAL-TEXT is the
-completed reasoning body.  Returns non-nil
-when a live stream existed and was replaced."
-  (dsh-emacs-render--flush-thinking)
-  (let ((state dsh-emacs--streaming-thinking))
-    (when state
-      (let ((start (marker-position (plist-get state :start)))
-            (end (marker-position (plist-get state :end))))
-        (when (and start end (> end start))
-          (let ((inhibit-read-only t)
-                (buffer-undo-list t))
-            (delete-region start end)
-            (setq dsh-emacs--streaming-thinking nil)
-            (dsh-emacs-render--render-thinking-block
-             ns block-id final-text start)))
-        (set-marker (plist-get state :start) nil)
-        (set-marker (plist-get state :end) nil)
-        (setq dsh-emacs--streaming-thinking nil))
-      t)))
-
 (defun dsh-emacs-render--close-live-thinking-block ()
-  "Close the live Think block at the next text boundary.
-The reasoning streamed so far stays on screen, behind its label, and is
-recorded on the step; a later reasoning block opens a new Think block below
-the text.  `expand' folds the raw body into its fragment here, while `inline'
-settles the preview of the row that already exists.  Without this a raw
-reasoning region would span the text that follows and be deleted when the
-stream is finalized."
+  "Settle the active Think row in place before the next block or message."
   (when-let* ((state dsh-emacs--streaming-thinking))
-    (dsh-emacs-render--flush-thinking)
-    (let* ((step (dsh-emacs-render--step-record (plist-get state :key)))
+    ;; :all already includes the pending batch.  Painting it before the
+    ;; fold would move the viewport twice for a single block transition.
+    (when-let* ((timer (plist-get state :timer)))
+      (cancel-timer timer)
+      (setf (plist-get state :timer) nil
+            (plist-get state :chunks) nil))
+    ;; The next block or message owns following.  A fragment recenter at
+    ;; point-max would lose readers editing the start of a long draft.
+    (let* ((dsh-emacs-ui--following-windows-function #'ignore)
+           (step (dsh-emacs-render--step-record (plist-get state :key)))
            (streamed (dsh-emacs-render--thinking-stream-text state))
-           (committed (plist-get step :reasoning)))
+           (committed (plist-get step :reasoning))
+           (ns (plist-get state :ns))
+           (block-id (plist-get state :block-id)))
       (plist-put step :reasoning
                  (if (string-empty-p committed) streamed
                    (concat committed "\n" streamed)))
       (if (plist-get state :inline)
-          ;; The row already exists; settle its preview in place instead of
-          ;; folding above the text that follows.
           (progn
+            (dsh-emacs-render--render-thinking-block ns block-id streamed nil t)
+            ;; The step still owns this state for late deltas and repair.
+            (setf (plist-get state :line-parts) nil
+                  (plist-get state :first-line) nil
+                  (plist-get state :latest-line) nil))
+        (let ((start (plist-get state :start))
+              (end (plist-get state :end))
+              (inhibit-read-only t)
+              (buffer-undo-list t))
+          (when (and (marker-position start) (marker-position end) (< start end))
+            (delete-region start end)
             (dsh-emacs-render--render-thinking-block
-             (plist-get state :ns) (plist-get state :block-id)
-             streamed nil t)
-            (setq dsh-emacs--streaming-thinking nil))
-        (dsh-emacs-render--replace-live-thinking-text
-         (plist-get state :ns) (plist-get state :block-id) streamed))
+             ns block-id streamed (marker-position start)))
+          (set-marker start nil)
+          (set-marker end nil)))
+      (setq dsh-emacs--streaming-thinking nil)
       (push state (plist-get step :thinking-regions))
-      (push (cons (plist-get state :ns) (plist-get state :block-id))
-            (plist-get step :thinking-blocks)))))
+      (push (cons ns block-id) (plist-get step :thinking-blocks)))))
 
 (defun dsh-emacs-render-assistant-chunk (chunk)
   "Render decoded CHUNK and return its durable sequence, nil for live frames.
@@ -2864,14 +2857,17 @@ The preview is STATE's cached live preview.  A collapsed row keeps a body
 function that reads the accumulated text only when expanded; an EXPANDED row
 captures the current text as an immutable snapshot so later deltas invalidate
 the fragment's cached body and repaint it."
-  (dsh-emacs-render--update-thinking-fragment
-   (plist-get state :ns) (plist-get state :block-id)
-   (plist-get state :preview)
-   (if expanded
-       (let ((text (dsh-emacs-render--thinking-stream-text state)))
-         (lambda () text))
-     (lambda () (dsh-emacs-render--thinking-stream-text state)))
-   update insert-point))
+  ;; The stream follows the draft.  Keep the UI's repair of reader positions
+  ;; inside replaced fragments, without also following point-max.
+  (let ((dsh-emacs-ui--following-windows-function #'ignore))
+    (dsh-emacs-render--update-thinking-fragment
+     (plist-get state :ns) (plist-get state :block-id)
+     (plist-get state :preview)
+     (if expanded
+         (let ((text (dsh-emacs-render--thinking-stream-text state)))
+           (lambda () text))
+       (lambda () (dsh-emacs-render--thinking-stream-text state)))
+     update insert-point)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Renderer: todo plan rows (one line per event, like a tool card)

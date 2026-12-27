@@ -38,9 +38,9 @@ minor) and stay undated until the release is cut.
   strings and the caption highlight now spans at most two letters.
   (rationale: [postmortem/234](postmortem/234-stream-rendering-costs.md))
 
-- **Update folded Thinking previews incrementally.** Folded inline
-  Thinking previews read only new text and leave the row alone when
-  its label stays the same.
+- **Avoid repeated scrolling and preview work.** Streaming replies follow
+  the viewport when text appears. Folded inline Thinking previews read only
+  new text and leave the row alone when its label stays the same.
   (rationale: [postmortem/235](postmortem/235-foreground-stream-replay.md))
 
 - **Avoid unnecessary session list refreshes.** Chat-only updates such as
@@ -62,6 +62,11 @@ minor) and stay undated until the release is cut.
   (rationale: [postmortem/232](postmortem/232-running-caption-holds.md))
 
 ### Fixed
+
+- **Keep the cursor visible in long drafts.** When a Thinking block
+  closes, the next block follows your editing position once. Pending
+  reasoning is included in the folded row.
+  (rationale: [postmortem/236](postmortem/236-thinking-block-transitions.md))
 
 - **Apply Thinking style changes at the next block.** The current block
   keeps its layout. The next one picks up the new setting even when two
