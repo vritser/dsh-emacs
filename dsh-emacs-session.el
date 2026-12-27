@@ -65,7 +65,7 @@
 ;; install the session-list keymap.  Declare the cross-file API so native
 ;; compilation does not mistake the intentional load order for missing
 ;; functions.
-(declare-function dsh-emacs-list-sessions "dsh-emacs" ())
+(declare-function dsh-emacs-list-sessions "dsh-emacs" (&optional retry-auth))
 (declare-function dsh-emacs-new-session "dsh-emacs" (&optional cwd workspace-id preset))
 (declare-function dsh-emacs-new-session-choose-preset "dsh-emacs" ())
 (declare-function dsh-emacs-open-session "dsh-emacs"

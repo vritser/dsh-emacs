@@ -407,7 +407,10 @@ The token exchange waits up to three seconds for complete headers."
       ;; Binary coding preserves literal CRLF even under a DOS default.
       ;; Keep IPv6 brackets for Host but drop them for the socket address.
       (let ((buffer (current-buffer))
-            (proc (open-network-stream "dsh-http" (current-buffer)
+            ;; Only the filter writes the response.  With a process buffer,
+            ;; the default sentinel can insert a close notice before HTTP/1.x
+            ;; when the response and EOF arrive in the same poll.
+            (proc (open-network-stream "dsh-http" nil
                                        (dsh-emacs--server-host-name host) port
                                        :type 'plain :coding 'binary))
             complete)
@@ -760,10 +763,9 @@ Readiness probes and token exchanges keep their pre-authentication policy."
   "Return non-nil when the live server demands the browser-session cookie.
 A bare `GET /' that answers HTTP 401 means the server is a dsh 0.1.2-rc.1+
 Host that requires the cookie; a 200 means an older server that needs none.
-Plain-http is checked over a raw socket (the same one the probe uses) so this
-never triggers `url''s Basic prompt itself.  HTTPS returns nil: probing over
-TLS would itself go through `url-retrieve' and pop the very prompt we are
-trying to avoid, so an https target's token is expected from configuration."
+Plain HTTP uses a raw socket so the probe never triggers a Basic prompt.
+This preflight skips HTTPS.  An actual 401 on a foreground session list
+also establishes that authentication is required, including over HTTPS."
   (ignore-errors
     (and (not (equal (url-type (url-generic-parse-url
                                 (dsh-emacs--server-base-url)))
@@ -783,27 +785,24 @@ auto-captured per process and would be stale once pinned)."
     (setq dsh-emacs-server-auth-token token)
     (customize-save-variable 'dsh-emacs-server-auth-token token)))
 
-(defun dsh-emacs--server-auth-ensure-interactive ()
+(defun dsh-emacs--server-auth-ensure-interactive (&optional required)
   "Ensure an auth cookie is ready before talking to a live external server.
+When REQUIRED, a request already returned 401, so skip the root probe.
 For a server dsh-emacs manages itself, the launch token is auto-captured from
 the server's output (see `dsh-emacs--server-auth-token'), so this is a silent
 no-op: a cookie that is not yet minted just means the `token=' line has not
 reached `*dsh-server*' yet, and the RPC/WS layers re-mint lazily on demand.
-For an already-running (external) server that demands the browser-session
-cookie but whose token is not configured, ask the user for the launch token
-on each command until authentication succeeds, then cache the cookie.
-This avoids letting
-the first unauthenticated RPC come back 401 and pop `url''s Basic
-username/password box.
+For an external server, try the available token before asking for one.
+Explicit connections keep the new cookie only.  The default connection
+also remembers a working token for subsequent sessions.
 
 Interactive only (no-op in batch, so the mocked-RPC suite never prompts).
 When the user declines or the mint fails, signals `user-error' with actionable
 instructions rather than proceeding to an unauthenticated request.
 Empty input, a failed exchange, or quitting leaves the next command free
 to prompt again."
-  (when (not noninteractive)
-    (let ((generation dsh-emacs--server-generation)
-          (base (dsh-emacs--server-base-url)))
+  (unless noninteractive
+    (pcase-let ((`(,generation . ,base) (dsh-emacs--server-capture-owner)))
       (cond
        ;; A cookie already exists: nothing to do.
        (dsh-emacs--server-auth-cookie t)
@@ -817,21 +816,22 @@ to prompt again."
                           (dsh-emacs--server-base-url-raw)))))
           (when token (dsh-emacs--server-auth-ensure token)))
         t)
-       ;; Server needs no cookie (or is https, handled by config): proceed.
-       ((let ((required (dsh-emacs--server-auth-required-p)))
+       ((let ((needs-auth (or required (dsh-emacs--server-auth-required-p))))
           (unless (dsh-emacs--server-current-p generation base)
             (user-error "Server startup cancelled or endpoint changed during authentication"))
-          (not required))
+          (not needs-auth))
         t)
        ;; A failed attempt aborts this command; the next command can retry.
        (t
-        (let* ((default (dsh-emacs--server-auth-token))
-               (prompt (format "dsh server %s requires a launch token%s (paste the `token=' value from the `dsh web:' URL it printed): "
-                               (dsh-emacs--server-base-url)
-                               (if default " (last used token pre-filled)" "")))
-               ;; Pre-fill the last-known token so a stale value is easy to edit
-               ;; and retry; with no known token prompt plainly.
-               (token (if default (read-string prompt default) (read-string prompt))))
+        (pcase-let* ((`(,host . ,port) (dsh-emacs--server-host-port))
+                     (default (dsh-emacs--server-auth-token))
+                     (prompt (format "dsh launch token for %s:%d (paste the `token=' value): "
+                                     host port))
+                     (token (cond
+                             ((not (eq dsh-emacs--connection-status 'initial))
+                              (read-passwd prompt))
+                             (default (read-string prompt default))
+                             (t (read-string prompt)))))
           (unless (dsh-emacs--server-current-p generation base)
             (user-error "Server startup cancelled or endpoint changed during token input"))
           (if (string-empty-p token)
@@ -840,9 +840,9 @@ to prompt again."
                                   "to the external dsh server"))
             (unless (dsh-emacs--server-auth-ensure token)
               (user-error "dsh token exchange failed; the token may be stale or the URL wrong — check `C-h v dsh-emacs-server-auth-token'"))
-            ;; The exchange succeeded: remember the working token so the next
-            ;; session reuses it instead of re-prompting.
-            (dsh-emacs--server-auth-remember-token token)))
+            ;; Explicit connections never replace the default credentials.
+            (when (eq dsh-emacs--connection-status 'initial)
+              (dsh-emacs--server-auth-remember-token token))))
         t)))))
 
 ;;; ---------------------------------------------------------------------------
@@ -967,6 +967,11 @@ authentication that was not satisfied."
 (defvar dsh-emacs--server-callback-active nil
   "Non-nil while a business HTTP callback is running.")
 
+(defvar dsh-emacs--server-auth-rejected nil
+  "Non-nil during a POST callback for a current HTTP 401.
+Only the command that requested a read can decide to ask for a token
+and retry it.  Keep the normal nil result for all failed requests.")
+
 (defun dsh-emacs--http-post (url content-type body callback)
   "POST BODY to URL as CONTENT-TYPE and decode JSON for CALLBACK.
 Complete in the live origin with a value or nil on failure.  Explicit
@@ -1035,12 +1040,14 @@ pending writes block disconnect.  Stop alone still settles expired responses."
                    (kill-buffer response)
                    (when (and (not done) (buffer-live-p origin))
                      (with-current-buffer origin
-                       (let ((dsh-emacs--server-work-owner owner)
-                             (dsh-emacs--server-callback-active t))
+                       (let* ((dsh-emacs--server-work-owner owner)
+                              (dsh-emacs--server-callback-active t)
+                              (current (dsh-emacs--server-current-p (car owner) base))
+                              (dsh-emacs--server-auth-rejected
+                               (and current (dsh-emacs--server-auth-http-401-p err)
+                                    (not dsh-emacs--server-auth-cookie))))
                          (condition-case nil
-                             (funcall callback
-                                      (and (dsh-emacs--server-current-p
-                                            (car owner) base) value))
+                             (funcall callback (and current value))
                            (quit nil))))))
                (release)))))
       (setf (plist-get record :cancel) #'release)

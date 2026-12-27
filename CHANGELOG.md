@@ -63,6 +63,17 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Recognize a running server when opening the session list.** A server
+  that closes the connection immediately after returning HTTP 401 now
+  prompts for a launch token when needed. Emacs no longer tries to start
+  a second server on the same port in this case.
+  (rationale: [postmortem/237](postmortem/237-session-list-reauthentication.md))
+
+- **Recover an expired login from the session list.** When opening the
+  list or pressing `g` returns HTTP 401, Emacs asks for the external
+  server's launch token if needed and retries the list read once.
+  (rationale: [postmortem/237](postmortem/237-session-list-reauthentication.md))
+
 - **Keep the cursor visible in long drafts.** When a Thinking block
   closes, the next block follows your editing position once. Pending
   reasoning is included in the folded row.

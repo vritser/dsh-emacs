@@ -50,6 +50,42 @@
       (when (get-buffer dsh-emacs--sessions-buffer)
         (kill-buffer dsh-emacs--sessions-buffer)))))
 
+(ert-deftest dsh-emacs-test-workspace-open-rechecks-unavailable-directory ()
+  :tags '(dsh-unit)
+  (let ((noninteractive nil)
+        (online t)
+        (dsh-emacs--sessions-buffer (generate-new-buffer-name " *list-auth*"))
+        (dsh-emacs--sessions (dsh-emacs-test--session-items
+                              '(((sessionId . "cached")))))
+        (dsh-emacs--connection-session-status 'ready)
+        (dsh-emacs--current-session nil)
+        requests)
+    (unwind-protect
+        (save-window-excursion
+          (cl-letf (((symbol-function 'dsh-emacs--project-root) #'ignore)
+                    ((symbol-function 'dsh-emacs--server-alive-p)
+                     (lambda () online))
+                    ((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+                    ((symbol-function 'dsh-emacs-events-host-disconnect) #'ignore)
+                    ((symbol-function 'dsh-emacs-list-sessions)
+                     (lambda (&optional retry)
+                       (push (list dsh-emacs--connection-session-status retry)
+                             requests))))
+            (dolist (status '(ready loading stale failed))
+              (setq dsh-emacs--connection-session-status status)
+              (call-interactively #'dsh-emacs))
+            (setq online nil)
+            (call-interactively #'dsh-emacs)
+            (should (eq (current-buffer) (get-buffer dsh-emacs--sessions-buffer)))
+            (setq dsh-emacs--sessions nil
+                  online t
+                  dsh-emacs--connection-session-status 'unknown)
+            (call-interactively #'dsh-emacs)
+            (should (equal (reverse requests)
+                           '((stale t) (failed t) (unknown t))))))
+      (when-let* ((buffer (get-buffer dsh-emacs--sessions-buffer)))
+        (kill-buffer buffer)))))
+
 ;; C-c C-l belongs to the invoking chat even when another chat was opened
 ;; more recently.  Exercise the keymap and real window switch, including a
 ;; cold cache whose rows arrive after the command returns.

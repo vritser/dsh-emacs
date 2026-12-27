@@ -484,8 +484,10 @@ Failure form:
   proxy's own cookies. RPC requests disable the URL library's global cookie jar
   so that it cannot be sent alongside the explicit auth cookie. A 401 on either a
   synchronous or an asynchronous RPC clears the rejected cookie and reports an
-  authentication error; no username/password prompt is raised. The next request
-  can exchange the configured token again.
+  authentication error without a Basic username/password prompt. A foreground
+  session-list read can exchange the configured token or ask for a launch
+  token and retry the read once, including over HTTPS. Background responses
+  and writes never trigger this retry.
 - The HTTPS token exchange uses its own body-less GET and does not inherit the
   POST method or headers of the RPC that triggered it; both the first call and
   the on-demand exchange after cookie invalidation follow the same rule.

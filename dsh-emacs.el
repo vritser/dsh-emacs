@@ -376,8 +376,9 @@ Concurrent refreshes can complete out of order, so an older response must
 not roll the cache back below a newer one.")
 
 ;;;###autoload
-(defun dsh-emacs-list-sessions--fetch ()
-  "Refresh the global session cache independently of the invoking chat."
+(defun dsh-emacs-list-sessions--fetch (&optional retry-auth)
+  "Refresh the global session cache independently of the invoking chat.
+RETRY-AUTH allows a foreground refresh to renew a rejected login once."
   (dsh-emacs--server-capture-owner)
   (with-current-buffer (get-buffer-create " *dsh-session-cache*")
     (setq-local dsh-emacs--server-buffer-owner (dsh-emacs--server-capture-owner))
@@ -394,7 +395,8 @@ not roll the cache back below a newer one.")
                  (if (not ok)
                      (progn
                        (setq dsh-emacs--connection-session-status 'failed)
-                       (unless abandoned
+                       ;; The transport already reported any 401.
+                       (unless (or abandoned dsh-emacs--server-auth-rejected)
                          (message "Failed to fetch session list: %s"
                                   (dsh-emacs-rpc-error-text value))))
                    (dsh-emacs--apply-session-list value)
@@ -406,6 +408,19 @@ not roll the cache back below a newer one.")
                    (when (dsh-emacs-events--host-needed-p)
                      (dsh-emacs-list-workspaces))))
              (dsh-emacs-events--host-refresh-drain))
+           ;; Close this refresh before waiting for input.  A newer list
+           ;; can take over both during cleanup and in the minibuffer.
+           (when (and retry-auth (not ok) (not abandoned)
+                      dsh-emacs--server-auth-rejected
+                      (= generation dsh-emacs--session-list-fetch-generation)
+                      (not (active-minibuffer-window)))
+             (condition-case err
+                 (when (and (dsh-emacs--server-auth-ensure-interactive t)
+                            dsh-emacs--server-auth-cookie
+                            (= generation dsh-emacs--session-list-fetch-generation))
+                   (dsh-emacs-list-sessions--fetch))
+               (user-error (message "%s" (error-message-string err)))
+               (quit (message "dsh authentication cancelled"))))
            ;; Recover missed removals only after all live additions have
            ;; replayed.  An older request can be the last one to finish.
            (when (and (zerop dsh-emacs--host-refresh-depth)
@@ -435,14 +450,15 @@ GENERATION and BASE capture the startup that this poll belongs to."
                      " (the server process this package started has exited; see `*dsh-server*')"
                    " (see `*dsh-server*')"))))))
 
-(defun dsh-emacs-list-sessions ()
+(defun dsh-emacs-list-sessions (&optional retry-auth)
   "Fetch the session list and refresh workspaces.
+Interactively, RETRY-AUTH allows one retry after a rejected login.
 With `dsh-emacs-server-auto-start' nil this never starts or installs a
 server: an unreachable server signals a `user-error' with startup
 instructions instead.  A managed process already being started by the
 user is still awaited; an explicit `dsh-emacs-server-start' is
 unaffected."
-  (interactive)
+  (interactive (list t))
   (dsh-emacs--server-capture-owner)
   ;; Non-blocking: launch the server in the background if auto-start is
   ;; allowed.  When the server is starting, poll until it is ready before
@@ -455,7 +471,7 @@ unaffected."
          (base (dsh-emacs--server-base-url))
          (alive (dsh-emacs-server-start)))
     (if alive
-        (dsh-emacs-list-sessions--fetch)
+        (dsh-emacs-list-sessions--fetch retry-auth)
       ;; Server just launched — wait for it within the same grace period a
       ;; blocking start would use (see `dsh-emacs-server-wait-seconds'); a
       ;; cold boot regularly outlives a fixed few seconds.
@@ -2157,8 +2173,9 @@ Opening reuses the cache: the session list is kept live by the core
 cache update session creation already does, so a warm list is already
 current and re-opening it needs no session-list round trip or
 `workspace/follow' re-baseline.  Opening from a child expands its ancestors
-and fetches any missing catalogs.  A cold session cache is fetched as before;
-`g' and `dsh-emacs-list-sessions' remain the explicit refresh."
+and fetches any missing catalogs.  Fetch a cold list or one marked stale
+or failed so that opening it can restore authentication.  Use `g' or
+`dsh-emacs-list-sessions' to refresh a healthy list explicitly."
   (interactive)
   (let ((session-id (dsh-emacs--active-session-id))
         (buf (get-buffer-create dsh-emacs--sessions-buffer)))
@@ -2172,10 +2189,12 @@ and fetches any missing catalogs.  A cold session cache is fetched as before;
       (if (derived-mode-p 'dsh-emacs-session-mode)
           (dsh-emacs-events-host-connect)
         (dsh-emacs-session-mode)))
-    ;; A warm cache is the whole state the list needs; only a cold one
-    ;; (nothing fetched yet) has to be fetched.
-    (unless (consp dsh-emacs--sessions)
-      (dsh-emacs-list-sessions))
+    ;; Cached rows can outlive their login.  Keep them usable offline.
+    (when (or (not (consp dsh-emacs--sessions))
+              (and (not noninteractive)
+                   (memq dsh-emacs--connection-session-status '(stale failed))
+                   (dsh-emacs--server-alive-p)))
+      (dsh-emacs-list-sessions t))
     ;; Select before arming/rendering: the jump excludes this window from
     ;; row restoration, and centering must operate on the window just opened.
     ;; Without a jump, the render restores this window's existing row.

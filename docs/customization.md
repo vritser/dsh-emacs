@@ -539,9 +539,17 @@ that row, focus moves to the next surviving row in the previous list order,
 or the preceding row when none follows. Opening a list that is
 already live reuses the cached rows — the server's event stream keeps them
 current — and makes no session-list request. Missing ancestor catalogs are
-fetched when opening the list from a child. A cold list (nothing fetched yet) is
-fetched, and `g` refreshes on demand. Re-opening keeps the list's state:
-folded groups stay folded and an active `w` filter stays set.
+fetched when opening the list from a child. Opening fetches a cold list.
+It also refreshes stale or failed lists when the server is reachable.
+Folded groups stay folded and an active `w` filter stays set.
+
+Press `g` to refresh on demand. If opening or refreshing the list returns
+HTTP 401, Emacs tries the available launch token. For an external server,
+it asks for a new token if needed and retries the list read once after
+authentication. Paste the value after `?token=` from the latest `dsh web`
+URL. After `C-g` or a rejected token, press `g` to try again. An explicit
+`dsh-emacs-connect` connection keeps its credentials separate from the
+saved default token.
 
 ## Choosing a session preset
 
