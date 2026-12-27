@@ -1772,16 +1772,18 @@ so the caption's per-character foregrounds survive. See
 [095](../postmortem/095-running-status.md) and
 [104](../postmortem/104-auto-compaction-feedback.md).
 
-After a ready chat socket delivers input, the events module suspends further
-reads for 50ms with `set-process-filter` set to t. Bytes remain in the socket;
-each received batch still parses and dispatches synchronously in order. A
+Once a ready chat socket has at least one complete WebSocket frame, the
+events module suspends further reads for 50 ms before dispatch. A partial
+header or payload alone leaves the filter readable. A complete frame with
+a partial tail still starts the wait. Each batch keeps its wire order.
+Bytes remain in the socket while `set-process-filter` is set to t. A
 one-shot timer restores the filter saved when reads paused. Disconnect and
 connection loss cancel that process-owned timer and clear the saved filter;
 a quiet socket has no polling timer. Handshakes and the host question/approval
 channel bypass this pacing.
-This bounds process-triggered redraws that downstream text batching cannot
-prevent, adding up to about 50ms of receive latency during bursts. See
-[037](../postmortem/037-streaming-display-cpu.md).
+This limits process-triggered redraws during bursts of complete frames.
+See [037](../postmortem/037-streaming-display-cpu.md) and
+[229](../postmortem/229-frame-read-pacing.md).
 
 Explicit core/chat disconnect marks the socket retired before closing logical
 streams or deleting the process. Filters, parsing and dispatch continuations,

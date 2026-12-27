@@ -18,6 +18,11 @@ minor) and stay undated until the release is cut.
   or reasoning updates now reaches the renderer in one pass.
   (rationale: [postmortem/228](postmortem/228-packed-snapshot-replay.md))
 
+- **Receive large chat frames with fewer pauses.** The client keeps
+  reading until it has a complete WebSocket frame, avoiding repeated
+  50 ms waits while a large frame arrives in pieces.
+  (rationale: [postmortem/229](postmortem/229-frame-read-pacing.md))
+
 ## 0.9.0 - 2026-12-26
 
 ### Breaking Changes

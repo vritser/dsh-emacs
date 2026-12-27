@@ -1115,24 +1115,37 @@ Return nil while the header itself is incomplete."
   (process-put process 'dsh-emacs-event-input-tail nil)
   (process-put process 'dsh-emacs-event-input-size 0))
 
+(defconst dsh-emacs-events--read-batch-interval 0.05
+  "Seconds to accumulate chat input after a complete WebSocket frame.
+Kept aligned with `dsh-emacs-render--stream-batch-interval'.")
+
 (defun dsh-emacs-events--feed-frame-input (process chunk)
   "Queue unibyte CHUNK for PROCESS and parse only once a frame is complete.
 A fresh CHUNK that already contains a complete first frame goes straight to
 the frame reader without allocating a chunk cell; only fragmented or
 backlogged input is accumulated in the chunk queue."
   (dsh-emacs-events--harvest-event-input process)
-  (let ((needed (and (> (length chunk) 0)
-                     (null (process-get process 'dsh-emacs-event-input-head))
-                     (dsh-emacs-events--frame-total-length chunk))))
-    (if (and needed (>= (length chunk) needed))
-        (progn
-          (process-put process 'dsh-emacs-event-input chunk)
-          (dsh-emacs-events--consume-frames process))
-      (dsh-emacs-events--queue-input-chunk process chunk)
-      (when (dsh-emacs-events--complete-frame-available-p process)
-        (process-put process 'dsh-emacs-event-input
-                     (dsh-emacs-events--take-input process))
-        (dsh-emacs-events--consume-frames process)))))
+  (let* ((needed (and (null (process-get process 'dsh-emacs-event-input-head))
+                      (dsh-emacs-events--frame-total-length chunk)))
+         (input (if (and needed (>= (length chunk) needed))
+                    chunk
+                  (dsh-emacs-events--queue-input-chunk process chunk)
+                  (when (dsh-emacs-events--complete-frame-available-p process)
+                    (dsh-emacs-events--take-input process)))))
+    (when input
+      ;; Pace complete chat frames, never the reads needed to assemble one.
+      ;; Pause before dispatch, which can reenter the filter or disconnect.
+      (when (and (process-live-p process)
+                 (not (process-get process 'dsh-emacs-host-stream))
+                 (not (process-get process 'dsh-emacs-event-read-timer)))
+        (process-put process 'dsh-emacs-event-read-timer
+                     (run-at-time dsh-emacs-events--read-batch-interval nil
+                                  #'dsh-emacs-events--resume-reads process))
+        (process-put process 'dsh-emacs-event-read-filter
+                     (process-filter process))
+        (set-process-filter process t))
+      (process-put process 'dsh-emacs-event-input input)
+      (dsh-emacs-events--consume-frames process))))
 
 (defun dsh-emacs-events--consume-frames (process)
   "Decode buffered WebSocket frames, then dispatch a bounded message batch.
@@ -1194,10 +1207,6 @@ cannot hold its own connection's heartbeat behind a rendering backlog."
         (process-put process 'dsh-emacs-event-parsing nil)))
     (dsh-emacs-events--dispatch-pending process)))
 
-(defconst dsh-emacs-events--read-batch-interval 0.05
-  "Seconds to accumulate chat socket input between reads.
-Kept aligned with `dsh-emacs-render--stream-batch-interval'.")
-
 (defun dsh-emacs-events--cancel-read-timer (process)
   "Cancel PROCESS's pending socket-read resume and clear its saved filter."
   (when (processp process)
@@ -1222,62 +1231,45 @@ No repeating timer is needed: a quiet socket stays normally readable."
   (when (and (dsh-emacs-events--process-current-p process)
              (buffer-live-p (process-buffer process)))
     (condition-case err
-        (progn
-          ;; Each process read can make Emacs redisplay, even when the renderer
-          ;; merely queues text.  Let the socket accumulate the next 50ms of
-          ;; bytes instead.  A filter of t suspends reads without dropping data
-          ;; or changing connection status; the first received bytes still run
-          ;; below.  Keep the handshake and the host's question/approval channel
-          ;; immediate.
-          (when (and (process-live-p process)
-                     (process-get process 'dsh-emacs-event-ready)
-                     (not (process-get process 'dsh-emacs-host-stream))
-                     (not (process-get process 'dsh-emacs-event-read-timer)))
-            (process-put process 'dsh-emacs-event-read-timer
-                         (run-at-time dsh-emacs-events--read-batch-interval nil
-                                      #'dsh-emacs-events--resume-reads process))
-            (process-put process 'dsh-emacs-event-read-filter
-                         (process-filter process))
-            (set-process-filter process t))
-          (with-current-buffer (process-buffer process)
-            (if (process-get process 'dsh-emacs-event-ready)
-                ;; Data is already past the handshake: accumulate chunks without
-                ;; copying the pending tail and only join once a frame is whole.
-                (dsh-emacs-events--feed-frame-input
-                 process (string-to-unibyte string))
-              (let ((input (concat (or (process-get process 'dsh-emacs-event-input) "")
-                                   (string-to-unibyte string))))
-                (let ((header-end (string-match "\r\n\r\n" input)))
-                  (when header-end
-                    (if (string-match-p "\\`HTTP/[0-9.]+ 101" input)
-                        (progn
-                          (process-put process 'dsh-emacs-event-ready t)
-                          (process-put process 'dsh-emacs-event-input
-                                       (substring input (+ header-end 4)))
-                          (if (process-get process 'dsh-emacs-host-stream)
-                              ;; The core stream has no owning chat buffer: mark
-                              ;; the client-wide handshake and open its logical
-                              ;; streams only when this is still the current
-                              ;; socket (a late handshake from a replaced socket
-                              ;; must not take over).
-                              (when (eq process dsh-emacs-events--host-process)
-                                (dsh-emacs-events--host-health-stop)
-                                (setq dsh-emacs-events--host-ready t)
-                                (dsh-emacs-events--host-open process))
-                            (let ((chat (dsh-emacs-events--chat process)))
-                              (when (buffer-live-p chat)
-                                (with-current-buffer chat
-                                  (setq dsh-emacs--event-ready t)
-                                  (setq dsh-emacs--ws-last-event-time (float-time))
-                                  (dsh-emacs-events--health-stop)))
-                              ;; 0.1.2: open the chat's `session/follow' logical
-                              ;; stream once the socket upgrade completed, then
-                              ;; re-open per-connection feature streams.
-                              (when (dsh-emacs-events--follow-open process)
-                                (dsh-emacs-jobs-reopen chat)
-                                (dsh-emacs--question-watch-reopen chat))))
-                          (dsh-emacs-events--consume-frames process))
-                      (delete-process process))))))))
+        (with-current-buffer (process-buffer process)
+          (if (process-get process 'dsh-emacs-event-ready)
+              ;; Data is already past the handshake: accumulate chunks without
+              ;; copying the pending tail and only join once a frame is whole.
+              (dsh-emacs-events--feed-frame-input
+               process (string-to-unibyte string))
+            (let ((input (concat (or (process-get process 'dsh-emacs-event-input) "")
+                                 (string-to-unibyte string))))
+              (let ((header-end (string-match "\r\n\r\n" input)))
+                (when header-end
+                  (if (string-match-p "\\`HTTP/[0-9.]+ 101" input)
+                      (progn
+                        (process-put process 'dsh-emacs-event-ready t)
+                        (process-put process 'dsh-emacs-event-input
+                                     (substring input (+ header-end 4)))
+                        (if (process-get process 'dsh-emacs-host-stream)
+                            ;; The core stream has no owning chat buffer: mark
+                            ;; the client-wide handshake and open its logical
+                            ;; streams only when this is still the current
+                            ;; socket (a late handshake from a replaced socket
+                            ;; must not take over).
+                            (when (eq process dsh-emacs-events--host-process)
+                              (dsh-emacs-events--host-health-stop)
+                              (setq dsh-emacs-events--host-ready t)
+                              (dsh-emacs-events--host-open process))
+                          (let ((chat (dsh-emacs-events--chat process)))
+                            (when (buffer-live-p chat)
+                              (with-current-buffer chat
+                                (setq dsh-emacs--event-ready t)
+                                (setq dsh-emacs--ws-last-event-time (float-time))
+                                (dsh-emacs-events--health-stop)))
+                            ;; 0.1.2: open the chat's `session/follow' logical
+                            ;; stream once the socket upgrade completed, then
+                            ;; re-open per-connection feature streams.
+                            (when (dsh-emacs-events--follow-open process)
+                              (dsh-emacs-jobs-reopen chat)
+                              (dsh-emacs--question-watch-reopen chat))))
+                        (dsh-emacs-events--consume-frames process))
+                    (delete-process process)))))))
       (error
        (when (dsh-emacs-events--process-owner-current-p process)
          (unless (dsh-emacs-events--socket-loss-p process err)
