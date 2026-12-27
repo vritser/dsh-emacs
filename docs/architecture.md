@@ -1085,6 +1085,14 @@ match the active question before closing its minibuffer. Plan documents and
 approval cards remain independent of this slot. See
 [decision record 208](../postmortem/208-question-input-deferral.md).
 
+The active batch stays in the queue until the reader finishes. Closing
+the chat detaches its batches and interrupts its reader after the close
+hook returns. The drain skips detached entries. A matching follow snapshot
+reattaches them, restores deadline watches and restarts any interrupted
+batch. A remote cancellation or new generation removes the delivery.
+Only the live delivery can authorize an answer. See
+[decision record 233](../postmortem/233-reopen-unanswered-questions.md).
+
 `dsh-emacs-interaction.el` owns question scheduling, approval state,
 cancellation, foreground wait claims, late answers and the buffer-local
 question projection mirror. Events requires this owner directly and supplies
@@ -1102,7 +1110,7 @@ Session labels can use the raw session id
 when the coordinator's name formatter is not loaded. See
 [decision record 175](../postmortem/175-interaction-module-owner.md).
 
-During WebSocket dispatch, `dsh-emacs--question-requested` schedules the
+During WebSocket dispatch, `dsh-emacs--interaction-drain` schedules the
 reader on a zero-delay timer. The dispatcher can then consume a host
 `cancel` frame while the question is open. See
 [decision record 165](../postmortem/165-prompt-dispatcher.md).
@@ -2017,8 +2025,9 @@ gate in `dsh-emacs-events.el`. See
   emits) and the approval/question waterfalls. A live `api-session/error`
   goes directly to the open chat for that session only outside an open
   turn; a failed turn supersedes any matching live row with its durable
-  failure row. It has no transcript sequence or directory state to replay. The session list, any live
-  chat or a pending approval retains the connection. A chat opened without the
+  failure row. It has no transcript sequence or directory state to replay.
+  The session list, any live chat, a pending approval or an unanswered
+  question retains the connection. A chat opened without the
   list still receives queue projections and question/approval waterfalls.
   The stream closes when its last owner goes away. Synchronous
   connect failures are reported and retried without aborting chat

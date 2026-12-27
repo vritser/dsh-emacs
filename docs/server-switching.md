@@ -42,9 +42,10 @@ or a response currently being processed. Finish or explicitly discard that
 work and retry. No force-discard command is provided. A running server turn
 alone does not prevent disconnect; it continues on the server.
 
-An unanswered tool permission keeps an implicit connection open after
-the last chat closes. An explicit connection stays open even after all
-requests settle. Disconnecting expires outstanding permission buttons.
+An unanswered tool permission or question keeps an implicit connection
+open after the last chat closes. An explicit connection stays open even
+after all requests settle. Disconnecting expires outstanding permission
+buttons and clears queued question prompts.
 
 Old chat buffers are closed, not retained as interactive snapshots. Reopening
 a session reloads its history. Per-session input history is cleared; explicitly

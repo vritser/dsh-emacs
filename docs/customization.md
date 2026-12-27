@@ -896,6 +896,12 @@ only. Commands, button labels and saved audit records keep their original text.
 
 ## `ask` question prompts
 
+If you close a chat before finishing a question group, reopen it on the
+same connection to answer from the first question. This also works for
+questions already queued behind another prompt. Closing the chat discards
+partial answers. The server can still withdraw the request or let its
+deadline expire. Pressing `C-g` explicitly abandons the group.
+
 Each question is one minibuffer read. The question text is the prompt, the
 options are the completion candidates, and each candidate carries its own
 description as a completion annotation (visible in the `*Completions*`

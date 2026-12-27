@@ -72,7 +72,7 @@ An explicit nil clear is a real update, so it must differ from this value.")
 
 ;; A client-wide core `/api/remote.mux' connection carries the event,
 ;; control, reading and workspace streams.  It is not scoped
-;; to one buffer.  The session list, live chats and approvals awaiting a
+;; to one buffer.  The session list, live chats and interactions awaiting a
 ;; decision all retain it until the last owner goes away (see
 ;; `dsh-emacs-events--host-maybe-disconnect').  Workspace/session/archive
 ;; changes refresh the caches and the list in place, and a chat opened
@@ -153,11 +153,14 @@ this window collapse into one trailing timer repaint.")
 ;; Owned by dsh-emacs-interaction.el (`defvar-local'); projection consumers
 ;; and the late-answer command share it with the result renderer.
 (defvar dsh-emacs--session-questions)
+(defvar dsh-emacs--question-queue)
 (defvar dsh-emacs--modeline-run-start)
 (defvar dsh-emacs-history-window)
 (declare-function dsh-emacs-history--start-load "dsh-emacs-history"
                   (count &optional visit))
 (declare-function dsh-emacs--approval-find "dsh-emacs-interaction" (event-id))
+(declare-function dsh-emacs--question-find "dsh-emacs-interaction" (event-id))
+(declare-function dsh-emacs--question-restore "dsh-emacs-interaction" (session-id))
 (declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
 (declare-function dsh-emacs--seed-input-history "dsh-emacs-input" (events session-id &optional older))
 (declare-function dsh-emacs--chat-buffer-sync "dsh-emacs" (session-id))
@@ -874,6 +877,7 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
         (dsh-emacs-events--apply-snapshot-projections
          session-id projections)
         (dsh-emacs--approval-restore session-id)
+        (dsh-emacs--question-restore session-id)
         (when (markerp dsh-emacs--subagent-departure)
           (when (marker-buffer dsh-emacs--subagent-departure)
             (xref-push-marker-stack dsh-emacs--subagent-departure))
@@ -2015,6 +2019,7 @@ retires a pending waterfall by `eventId'."
              ;; Pass new requests on, but keep deliveries already claimed
              ;; before this chat closed.
              (when (and event-id dsh-emacs-events--client-id
+                        (not (dsh-emacs--question-find event-id))
                         (not (dsh-emacs--approval-find event-id)))
                (dsh-emacs--events-result-async
                 dsh-emacs-events--client-id event-id
@@ -2298,10 +2303,11 @@ work already done instead of starting the connect over."
        (process-live-p dsh-emacs-events--host-process)))
 
 (defun dsh-emacs-events--host-needed-p (&optional except)
-  "Return non-nil while a connection, UI or live approval needs the core stream.
+  "Return non-nil while a connection, UI or live interaction needs the core stream.
 EXCEPT is a buffer releasing ownership on death or a major mode change."
   (or dsh-emacs--connection-attempt
       (eq dsh-emacs--connection-status 'connected)
+      dsh-emacs--question-queue
       dsh-emacs--approval-queue
       (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
                   (buffer (get-buffer name))
@@ -2320,7 +2326,7 @@ EXCEPT is a buffer releasing ownership on death or a major mode change."
 
 (defun dsh-emacs-events--host-maybe-disconnect ()
   "Close the core stream if this buffer was its last owner.
-Pending approvals retain the stream even when their chat is closed."
+Pending questions and approvals retain it even when their chat is closed."
   (unless (dsh-emacs-events--host-needed-p (current-buffer))
     (dsh-emacs-events-host-disconnect)))
 

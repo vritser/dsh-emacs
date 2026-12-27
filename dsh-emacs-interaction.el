@@ -142,9 +142,9 @@ original reason.  Only translations supplied by the host are displayed."
 ;; knows which session asked.
 
 (defvar dsh-emacs--question-queue nil
-  "Pending `user-questions/request' waterfalls awaiting the single
-interactive answering slot; each entry is (CHAT EVENT-ID SESSION-ID
-QUESTIONS WAIT).")
+  "Unanswered waterfalls, including the one currently being read.
+Each entry is (CHAT EVENT-ID SESSION-ID QUESTIONS WAIT TIMEOUT-ID).
+CHAT is nil until a closed session reopens on this connection.")
 
 (defvar dsh-emacs--approval-queue nil
   "Live approval plists, newest first.  Each delivery has its own identity.
@@ -152,6 +152,10 @@ QUESTIONS WAIT).")
 the owning buffer (nil while detached).  :request holds the decoded
 request and :display-reason the translation selected on arrival.
 Only live cards in state pending, sending or failed stay in the queue.")
+
+(defun dsh-emacs--question-find (event-id)
+  "Return the unanswered question delivery for EVENT-ID, even if detached."
+  (cl-find event-id dsh-emacs--question-queue :key #'cadr :test #'equal))
 
 (defun dsh-emacs--approval-find (event-id)
   "Return the live approval for waterfall EVENT-ID, if any."
@@ -177,7 +181,7 @@ or (late-answer) while the late-answer picker and reader run.  It owns only
 the synchronous interaction; a timed question's wait claim can outlive it.")
 
 (defvar dsh-emacs--waterfall-cancelled-event-id nil
-  "Waterfall event id cancelled while its minibuffer was active.
+  "Event id whose reader was interrupted by withdrawal or chat closure.
 Bound by the interaction drain for each frame, so no stale outcome is sent.")
 
 (defvar-local dsh-emacs--session-questions nil
@@ -209,7 +213,7 @@ is recorded on the card that asked the question."
           (dsh-protocol-settled-question-answers settled)))))))
 
 (defun dsh-emacs--waterfall-cancelled-p ()
-  "Non-nil when the host withdrew the question being read."
+  "Non-nil when the current question reader must discard its answers."
   (and (eq (car-safe dsh-emacs--interaction-active) 'question)
        (equal (cdr dsh-emacs--interaction-active)
               dsh-emacs--waterfall-cancelled-event-id)))
@@ -383,20 +387,21 @@ In a chat, target the oldest timed question shown in its mode line."
       (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain))))
 
 (defun dsh-emacs--interaction-drain ()
-  "Read queued questions in order while the minibuffer is available."
-  (unless dsh-emacs--interaction-active
-    (if (> (minibuffer-depth) 0)
-        ;; Starting a reader inside another minibuffer would nest prompts;
-        ;; wait for the outer minibuffer to exit before resuming.
-        (when dsh-emacs--question-queue
-          (add-hook 'minibuffer-exit-hook #'dsh-emacs--interaction-minibuffer-exit))
-      (while dsh-emacs--question-queue
-        (let* ((frame (pop dsh-emacs--question-queue))
-               (dsh-emacs--interaction-active (cons 'question (cadr frame)))
-               (dsh-emacs--waterfall-cancelled-event-id nil))
-          (unwind-protect
-              (dsh-emacs--question-answer frame)
-            (dsh-emacs--question-stop-watch (cadr frame))))))))
+  "Read attached questions in order while the minibuffer is available."
+  (cond
+   ((or dsh-emacs--interaction-active (null dsh-emacs--question-queue)))
+   ;; Both a new delivery and a reopened chat can start a reader.  Leave
+   ;; the dispatcher free to consume a remote cancel in either case.
+   ((bound-and-true-p dsh-emacs-events--dispatching)
+    (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain))
+   ((> (minibuffer-depth) 0)
+    (add-hook 'minibuffer-exit-hook #'dsh-emacs--interaction-minibuffer-exit))
+   (t
+    (cl-loop for frame = (cl-find-if #'car dsh-emacs--question-queue)
+             while frame do
+             (let ((dsh-emacs--interaction-active (cons 'question (cadr frame)))
+                   (dsh-emacs--waterfall-cancelled-event-id nil))
+               (dsh-emacs--question-answer frame))))))
 
 
 (defun dsh-emacs--question-session-label (session-id)
@@ -445,54 +450,57 @@ waterfalls back before calling CALLBACK."
        (funcall callback ok value)))))
 
 (defun dsh-emacs--question-answer (frame)
-  "Read and answer one question FRAME in its owning chat buffer.
+  "Read and answer one question FRAME for its owning chat.
 Called with the shared interaction slot held.  The answer goes to
 `$events/result' carrying the current `$events' generation's client-id.
 A timed frame claims its foreground wait before reading, so the host cannot
 expire the question out from under the user.  A submitted answer keeps the
 claim until its asynchronous response arrives; other exits release it."
-  (pcase-let* ((`(,chat ,event-id ,session-id ,raw-questions ,wait) frame)
+  (pcase-let* ((`(,chat ,event-id ,session-id ,raw-questions ,wait . ,_) frame)
                (questions (dsh-protocol--list raw-questions))
-               (claim nil)
+               (claim nil) (answers nil)
                (submitted nil))
     (unwind-protect
         (condition-case err
             (progn
-              (setq claim
-                    (and wait
-                         (dsh-protocol-question-wait-timed wait)
-                         (dsh-emacs--question-claim-wait
-                          chat session-id
-                          (dsh-protocol-question-wait-call-id wait))))
-              (let ((answers
-                     (unless (dsh-emacs--waterfall-cancelled-p)
-                       (when (buffer-live-p chat)
-                         (with-current-buffer chat
-                           (dsh-emacs--collect-question-answers
-                            questions session-id))))))
-                (cond
-                 ((equal event-id dsh-emacs--waterfall-cancelled-event-id)
-                  (message "Question was answered elsewhere"))
-                 (answers
-                  (dsh-emacs--events-result-async
-                   dsh-emacs-events--client-id
-                   event-id
-                   (dsh-protocol-question-result-outcome answers)
-                   (lambda (ok value)
-                     (unwind-protect
-                         (if ok
-                             (message "Answered %d question(s)" (length answers))
-                           (message "Question response not accepted (%s)" value))
-                       (dsh-emacs--question-release-wait claim)
-                       (setq claim nil))))
-                  (setq submitted t))
-                 (t
-                  ;; No choices collected (aborted via an empty no-option
-                  ;; input, or the chat buffer died): abandon the whole
-                  ;; waterfall — outcome kind `rejected' with an error body
-                  ;; (dsh web's "abandon questions") so the ask aborts
-                  ;; host-side and the run is never left blocked.
-                  (dsh-emacs--question-decline event-id)))))
+              (unwind-protect
+                  (progn
+                    (when (and wait (dsh-protocol-question-wait-timed wait))
+                      (setq claim
+                            (dsh-emacs--question-claim-wait
+                             chat session-id
+                             (dsh-protocol-question-wait-call-id wait))))
+                    ;; Emacs restores the reader's original buffer on exit.
+                    ;; The chat and its socket can both disappear mid-read.
+                    (when (and (buffer-live-p chat)
+                               (not (dsh-emacs--waterfall-cancelled-p)))
+                      (setq answers
+                            (with-temp-buffer
+                              (dsh-emacs--collect-question-answers
+                               questions session-id)))))
+                ;; Retire before sending.  On interruption the chat detached
+                ;; the frame for reopening or the host already removed it.
+                (unless (dsh-emacs--waterfall-cancelled-p)
+                  (setq dsh-emacs--question-queue
+                        (delq frame dsh-emacs--question-queue))
+                  (dsh-emacs--question-stop-watch event-id)))
+              (cond
+               ((dsh-emacs--waterfall-cancelled-p)
+                (unless (memq frame dsh-emacs--question-queue)
+                  (message "Question was answered elsewhere")))
+               (answers
+                (dsh-emacs--events-result-async
+                 dsh-emacs-events--client-id event-id
+                 (dsh-protocol-question-result-outcome answers)
+                 (lambda (ok value)
+                   (unwind-protect
+                       (if ok
+                           (message "Answered %d question(s)" (length answers))
+                         (message "Question response not accepted (%s)" value))
+                     (dsh-emacs--question-release-wait claim)
+                     (setq claim nil))))
+                (setq submitted t))
+               (t (dsh-emacs--question-decline event-id))))
           (quit
            (unless (equal event-id dsh-emacs--waterfall-cancelled-event-id)
              (dsh-emacs--question-decline event-id)))
@@ -857,8 +865,9 @@ area; each option's description rides along with its candidate."
          (dsh-emacs--question-multi
           (dsh-protocol-question-multi-select question))
          ;; The session label is redundant in the asking buffer.
-         (same-buffer (and (boundp 'dsh-emacs--buffer-session)
-                           (equal dsh-emacs--buffer-session session-id)))
+         (same-buffer (equal (buffer-local-value 'dsh-emacs--buffer-session
+                                                 (window-buffer))
+                             session-id))
          (dsh-emacs--question-where
           (concat
            (if (and session-id (not (string-empty-p session-id))
@@ -992,43 +1001,34 @@ filter: Quit\".
 A waterfall whose EVENT-ID is already pending (queued or active) is
 dropped instead of asked twice, mirroring the approval flow.
 Explicit plan-review intent opens a document without occupying the minibuffer."
+  (when (dsh-emacs--question-find event-id)
+    (cl-return-from dsh-emacs--question-requested))
   (when (and timeout-id (buffer-live-p chat)
              (not (dsh-emacs--question-clock-for-event event-id)))
     (dsh-emacs--question-watch-timeout chat event-id session-id timeout-id))
   (when (dsh-emacs-plan--request chat event-id session-id questions)
     (cl-return-from dsh-emacs--question-requested))
-  (unless (or (equal dsh-emacs--interaction-active (cons 'question event-id))
-              (cl-some (lambda (entry)
-                         (equal event-id (nth 1 entry)))
-                       dsh-emacs--question-queue))
-    (setq dsh-emacs--question-queue
-          (nconc dsh-emacs--question-queue
-                 (list (list chat event-id session-id questions wait))))
-    ;; Desktop notice, turn-finish style (`dsh-emacs-enable-notifications'):
-    ;; the answering prompt may wait behind another session's prompt, so
-    ;; announce a pending question even when the user is away from the
-    ;; chat.  Acceptance-gated: a replayed duplicate waterfall is dropped
-    ;; above and must never re-notify.
-    (when (buffer-live-p chat)
-      (let* ((qs (dsh-protocol--list questions))
-             (first-text
-              (dsh-protocol-question-text
-               (dsh-protocol--struct #'dsh-protocol-question-p
-                                     #'dsh-protocol-question--from-alist
-                                     (car qs))))
-             (count (length qs))
-             (body (format "Question%s%s"
-                           (if (stringp first-text)
-                               (format ": %s" first-text)
-                             "")
-                           (if (> count 1)
-                               (format " (+%d more)" (1- count))
-                             ""))))
-        (dsh-emacs-notify--post session-id body chat))))
-  ;; Keep dispatch free to consume a remote cancel while reading.
-  (if (bound-and-true-p dsh-emacs-events--dispatching)
-      (dsh-emacs--server-run-later 0 nil #'dsh-emacs--interaction-drain)
-    (dsh-emacs--interaction-drain)))
+  (setq dsh-emacs--question-queue
+        (nconc dsh-emacs--question-queue
+               (list (list chat event-id session-id questions wait timeout-id))))
+  ;; Notify once on delivery, even if another session owns the reader.
+  (when (buffer-live-p chat)
+    (let* ((qs (dsh-protocol--list questions))
+           (first-text
+            (dsh-protocol-question-text
+             (dsh-protocol--struct #'dsh-protocol-question-p
+                                   #'dsh-protocol-question--from-alist
+                                   (car qs))))
+           (count (length qs))
+           (body (format "Question%s%s"
+                         (if (stringp first-text)
+                             (format ": %s" first-text)
+                           "")
+                         (if (> count 1)
+                             (format " (+%d more)" (1- count))
+                           ""))))
+      (dsh-emacs-notify--post session-id body chat)))
+  (dsh-emacs--interaction-drain))
 
 (defun dsh-emacs--question-decline (event-id)
   "Abandon a whole `user-questions/request' waterfall EVENT-ID.
@@ -1056,10 +1056,11 @@ re-asks a finished question.  When the matching waterfall owns the active
 minibuffer, close it and let its drain retire without sending an outcome."
   (dsh-emacs--question-stop-watch event-id)
   (dsh-emacs-plan--cancel event-id)
-  (setq dsh-emacs--question-queue
-        (cl-remove-if (lambda (entry)
-                        (equal event-id (nth 1 entry)))
-                      dsh-emacs--question-queue))
+  (when-let* ((frame (dsh-emacs--question-find event-id)))
+    (setq dsh-emacs--question-queue (delq frame dsh-emacs--question-queue))
+    (when (and (null (car frame)) dsh-emacs-events--host-process
+               (not (dsh-emacs-events--host-needed-p)))
+      (dsh-emacs-events-host-disconnect)))
   (when (equal dsh-emacs--interaction-active (cons 'question event-id))
     (setq dsh-emacs--waterfall-cancelled-event-id event-id)
     (when (active-minibuffer-window)
@@ -1334,14 +1335,40 @@ Keep its original reason for audit matching and its translation for display."
     (dsh-emacs--approval-update frame 'cancelled)))
 
 (defun dsh-emacs--interaction-chat-closed ()
-  "Stop this chat's deadline observers and detach its live approvals.
-Queued questions retain their normal answer or decline path."
+  "Detach this chat's unanswered deliveries and stop its deadline observers."
+  (dolist (frame dsh-emacs--question-queue)
+    (when (eq (car frame) (current-buffer))
+      (setcar frame nil)
+      (when (equal dsh-emacs--interaction-active (cons 'question (cadr frame)))
+        (setq dsh-emacs--waterfall-cancelled-event-id (cadr frame))
+        ;; Aborting inside a kill hook would interrupt the kill itself.
+        ;; A replacement reader can have the same event ID but a new slot.
+        (when (active-minibuffer-window)
+          (let ((owner dsh-emacs--interaction-active))
+            (run-at-time 0 nil
+                         (lambda ()
+                           (when (and (eq owner dsh-emacs--interaction-active)
+                                      (= (minibuffer-depth) 1))
+                             (abort-recursive-edit)))))))))
   (dolist (clock dsh-emacs--question-deadlines)
     (when (eq (plist-get clock :chat) (current-buffer))
       (dsh-emacs--question-stop-watch (plist-get clock :event))))
   (dolist (frame dsh-emacs--approval-queue)
     (when (eq (plist-get frame :chat) (current-buffer))
       (setf (plist-get frame :chat) nil))))
+
+(defun dsh-emacs--question-restore (session-id)
+  "Resume unanswered deliveries for SESSION-ID after its chat reopens."
+  (let ((chat (current-buffer)) restored)
+    (dolist (frame dsh-emacs--question-queue)
+      (pcase-let ((`(,owner ,event-id ,session ,_ ,_ ,timeout-id) frame))
+        (when (and (null owner) (equal session-id session))
+          (setcar frame chat)
+          (setq restored t)
+          (when timeout-id
+            (dsh-emacs--question-watch-timeout
+             chat event-id session-id timeout-id)))))
+    (when restored (dsh-emacs--interaction-drain))))
 
 (defun dsh-emacs--approval-restore (session-id)
   "Reattach SESSION-ID's live deliveries after replaying its tool calls."

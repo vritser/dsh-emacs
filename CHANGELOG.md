@@ -42,6 +42,12 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Answer unfinished questions after reopening a chat.** Closing a chat
+  during a question keeps the group available on the same connection.
+  Reopening the chat prompts again from the first question if the server
+  still needs an answer.
+  (rationale: [postmortem/233](postmortem/233-reopen-unanswered-questions.md))
+
 - **Recover approvals after cookie reauthentication.** When a 401 mints a
   new login Peer, or `$events/result` reports
   `gateway/interactions-forbidden`, the stale core event stream is retired

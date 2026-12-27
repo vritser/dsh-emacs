@@ -64,6 +64,68 @@
         (should-not (memq #'dsh-emacs--interaction-minibuffer-exit
                           minibuffer-exit-hook))))))
 
+(ert-deftest dsh-emacs-gui-question-reopens-after-chat-kill ()
+  "Close a chat under a live reader, then select an option on reopening."
+  (skip-unless (display-graphic-p))
+  (let* ((chat (generate-new-buffer " *dsh original chat*"))
+         (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+         (dsh-emacs--question-queue nil)
+         (dsh-emacs--interaction-active nil)
+         (dsh-emacs-enable-notifications nil)
+         (dsh-emacs-events--client-id "client")
+         (unread-command-events nil)
+         (reader (symbol-function 'completing-read-multiple))
+         prompts replies reader-error
+         (minibuffer-setup-hook
+          (cons (lambda ()
+                  (push (minibuffer-prompt) prompts)
+                  (if (buffer-live-p chat)
+                      (run-at-time 0 nil #'kill-buffer chat)
+                    (setq unread-command-events (list ?2 ?\r))))
+                minibuffer-setup-hook)))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer chat)
+          (dsh-emacs-mode)
+          (setq-local dsh-emacs--buffer-session "s")
+          (puthash "s" chat dsh-emacs--chat-buffers)
+          (cl-letf (((symbol-function 'completing-read-multiple)
+                     (lambda (&rest args)
+                       (condition-case err
+                           (apply reader args)
+                         (error
+                          (setq reader-error err)
+                          (signal (car err) (cdr err))))))
+                    ((symbol-function 'dsh-emacs--events-result-async)
+                     (lambda (client id outcome callback)
+                       (push (list client id outcome) replies)
+                       (funcall callback t nil))))
+            (with-timeout (5 (ert-fail "Question reader did not close or resume"))
+              (dsh-emacs--question-requested
+               chat "event" "s" '(((id . "q") (question . "Color?")
+                                   (options . [((label . "Red")) ((label . "Blue"))]))))
+              (should-not (buffer-live-p chat))
+              (should-not (active-minibuffer-window))
+              (should-not reader-error)
+              (should-not replies)
+              (with-temp-buffer
+                (switch-to-buffer (current-buffer))
+                (dsh-emacs-mode)
+                (setq-local dsh-emacs--buffer-session "s")
+                (puthash "s" (current-buffer) dsh-emacs--chat-buffers)
+                (let ((dsh-emacs-events--dispatching t))
+                  (dsh-emacs-events--follow-snapshot (current-buffer) '((cursor . 0))))
+                (should (= 1 (length prompts)))
+                (while (not replies) (accept-process-output nil 0.05))))
+            (should (= 2 (length prompts)))
+            (should (equal (car prompts) (cadr prompts)))
+            (should (equal replies
+                           '(("client" "event"
+                              ((kind . "result")
+                               (value (answers . [((id . "q")
+                                                   (selected . ["Blue"]))])))))))))
+      (when (buffer-live-p chat) (kill-buffer chat)))))
+
 (ert-deftest dsh-emacs-gui-hold-question-without-answering ()
   "Hold a blocking deadline inside a real reader and keep the typed answer."
   (skip-unless (display-graphic-p))
