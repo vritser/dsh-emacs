@@ -1856,18 +1856,18 @@
 
 ;; The running preview must not depend on match data: whitespace around blank
 ;; lines used to leave a `string-match' loop stuck and froze Emacs while a Think
-;; row streamed.  One linear split now finds the newest completed paragraph.
+;; row streamed.  The scanner advances from the saved newline position.
 (ert-deftest dsh-emacs-test-stream-thinking-inline-preview-whitespace-separators ()
   :tags '(dsh-unit)
-  (ert-info ((format "%s" "inline-live-preview-whitespace-separators"))
-    (should (equal (dsh-emacs-render--thinking-live-preview
-                    "a\n\nb  \n\n  **c**\n\n")
-                   "c"))
-    (should (equal (dsh-emacs-render--thinking-live-preview
-                    "a\n\n\nb")
-                   "a"))
-    (should (equal (dsh-emacs-render--thinking-live-preview "tail only")
-                   nil))))
+  (pcase-dolist (`(,text ,expected) '(("a\n\nb  \n\n  **c**\n\n" "c")
+                                    ("a\n\n\nb" "a")
+                                    ("tail only" nil)))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (let* ((dsh-emacs-thinking-style 'inline)
+             (state (dsh-emacs-render--start-thinking-stream
+                     '((data (turn . 1) (step . 1))) text)))
+        (should (equal (plist-get state :preview) expected))))))
 
 ;; A Think row never falls back to a clock: without a preview it is the label
 ;; alone, both while running and after it settles.
@@ -1916,7 +1916,15 @@
           (should (plist-get dsh-emacs--streaming-thinking :inline))
           (should (= 1 (cl-count ?✶ (buffer-string))))
           ;; The second paragraph completed, so the running preview advanced.
-          (should (equal (map-elt state :label-right) "second")))))))
+          (should (equal (map-elt state :label-right) "second"))))
+      ;; The new option takes effect at the very next block, even if
+      ;; there is no intervening text delta.
+      (let ((next (dsh-emacs-render--start-thinking-stream
+                   '((data (turn . 1) (step . 1) (chunk (index . 1))))
+                   "expanded body")))
+        (should-not (plist-get next :inline))
+        (should (string-match-p "expanded body" (buffer-string)))
+        (should (= 2 (cl-count ?✶ (buffer-string))))))))
 
 ;; A correction keeps each inline row at its own position instead of folding
 ;; every reasoning block into one row above the answer.

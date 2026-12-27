@@ -752,30 +752,44 @@ space.  Empty/whitespace-only TEXT yields nil."
            (first (string-trim first)))
       (and (not (string-empty-p first)) first))))
 
-(defun dsh-emacs-render--thinking-live-preview (text)
-  "Return the running preview for reasoning TEXT, or nil.
-Mirrors dsh web: the first line of the latest paragraph completed so far, so
-the collapsed row advances as the model thinks.  A tail paragraph without a
-closing blank line is still in flight and contributes nothing; bold markers
-(`**') are dropped and `dsh-emacs-thinking-preview-max' bounds the width."
-  (let ((latest nil)
-        ;; The last element is the still-streaming tail unless TEXT ends with
-        ;; a blank line: `butlast' drops it, and a trailing empty element has
-        ;; no first line to show anyway.  Splitting in one pass (instead of a
-        ;; `string-match' loop) keeps this linear and independent of match data
-        ;; that helpers such as `string-trim' may overwrite.
-        (paragraphs (butlast (split-string
-                              (replace-regexp-in-string "\r" "" text)
-                              "\n\\(?:[ \t]*\n\\)+"))))
-    (dolist (paragraph paragraphs)
-      (let* ((line (car (split-string paragraph "\n")))
-             (line (string-trim
-                    (replace-regexp-in-string "\*\*" "" (or line "")))))
-        (unless (string-empty-p line)
-          (setq latest line))))
-    (when (and latest (> dsh-emacs-thinking-preview-max 0))
-      (truncate-string-to-width latest dsh-emacs-thinking-preview-max
-                                nil nil "..."))))
+(defun dsh-emacs-render--thinking-live-preview (text state)
+  "Consume TEXT and return STATE's first line of the latest complete paragraph.
+Keep incomplete lines in reverse pieces until the newline arrives, even
+when a CRLF spans two batches."
+  (let ((text (replace-regexp-in-string "\r" "" text))
+        (parts (plist-get state :line-parts))
+        (first (plist-get state :first-line))
+        (latest (plist-get state :latest-line))
+        (start 0) end)
+    (while (setq end (string-match-p "\n" text start))
+      (let ((line (substring text start end)))
+        (when parts
+          (setq line (apply #'concat (nreverse (cons line parts)))
+                parts nil))
+        (cond
+         ((and first (string-match-p "\\`[ \t]*\\'" line))
+          (when (stringp first)
+            (let ((label (string-trim
+                          (replace-regexp-in-string "[*]+" "" first))))
+              (unless (string-empty-p label) (setq latest label))))
+          ;; Further blank lines belong to the same separator.
+          (setq first 'between))
+         ((not (stringp first)) (setq first line))))
+      (setq start (1+ end)))
+    (when (< start (length text))
+      (push (if (zerop start) text (substring text start)) parts))
+    (setf (plist-get state :line-parts) parts
+          (plist-get state :first-line) first)
+    (unless (and (eq latest (plist-get state :latest-line))
+                 (eql dsh-emacs-thinking-preview-max
+                      (plist-get state :preview-width)))
+      (setf (plist-get state :latest-line) latest
+            (plist-get state :preview-width) dsh-emacs-thinking-preview-max
+            (plist-get state :preview)
+            (when (and latest (> dsh-emacs-thinking-preview-max 0))
+              (truncate-string-to-width latest dsh-emacs-thinking-preview-max
+                                        nil nil "..."))))
+    (plist-get state :preview)))
 
 (defun dsh-emacs-render--thinking-stream-text (state)
   "Return STATE's full accumulated reasoning text, concatenating on demand."
@@ -981,7 +995,8 @@ The plist contains :key, :index, :start, :end, :chunks, :all, :text, :ns,
 :block-id and :timer.  Pending deltas are collected in reverse order
 (…:chunks) and inserted every 100ms; :all keeps every delta of the block for
 finalization and :text caches its concatenation until the next delta.  Inline
-streams also cache their last rendered preview in :preview.  Reasoning
+streams retain incomplete line pieces, the current paragraph's first
+line and the last completed heading for the :preview label.  Reasoning
 deltas grow a raw body below the \"✶ Think\" header; when the block ends
 (text resumes, a new block index or `assistant/message') the raw region is
 replaced by the collapsible Think fragment.")
@@ -1970,99 +1985,61 @@ rendered in full."
                   (timer (plist-get state :timer)))
         (cancel-timer timer)
         (setf (plist-get state :timer) nil)
-        (let ((windows (dsh-emacs-render--following-windows)))
-          (if (plist-get state :inline)
-              (let* ((ns (plist-get state :ns))
-                     (block-id (plist-get state :block-id))
-                     (block (dsh-emacs-ui-find-block ns block-id))
-                     (displayed (and block
-                                     (get-text-property
+        (let* ((text (apply #'concat (nreverse (plist-get state :chunks))))
+               (inline (plist-get state :inline))
+               (block (and inline
+                           (dsh-emacs-ui-find-block (plist-get state :ns)
+                                                   (plist-get state :block-id))))
+               (displayed (and block (get-text-property
                                       (car block) 'dsh-emacs-ui-state)))
-                     (preview (dsh-emacs-render--thinking-live-preview
-                               (dsh-emacs-render--thinking-stream-text state))))
-                ;; An unchanged collapsed row has no visible work to do;
-                ;; leave its snapshot in place and wait for the next preview
-                ;; change, expansion, or final reconciliation.  A cached body
-                ;; from an earlier expansion is the exception: refresh once so
-                ;; the stored live body replaces it before later deltas skip.
-                (unless (and displayed
-                             (map-elt displayed :collapsed)
-                             (null (map-elt displayed :body-cache))
-                             (equal (plist-get state :preview) preview)
-                             (equal (map-elt displayed :label-right) preview))
-                  (setf (plist-get state :preview) preview)
+               (preview (and inline
+                             (dsh-emacs-render--thinking-live-preview text state))))
+          (setf (plist-get state :chunks) nil)
+          ;; A previously expanded row may still hold a stale cached body.
+          ;; Otherwise an unchanged collapsed preview needs no viewport work.
+          (unless (and displayed (map-elt displayed :collapsed)
+                       (null (map-elt displayed :body-cache))
+                       (equal (map-elt displayed :label-right) preview))
+            (let ((windows (dsh-emacs-render--following-windows)))
+              (if inline
                   (dsh-emacs-render--render-inline-thinking
-                   state nil t (and displayed
-                                    (not (map-elt displayed :collapsed))))))
-            (let ((text (apply #'concat (reverse (plist-get state :chunks))))
-                  (inhibit-read-only t)
-                  (buffer-undo-list t))
-              (setf (plist-get state :chunks) nil)
-              (save-excursion
-                (goto-char (plist-get state :end))
-                (dsh-emacs-render--insert-read-only
-                 text 'dsh-emacs-thinking-body-face))))
-          (dsh-emacs-render--follow-stream windows))))))
+                   state nil t (and displayed (not (map-elt displayed :collapsed))))
+                (let ((inhibit-read-only t)
+                      (buffer-undo-list t))
+                  (save-excursion
+                    (goto-char (plist-get state :end))
+                    (dsh-emacs-render--insert-read-only
+                     text 'dsh-emacs-thinking-body-face))))
+              (dsh-emacs-render--follow-stream windows))))))))
 
 (defun dsh-emacs-render--thinking-stream-alive-for-p (key)
   "Return non-nil when the live thinking stream is active for KEY."
   (and dsh-emacs--streaming-thinking
        (equal key (plist-get dsh-emacs--streaming-thinking :key))))
 
-(defun dsh-emacs-render--inline-thinking-stream (event text key index state)
-  "Create or extend the inline Think row for TEXT and return its state.
-EVENT names the stream, KEY and INDEX identify the reasoning block, and STATE
-is the current live state or nil.  Mirrors dsh web: one collapsed row that
-advances its paragraph preview while the model thinks."
-  (when (and state
-             (or (not (equal key (plist-get state :key)))
-                 (and index (not (eql index (plist-get state :index))))))
-    (dsh-emacs-render--close-live-thinking-block)
-    (setq state nil))
-  (if state
-      (progn
-        (push text (plist-get state :all))
-        (setf (plist-get state :text) nil)
-        (unless (plist-get state :timer)
-          (setf (plist-get state :timer)
-                (run-at-time 0.1 nil #'dsh-emacs-render--flush-thinking
-                             (current-buffer))))
-        state)
-    ;; A reasoning block starts: close the text above it so the row lands at
-    ;; the block boundary, then render the collapsed disclosure in one edit.
-    (dsh-emacs-render--close-live-text-block)
-    (let* ((insert-point (dsh-emacs-render--input-insert-point))
-           (windows (dsh-emacs-render--following-windows))
-           (ns (dsh-emacs-render--make-namespace))
-           (block-id (dsh-emacs-render--make-block-id event))
-           (new-state (list :key key :index index :inline t
-                            :all (list text) :text nil :timer nil
-                            :ns ns :block-id block-id
-                            :preview (dsh-emacs-render--thinking-live-preview
-                                      text))))
-      (dsh-emacs-render--render-inline-thinking new-state insert-point)
-      (setq state new-state
-            dsh-emacs--streaming-thinking state)
-      (dsh-emacs-render--follow-stream windows)
-      state)))
-
 (cl-defun dsh-emacs-render--start-thinking-stream (chunk text)
-  "Create or extend the live Thinking stream with reasoning TEXT.
-With `dsh-emacs-thinking-style' `expand' the stream is a raw body under a
-dsh-web \"IconThink…\" header (see `dsh-emacs-render--think-icon') inserted at
-the transcript's input point, so `reasoning-delta' chunks stay cheap to append;
-`dsh-emacs-render-assistant-message' folds it into the collapsible Think
-fragment once the authoritative reasoning text arrives.  With `inline' the
-first delta renders the collapsed fragment itself and later deltas refresh
-it."
+  "Create or extend the live Thinking block with TEXT from CHUNK.
+The first delta selects an inline disclosure or an expanded raw body.
+Both shapes batch subsequent deltas until the next flush."
   (when (and dsh-emacs-show-thinking
              (stringp text) (not (string-empty-p text)))
     (let* ((chunk (dsh-protocol--struct
                    #'dsh-protocol-chunk-p #'dsh-protocol-chunk--from-alist chunk))
            (key (dsh-protocol-chunk-key chunk))
            (index (dsh-protocol-chunk-index chunk))
-           (state dsh-emacs--streaming-thinking)
-           (new-state nil))
+           (state dsh-emacs--streaming-thinking))
+      ;; A continuing block keeps the shape it opened with, even if
+      ;; the user changes the style while the reply is streaming.
+      (when (and state (equal key (plist-get state :key))
+                 (or (null index) (eql index (plist-get state :index))))
+        (push text (plist-get state :all))
+        (push text (plist-get state :chunks))
+        (setf (plist-get state :text) nil)
+        (unless (plist-get state :timer)
+          (setf (plist-get state :timer)
+                (run-at-time 0.1 nil #'dsh-emacs-render--flush-thinking
+                             (current-buffer))))
+        (cl-return-from dsh-emacs-render--start-thinking-stream state))
       ;; A later block can start before this reasoning block finishes.
       ;; Its index still owns the folded row: reopening it at the input
       ;; would split the answer and create a second Think fragment.
@@ -2082,70 +2059,48 @@ it."
                #'dsh-emacs-render--thinking-stream-text
                (reverse (plist-get step :thinking-regions)) "\n"))
         (cl-return-from dsh-emacs-render--start-thinking-stream closed))
-      ;; An active stream keeps the shape it opened with: the option picks
-      ;; how a new stream starts.  Re-reading it here would send a mid-stream
-      ;; change into the other shape's accumulator and drop deltas.
-      (when (if state
-                (plist-get state :inline)
-              (eq dsh-emacs-thinking-style 'inline))
-        (cl-return-from dsh-emacs-render--start-thinking-stream
-          (dsh-emacs-render--inline-thinking-stream
-           chunk text key index state)))
-      ;; Consecutive reasoning blocks have distinct indices even when no
-      ;; text delta separates them. Keep their regions and separators apart.
-      (when (and state
-                 (or (not (equal key (plist-get state :key)))
-                     (and index (not (eql index (plist-get state :index))))))
-        (dsh-emacs-render--close-live-thinking-block)
-        (setq state nil))
-      (unless state
-        ;; A new reasoning block starts: the text above it owns the
-        ;; transcript up to here and must be closed before this raw body
-        ;; opens, or the text stream's Markdown region would span it.
-        (dsh-emacs-render--close-live-text-block)
+      (let (windows)
+        (if state
+            (dsh-emacs-render--close-live-thinking-block)
+          (dsh-emacs-render--close-live-text-block))
+        (setq windows (dsh-emacs-render--following-windows))
         (let* ((insert-point (dsh-emacs-render--input-insert-point))
-               (windows (dsh-emacs-render--following-windows))
-               start end)
-          (save-excursion
+               (inline (eq dsh-emacs-thinking-style 'inline))
+               (new (list :key key :index index :inline inline
+                          :all (list text) :chunks nil :text nil :timer nil
+                          :ns (dsh-emacs-render--make-namespace)
+                          :block-id (dsh-emacs-render--make-block-id chunk))))
+          (if inline
+              (progn
+                (setq new (nconc new (list :preview nil :preview-width nil
+                                           :first-line nil :latest-line nil
+                                           :line-parts nil)))
+                (dsh-emacs-render--thinking-live-preview text new)
+                (dsh-emacs-render--render-inline-thinking new insert-point))
             (let ((inhibit-read-only t)
                   (buffer-undo-list t))
-              (if insert-point
-                  (progn (goto-char insert-point) (beginning-of-line))
-                (if-let* ((anchor (dsh-emacs-render--input-anchor-pos)))
-                    (progn (goto-char anchor) (beginning-of-line))
-                  (goto-char (point-max))))
-              (dsh-emacs-ui--consume-blanks-above
-               (dsh-emacs-ui--blank-above-preserve))
-              (setq start (point))
-              (dsh-emacs-render--insert-read-only
-               (concat
-                (propertize (dsh-emacs-render--think-icon)
-                            'face 'dsh-emacs-thinking-face)
-                (propertize " Think\n"
-                            'face (dsh-emacs-render--row-label-face
-                                   'dsh-emacs-thinking-face)))
-               nil)
-              (dsh-emacs-render--insert-read-only
-               (concat text "\n") 'dsh-emacs-thinking-body-face)
-              (setq end (copy-marker (- (point) 1) t))))
-          (setq state (list :key key :index index
-                            :start (copy-marker start nil)
-                            :end end :chunks nil :timer nil
-                            :all (list text) :text nil
-                            :ns (dsh-emacs-render--make-namespace)
-                            :block-id (dsh-emacs-render--make-block-id chunk))
-                dsh-emacs--streaming-thinking state
-                new-state t)
-          (dsh-emacs-render--follow-stream windows)))
-      (when (and state (not new-state))
-        (push text (plist-get state :chunks))
-        (push text (plist-get state :all))
-        (setf (plist-get state :text) nil)
-        (unless (plist-get state :timer)
-          (setf (plist-get state :timer)
-                (run-at-time 0.1 nil #'dsh-emacs-render--flush-thinking
-                             (current-buffer)))))
-      state)))
+              (save-excursion
+                (if-let* ((pos (or insert-point
+                                   (dsh-emacs-render--input-anchor-pos))))
+                    (progn (goto-char pos) (beginning-of-line))
+                  (goto-char (point-max)))
+                (dsh-emacs-ui--consume-blanks-above
+                 (dsh-emacs-ui--blank-above-preserve))
+                (setf (plist-get new :start) (point-marker))
+                (dsh-emacs-render--insert-read-only
+                 (concat
+                  (propertize (dsh-emacs-render--think-icon)
+                              'face 'dsh-emacs-thinking-face)
+                  (propertize " Think\n"
+                              'face (dsh-emacs-render--row-label-face
+                                     'dsh-emacs-thinking-face)))
+                 nil)
+                (dsh-emacs-render--insert-read-only
+                 (concat text "\n") 'dsh-emacs-thinking-body-face)
+                (setf (plist-get new :end) (copy-marker (1- (point)) t)))))
+          (setq dsh-emacs--streaming-thinking new)
+          (dsh-emacs-render--follow-stream windows)
+          new)))))
 
 (defun dsh-emacs-render--replace-live-thinking-text (ns block-id final-text)
   "Swap the live thinking stream for the final Think fragment.
@@ -2895,20 +2850,11 @@ collapsed."
    :insert-before insert-point))
 
 (defun dsh-emacs-render--render-thinking-block
-    (namespace-id block-id text insert-point &optional update running)
-  "Render a collapsible <details>-style thinking block.
-UPDATE refreshes the existing block while preserving its fold state.
-RUNNING selects the live preview (latest completed paragraph); otherwise the
-settled preview names the first sentence.  A new row starts collapsed."
+    (namespace-id block-id text insert-point &optional update)
+  "Render settled reasoning TEXT with its first sentence as the preview.
+UPDATE preserves the existing fold state.  A new row starts collapsed."
   (dsh-emacs-render--update-thinking-fragment
-   namespace-id block-id
-   (if running
-       (dsh-emacs-render--thinking-live-preview text)
-     (dsh-emacs-render--thinking-preview text))
-   (if running
-       (let ((running-text text))
-         (lambda () running-text))
-     text)
+   namespace-id block-id (dsh-emacs-render--thinking-preview text) text
    update insert-point))
 
 (defun dsh-emacs-render--render-inline-thinking

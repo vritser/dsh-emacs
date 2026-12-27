@@ -38,6 +38,11 @@ minor) and stay undated until the release is cut.
   strings and the caption highlight now spans at most two letters.
   (rationale: [postmortem/234](postmortem/234-stream-rendering-costs.md))
 
+- **Update folded Thinking previews incrementally.** Folded inline
+  Thinking previews read only new text and leave the row alone when
+  its label stays the same.
+  (rationale: [postmortem/235](postmortem/235-foreground-stream-replay.md))
+
 - **Avoid unnecessary session list refreshes.** Chat-only updates such as
   context usage no longer redraw the entire list, even when it is hidden.
   (rationale: [postmortem/227](postmortem/227-session-list-repaints.md))
@@ -57,6 +62,11 @@ minor) and stay undated until the release is cut.
   (rationale: [postmortem/232](postmortem/232-running-caption-holds.md))
 
 ### Fixed
+
+- **Apply Thinking style changes at the next block.** The current block
+  keeps its layout. The next one picks up the new setting even when two
+  reasoning blocks arrive back to back.
+  (rationale: [postmortem/236](postmortem/236-thinking-block-transitions.md))
 
 - **Answer unfinished questions after reopening a chat.** Closing a chat
   during a question keeps the group available on the same connection.
