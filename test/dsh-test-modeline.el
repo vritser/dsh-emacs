@@ -1619,7 +1619,7 @@
                      ("black" '(0.0 0.0 0.0))))))
         (let ((first (dsh-emacs-modeline--running-status 1.5)))
           (should (string-suffix-p " · 59s" first))
-          (should (equal-including-properties
+          (should (dsh-test-equal-text-p
                    first (dsh-emacs-modeline--running-status 1.5)))
           (should (= calls 2))
           (setq now 160.0)
