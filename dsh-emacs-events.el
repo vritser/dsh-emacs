@@ -40,7 +40,7 @@
 ;; A new lifecycle may send start/revision=1 on the same follow connection.
 (defvar-local dsh-emacs--assistant-stream-revision nil)
 
-;; Active attempt's :id, :position (TURN . STEP), and dense :next-index.
+;; Active attempt's :id, shared TURN/STEP :key, and dense :next-index.
 ;; Chunk block indices are unrelated to this frame counter.
 (defvar-local dsh-emacs--assistant-stream-attempt nil)
 
@@ -193,6 +193,7 @@ this window collapse into one trailing timer repaint.")
 (declare-function dsh-emacs-render-session-error "dsh-emacs-render" (text))
 (declare-function dsh-emacs-render-event "dsh-emacs-render"
                   (event &optional references))
+(declare-function dsh-emacs-render-assistant-chunk "dsh-emacs-render" (chunk))
 (declare-function dsh-emacs-render--follow-stream "dsh-emacs-render" (&optional windows))
 
 (defun dsh-emacs-events--chat (process)
@@ -692,19 +693,13 @@ cannot affect the replacement snapshot. Keep the socket and durable anchor."
           (dsh-emacs-modeline-reset-execution)
           (dsh-emacs-events--follow-open process))))))
 
-(defun dsh-emacs-events--assistant-stream-render-chunk (chat chunk)
-  "Render raw CHUNK as live assistant output in CHAT.
-CHUNK is exactly the payload a durable `assistant/chunk' event used to carry,
-so the durable envelope is rebuilt around it and the ordinary event path —
-and therefore the ordinary incremental renderer — does the work."
-  (let ((position (plist-get dsh-emacs--assistant-stream-attempt :position)))
-    (when (and position (listp chunk))
-      (dsh-emacs-events--dispatch-event
-       chat
-       `((type . "assistant/chunk")
-         (data . ((turn . ,(car position))
-                  (step . ,(cdr position))
-                  (chunk . ,chunk))))))))
+(defun dsh-emacs-events--assistant-stream-render-chunk (chunk)
+  "Render a sequence-free CHUNK using the current chat's attempt key."
+  (when-let* ((key (plist-get dsh-emacs--assistant-stream-attempt :key))
+              ((listp chunk)))
+    (dsh-emacs-render-assistant-chunk
+     (dsh-protocol-chunk--from-alist chunk key))
+    (setq dsh-emacs--ws-last-event-time (float-time))))
 
 (defun dsh-emacs-events--assistant-stream-frame (chat frame)
   "Render one assistant-stream FRAME for CHAT.
@@ -756,13 +751,13 @@ FRAME may already be a decoded `dsh-protocol-assistant-frame'."
               ("start"
                (setq dsh-emacs--assistant-stream-attempt
                      (list :id id :next-index 0
-                           :position
-                           (cons (dsh-protocol-assistant-frame-turn frame)
+                           :key (dsh-protocol-stream-key
+                                 (dsh-protocol-assistant-frame-turn frame)
                                  (dsh-protocol-assistant-frame-step frame)))))
               ("chunk"
                (cl-incf (plist-get attempt :next-index))
                (dsh-emacs-events--assistant-stream-render-chunk
-                chat (dsh-protocol-assistant-frame-chunk frame)))
+                (dsh-protocol-assistant-frame-chunk frame)))
               ("end"
                ;; A committed attempt settles through its durable
                ;; `assistant/message' / `assistant/attempt' (which finishes or
@@ -856,12 +851,13 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
           (when (and (stringp id) (integerp turn) (integerp step)
                      (integerp next) (>= next 0))
             (setq dsh-emacs--assistant-stream-attempt
-                  (list :id id :position (cons turn step) :next-index next))
+                  (list :id id :key (dsh-protocol-stream-key turn step)
+                        :next-index next))
             (dolist (record (dsh-protocol-assistant-baseline-stream baseline))
               (pcase (dsh-protocol-assistant-record-type record)
                 ("chunk"
                  (dsh-emacs-events--assistant-stream-render-chunk
-                  chat (dsh-protocol-assistant-record-chunk record)))
+                  (dsh-protocol-assistant-record-chunk record)))
                 ((and type (or "text-chunks" "reasoning-chunks"))
                  ;; Each packed run belongs to one block.  Keep its index
                  ;; and the host's next frame index when replaying it once.
@@ -869,11 +865,10 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
                                      #'stringp
                                      (dsh-protocol-assistant-record-texts record))))
                    (dsh-emacs-events--assistant-stream-render-chunk
-                    chat `((type . ,(if (equal type "text-chunks")
-                                        "text-delta" "reasoning-delta"))
-                           (index . ,(dsh-protocol-assistant-record-index
-                                      record))
-                           (text . ,(apply #'concat texts))))))))))
+                    `((type . ,(if (equal type "text-chunks")
+                                   "text-delta" "reasoning-delta"))
+                      (index . ,(dsh-protocol-assistant-record-index record))
+                      (text . ,(apply #'concat texts))))))))))
         (dsh-emacs-events--apply-snapshot-projections
          session-id projections)
         (dsh-emacs--approval-restore session-id)

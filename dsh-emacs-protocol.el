@@ -2786,32 +2786,36 @@ source filter, so without this check the same tool card is painted twice."
          (dsh-protocol--field
           'op (dsh-protocol--field 'surfaceOp event))))
 
+(defun dsh-protocol-stream-key (turn step)
+  "Return the shared stream key for live and durable TURN and STEP."
+  (format "%s/%s" (or turn "?") (or step "?")))
+
 (defun dsh-protocol-stream-key--from-alist (event)
   "Return the logical assistant stream key for EVENT."
   (let ((data (dsh-protocol--field 'data event)))
-    (format "%s/%s"
-            (or (dsh-protocol--field 'turn data) "?")
-            (or (dsh-protocol--field 'step data) "?"))))
+    (dsh-protocol-stream-key (dsh-protocol--field 'turn data)
+                             (dsh-protocol--field 'step data))))
 
 (cl-defstruct (dsh-protocol-chunk
                (:constructor dsh-protocol-chunk--from-alist
-                             (event &aux
-                                    (data (dsh-protocol--field 'data event))
-                                    (chunk (dsh-protocol--field 'chunk data))
+                             (event &optional stream-key
+                                    &aux
+                                    (key (or stream-key
+                                             (dsh-protocol-stream-key--from-alist event)))
+                                    (seq (unless stream-key
+                                           (dsh-protocol-event-sequence--from-alist event)))
+                                    (chunk (if stream-key event
+                                             (dsh-protocol--field
+                                              'chunk (dsh-protocol--field 'data event))))
                                     (kind (dsh-protocol--field 'type chunk))
                                     (ending (equal kind "block-end"))
                                     (block (if ending (dsh-protocol--field 'block chunk) chunk))
                                     (type (dsh-protocol--field 'type block))
                                     (text (dsh-protocol--field 'text block))
                                     (index (dsh-protocol--field 'index chunk)))))
-  "One assistant chunk; a block-end uses its nested block as content."
-  kind ending type text index)
-
-(defun dsh-protocol-chunk-index--from-alist (event)
-  "Return the block index identifying EVENT's live text or reasoning region."
-  (dsh-protocol--field 'index
-                       (dsh-protocol--field 'chunk
-                                            (dsh-protocol--field 'data event))))
+  "One assistant chunk.  With STREAM-KEY, decode a raw live chunk.
+Otherwise extract the chunk, key and sequence from the durable event."
+  key seq kind ending type text index)
 
 (cl-defstruct (dsh-protocol-content-block
                (:constructor dsh-protocol-file-block (file &aux (kind "file")))

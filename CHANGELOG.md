@@ -6,7 +6,14 @@ All notable changes to this project are documented here. Format follows
 sections carry the planned next version (pre-1.0: `fix` → patch, features →
 minor) and stay undated until the release is cut.
 
-## 0.9.1 - Unreleased
+## 0.10.0 - Unreleased
+
+### Breaking Changes
+
+- **Pass a decoded chunk to the streaming renderer.** Lisp callers of
+  `dsh-emacs-render-assistant-chunk` now pass just the `dsh-protocol-chunk`.
+  Its sequence identifies a durable event and is nil for live output.
+  (rationale: [postmortem/236](postmortem/236-thinking-block-transitions.md))
 
 ### Added
 

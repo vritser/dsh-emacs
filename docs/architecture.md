@@ -1601,7 +1601,14 @@ refresh (`C-c C-r`):
    recorded body above the work summary. Hidden skill evidence can
    decorate the preceding prompt. Recall, display and history pagination
    share `dsh-protocol-user-source-p`.
-2. **assistant/chunk** → `dsh-emacs-render-assistant-chunk`: the first text chunk appears immediately; subsequent insertion, Markdown and viewport following coalesce on a 50ms one-shot timer. Event boundaries, finalization, stream changes and disconnect flush pending text.
+2. **assistant/chunk** → `dsh-emacs-render-assistant-chunk`. Live chunks
+   reuse the attempt's turn/step key. The renderer accepts one decoded
+   chunk and returns its sequence. A live chunk has no sequence, so it
+   leaves the durable event anchor unchanged. The first text chunk
+   appears immediately. A 50 ms one-shot timer coalesces subsequent insertion,
+   Markdown and viewport following.
+   Event boundaries, finalization, stream changes and disconnect flush
+   pending text.
 3. **assistant/message** → `dsh-emacs-render-assistant-message`: the final snapshot is used to correct the streamed body, avoiding duplicate display
 4. **tool/call** → `dsh-emacs-render-tool-call`: a nonempty `exit_plan_mode`
    document uses a Plan card; `todo_write` appends a todo snapshot; other

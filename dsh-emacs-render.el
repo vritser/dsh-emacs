@@ -923,8 +923,10 @@ correction)."
   (format "sess-%s" (or (and (boundp 'dsh-emacs--session-id) dsh-emacs--session-id) "global")))
 
 (defun dsh-emacs-render--make-block-id (event)
-  "Return a block-id string for the event (using seq)."
-  (let ((seq (dsh-protocol-event-sequence--from-alist event)))
+  "Return a block id for EVENT or a decoded chunk, using its sequence."
+  (let ((seq (if (dsh-protocol-chunk-p event)
+                 (dsh-protocol-chunk-seq event)
+               (dsh-protocol-event-sequence--from-alist event))))
     (format "evt-%s" (or seq (random 999999)))))
 
 (defun dsh-emacs-render--face-matches-prompt-p (face)
@@ -1820,11 +1822,13 @@ would rewrite that block's text and the final repair would delete it."
     (dsh-emacs-render--commit-text-segment state)
     (setq dsh-emacs--streaming-assistant nil)))
 
-(defun dsh-emacs-render--start-assistant-stream (event text)
-  "Create or extend the live assistant stream with TEXT from EVENT."
+(defun dsh-emacs-render--start-assistant-stream (chunk text)
+  "Create or extend the live assistant stream with TEXT from CHUNK."
   (when (and (stringp text) (not (string-empty-p text)))
-    (let* ((key (dsh-protocol-stream-key--from-alist event))
-           (index (dsh-protocol-chunk-index--from-alist event))
+    (let* ((chunk (dsh-protocol--struct
+                   #'dsh-protocol-chunk-p #'dsh-protocol-chunk--from-alist chunk))
+           (key (dsh-protocol-chunk-key chunk))
+           (index (dsh-protocol-chunk-index chunk))
            (state dsh-emacs--streaming-assistant)
            (new-state nil)
            windows)
@@ -2042,7 +2046,7 @@ advances its paragraph preview while the model thinks."
       (dsh-emacs-render--follow-stream windows)
       state)))
 
-(cl-defun dsh-emacs-render--start-thinking-stream (event text)
+(cl-defun dsh-emacs-render--start-thinking-stream (chunk text)
   "Create or extend the live Thinking stream with reasoning TEXT.
 With `dsh-emacs-thinking-style' `expand' the stream is a raw body under a
 dsh-web \"IconThink…\" header (see `dsh-emacs-render--think-icon') inserted at
@@ -2053,8 +2057,10 @@ first delta renders the collapsed fragment itself and later deltas refresh
 it."
   (when (and dsh-emacs-show-thinking
              (stringp text) (not (string-empty-p text)))
-    (let* ((key (dsh-protocol-stream-key--from-alist event))
-           (index (dsh-protocol-chunk-index--from-alist event))
+    (let* ((chunk (dsh-protocol--struct
+                   #'dsh-protocol-chunk-p #'dsh-protocol-chunk--from-alist chunk))
+           (key (dsh-protocol-chunk-key chunk))
+           (index (dsh-protocol-chunk-index chunk))
            (state dsh-emacs--streaming-thinking)
            (new-state nil))
       ;; A later block can start before this reasoning block finishes.
@@ -2084,7 +2090,7 @@ it."
               (eq dsh-emacs-thinking-style 'inline))
         (cl-return-from dsh-emacs-render--start-thinking-stream
           (dsh-emacs-render--inline-thinking-stream
-           event text key index state)))
+           chunk text key index state)))
       ;; Consecutive reasoning blocks have distinct indices even when no
       ;; text delta separates them. Keep their regions and separators apart.
       (when (and state
@@ -2127,7 +2133,7 @@ it."
                             :end end :chunks nil :timer nil
                             :all (list text) :text nil
                             :ns (dsh-emacs-render--make-namespace)
-                            :block-id (dsh-emacs-render--make-block-id event))
+                            :block-id (dsh-emacs-render--make-block-id chunk))
                 dsh-emacs--streaming-thinking state
                 new-state t)
           (dsh-emacs-render--follow-stream windows)))
@@ -2193,36 +2199,33 @@ stream is finalized."
       (push (cons (plist-get state :ns) (plist-get state :block-id))
             (plist-get step :thinking-blocks)))))
 
-(defun dsh-emacs-render-assistant-chunk (event chunk)
-  "Render an `assistant/chunk' EVENT incrementally.
-CHUNK is EVENT's decoded `dsh-protocol-chunk', shared with the dispatcher.
-Each protocol block owns its own transcript region: a `text-delta' opens or
-extends the live assistant body and closes any live Thinking block, while a
-`reasoning-delta' opens or extends the live Thinking block and closes the live
-assistant body.  `block-end' supplies content only for an unseen block index;
-providers may close earlier blocks after later blocks have already streamed."
-  (let* ((ending (dsh-protocol-chunk-ending chunk))
-         (type (dsh-protocol-chunk-type chunk))
-         (text (dsh-protocol-chunk-text chunk))
-         (index (dsh-protocol-chunk-index chunk))
-         (key (dsh-protocol-stream-key--from-alist event)))
-    (when (and (member type '("text-delta" "reasoning-delta"
-                              "text" "reasoning"))
-               (stringp text) (not (string-empty-p text))
-               (not (and ending
-                         (equal key (plist-get dsh-emacs--streamed-step :key))
-                         (memq index (plist-get dsh-emacs--streamed-step
-                                                :blocks)))))
-      ;; Missing deltas use the same stream/commit path, so the final message
-      ;; sees their content too.  A start notification alone renders nothing
-      ;; and therefore cannot suppress this fallback.
+(defun dsh-emacs-render-assistant-chunk (chunk)
+  "Render decoded CHUNK and return its durable sequence, nil for live frames.
+Each text or reasoning block owns its own transcript region.  A block-end
+supplies content only for an unseen index, since providers may close an
+earlier block after later blocks have already streamed."
+  (pcase-let (((cl-struct dsh-protocol-chunk kind ending type text index key seq)
+               chunk))
+    (when (and (not (equal kind "text-delta"))
+               (plist-get dsh-emacs--streaming-assistant :timer))
+      (dsh-emacs-render--flush-stream))
+    ;; New blocks settle the previous Think row with all pending deltas.
+    ;; Other boundaries still need to publish the live preview or body.
+    (cond
+     ((and (member type '("text-delta" "reasoning-delta" "text" "reasoning"))
+           (stringp text) (not (string-empty-p text))
+           (not (and ending
+                     (equal key (plist-get dsh-emacs--streamed-step :key))
+                     (memq index (plist-get dsh-emacs--streamed-step :blocks)))))
       (if (member type '("text-delta" "text"))
-          (dsh-emacs-render--start-assistant-stream event text)
-        (dsh-emacs-render--start-thinking-stream event text))
+          (dsh-emacs-render--start-assistant-stream chunk text)
+        (dsh-emacs-render--start-thinking-stream chunk text))
       (when (integerp index)
         (let ((step (dsh-emacs-render--step-record key)))
-          (cl-pushnew index (plist-get step :blocks))))))
-  (dsh-protocol-event-sequence--from-alist event))
+          (cl-pushnew index (plist-get step :blocks)))))
+     ((not (equal kind "reasoning-delta"))
+      (dsh-emacs-render--flush-thinking)))
+    seq))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Renderer: inline image attachments (session/attachment)
@@ -5994,7 +5997,6 @@ REFERENCES supplies session links for a replayed user message."
          (replacement (dsh-protocol-replacement--from-alist event))
          (chunk (and (equal type "assistant/chunk")
                      (dsh-protocol-chunk--from-alist event)))
-         (chunk-type (and chunk (dsh-protocol-chunk-kind chunk)))
          (seq nil)
          (reply (and (or dsh-emacs-reply-footer-items
                          dsh-emacs-fold-work-details)
@@ -6002,12 +6004,10 @@ REFERENCES supplies session links for a replayed user message."
                      (dsh-protocol-reply-event--from-alist event)))
          (start-marker nil))
     ;; Publish queued text before another event can insert transcript content.
-    (when (and (plist-get dsh-emacs--streaming-assistant :timer)
-               (not (equal chunk-type "text-delta")))
-      (dsh-emacs-render--flush-stream))
-    ;; Preserve event order at boundaries; reasoning has its own burst timer.
-    (unless (equal chunk-type "reasoning-delta")
-      (dsh-emacs-render--flush-thinking))
+    (unless chunk
+      (if (plist-get dsh-emacs--streaming-assistant :timer)
+          (dsh-emacs-render--flush-stream)
+        (dsh-emacs-render--flush-thinking)))
     (when (and execution (not (dsh-emacs-render--history-page-p)))
       (dsh-emacs-modeline-note-execution execution))
     (setq start-marker
@@ -6034,7 +6034,7 @@ REFERENCES supplies session links for a replayed user message."
             ("user/message"
              (setq seq (dsh-emacs-render-user-message event references)))
             ("assistant/chunk"
-             (setq seq (dsh-emacs-render-assistant-chunk event chunk)))
+             (setq seq (dsh-emacs-render-assistant-chunk chunk)))
             ("assistant/message" (setq seq (dsh-emacs-render-assistant-message event))
              (unless (dsh-emacs-render--history-page-p)
                (dsh-emacs-modeline-note-event event)))
