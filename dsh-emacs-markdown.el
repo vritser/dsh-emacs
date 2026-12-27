@@ -686,12 +686,24 @@ all stream markers.  Return the (START . END) formatted range."
                 (with-silent-modifications
                   (remove-text-properties (point-min) end
                                           '(dsh-emacs-markdown-watermark nil))))
-              (let ((origin (point-min)))
+              (let ((origin (point-min)) pending)
                 (narrow-to-region start end)
-                (setq source-ranges
-                      (vconcat (dsh-emacs-markdown--make-markers
-                                (dsh-emacs-markdown--source-block-ranges))))
-                (let (pending)
+                ;; Plain prose needs no parser.  Check the whole unstable
+                ;; tail so later delimiters can still complete a partial line.
+                ;; Leading dots can introduce image paths such as .logo.png.
+                (unless (and stream-state (not force) (not final)
+                             (not (plist-get stream-state :kind))
+                             (not (text-property-not-all
+                                   start end 'dsh-emacs-markdown-table-source nil))
+                             (save-excursion
+                               (goto-char start)
+                               (not (re-search-forward
+                                     (rx (or (not (any alnum " \t\n.,;:!?，。！？、：；"))
+                                             (seq bol (* blank) ".")))
+                                     nil t))))
+                  (setq source-ranges
+                        (vconcat (dsh-emacs-markdown--make-markers
+                                  (dsh-emacs-markdown--source-block-ranges))))
                   (pcase-setq
                    `(,resources ,inline-ranges ,pending)
                    (dsh-emacs-markdown--scan-inline
@@ -811,29 +823,22 @@ all stream markers.  Return the (START . END) formatted range."
                     ;; `--set-watermark'), so `--find-tables' under the narrow
                     ;; always sees the existing `dsh-emacs-markdown-table-source'
                     ;; needed to fold new rows in.
-                    (dsh-emacs-markdown--style-tables :avoid-ranges source-ranges)
-                    ;; Mirror every `face' we composed onto `font-lock-face' so our
-                    ;; styling survives `font-lock-mode' re-fontification — comint
-                    ;; / shell-maker / agent-shell buffers fontify on every output
-                    ;; chunk and would otherwise clear our `face' properties.
-                    (dsh-emacs-markdown--mirror-face-to-font-lock-face
-                     (point-min) (point-max) base-face)
-                    ;; Tag rendered chars so a yank into another buffer drops the
-                    ;; styling, display overrides, internal markers, and keymaps
-                    ;; we layered on — paste should give plain chars, not our
-                    ;; implementation cruft.
-                    (put-text-property (point-min) (point-max)
-                                       'yank-handler
-                                       '(dsh-emacs-markdown--yank-plain)))
-                  (narrow-to-region origin (point-max))
-                  (dsh-emacs-markdown--set-watermark stream-state source-ranges)
-                  (cons start (point-max)))))))
+                    (dsh-emacs-markdown--style-tables :avoid-ranges source-ranges)))
+                ;; Both prose and markup must survive refontification and
+                ;; paste as plain text.  Keep partial lines revisitable.
+                (dsh-emacs-markdown--mirror-face-to-font-lock-face
+                 (point-min) (point-max) base-face)
+                (put-text-property (point-min) (point-max)
+                                   'yank-handler '(dsh-emacs-markdown--yank-plain))
+                (narrow-to-region origin (point-max))
+                (dsh-emacs-markdown--set-watermark stream-state source-ranges)
+                (cons start (point-max))))))
       (when scan (set-marker-insertion-type scan nil))
       ;; PROTECTED includes the source markers once frozen ranges have
       ;; been collected.  A failed pass may only have the source ranges.
-      (seq-doseq (range (or protected source-ranges))
-        (set-marker (car range) nil)
-        (set-marker (cdr range) nil))
+      (cl-loop for range across (or protected source-ranges [])
+               do (set-marker (car range) nil)
+               (set-marker (cdr range) nil))
       (dsh-emacs-markdown--release-inline-markers resources inline-ranges)
       (when (and stream-state final)
         ;; Empty bodies and failed highlighting bypass normal closure.

@@ -22,6 +22,10 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Reduce work while replies stream.** Plain text skips unnecessary
+  Markdown passes.
+  (rationale: [postmortem/234](postmortem/234-stream-rendering-costs.md))
+
 - **Avoid unnecessary session list refreshes.** Chat-only updates such as
   context usage no longer redraw the entire list, even when it is hidden.
   (rationale: [postmortem/227](postmortem/227-session-list-repaints.md))

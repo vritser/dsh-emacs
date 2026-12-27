@@ -168,6 +168,37 @@
         (should markers)
         (should-not (seq-some #'marker-buffer markers))))))
 
+(ert-deftest dsh-emacs-test-markdown-plain-stream-keeps-partial-line ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((state (list :scan nil :pending nil :kind nil :watermark nil))
+          (scan (symbol-function 'dsh-emacs-markdown--scan-inline))
+          scanned)
+      (cl-letf (((symbol-function 'dsh-emacs-markdown--scan-inline)
+                 (lambda (&rest args)
+                   (push (buffer-string) scanned)
+                   (apply scan args))))
+        (insert "测试 sentence.\n半行")
+        (should (equal (dsh-emacs-markdown-replace-markup
+                        :stream-state state :base-face 'default)
+                       (cons (point-min) (point-max))))
+        (should-not scanned)
+        (should (eq (get-text-property 1 'font-lock-face) 'default))
+        (should (equal (get-text-property 1 'yank-handler)
+                       '(dsh-emacs-markdown--yank-plain)))
+        (goto-char (point-max))
+        (insert "**完成**\n")
+        (dsh-emacs-markdown-replace-markup :stream-state state)
+        (should (equal scanned '("半行**完成**\n")))
+        (should (equal (buffer-string) "测试 sentence.\n半行完成\n"))
+        (should (eq (get-text-property (- (point-max) 2) 'face)
+                    'dsh-emacs-markdown-bold))
+        ;; A leading dot can introduce a bare image filename.
+        (goto-char (point-max))
+        (insert "  .preview.png\n")
+        (dsh-emacs-markdown-replace-markup :stream-state state)
+        (should (equal (car scanned) "  .preview.png\n"))))))
+
 ;; Streaming still renders an open fence immediately and finalizes its body
 ;; through the card path rather than the complete-block scanner.
 (ert-deftest dsh-emacs-test-markdown-source-block-stream-state-preserved ()
@@ -1414,7 +1445,11 @@
               (goto-char (point-max))
               (insert (substring source pos (min (+ pos size) (length source))))
               (setq pos (+ pos size))
-              (dsh-emacs-markdown-replace-markup :stream-state state))
+              (dsh-emacs-markdown-replace-markup :stream-state state)
+              ;; The next flush can take the plain-text path immediately.
+              (should-not (text-property-not-all
+                           (point-min) (point-max)
+                           'dsh-emacs-markdown-resource nil)))
             (dsh-emacs-markdown-replace-markup :stream-state state :final t)
             (should (equal (buffer-string) expected))
             (should (eq (keymapp (get-text-property (point-min) 'keymap)) (and target t)))
