@@ -1,8 +1,26 @@
 # Switching services
 
-The 0.9.0 development version supports one active service per Emacs instance.
-Use the lifecycle API or the optional profile package to switch; changing
-`dsh-emacs-base-url` underneath open chats is not a switch.
+Each Emacs instance supports one active service. Switch with a launch URL,
+the lifecycle API or the optional profile package.
+
+## Paste a launch URL
+
+Run `C-u M-x dsh-emacs` and paste the full HTTP or HTTPS URL printed by
+`dsh web`. This connects directly without contacting or starting the
+default service. Use the server's root URL with one nonempty `token`
+parameter, such as `https://host.example/?token=…`. Cancelling the prompt
+or pasting a link without a token leaves the current connection in place.
+
+When opening or refreshing the session list on an active connection,
+the login prompt accepts a full link or just the token. A matching URL
+renews the current login. A different scheme, host or port selects a new
+server. If you use an SSH tunnel, paste the token alone to keep the
+forwarded address.
+
+Switching runs the disconnect checks below. After they pass, Emacs closes
+the old views and connects using the new address and token. The target
+becomes the current `dsh-emacs-base-url` without the query or fragment.
+The switch leaves the saved default token unchanged.
 
 ## Disconnect and connect
 
@@ -15,9 +33,10 @@ also work while disconnected; they start the process without connecting or
 authenticating the client. Run `M-x dsh-emacs` to reconnect afterward.
 
 After disconnect or a failed connection, `M-x dsh-emacs` reconnects to the
-current `dsh-emacs-base-url`, asks for a launch token if required, and opens
-the session list after authentication and initialization succeed. The service
-must already be running; this reconnect path does not start or install it.
+current `dsh-emacs-base-url`. The prompt accepts only that server's token
+or launch URL. Use `C-u M-x dsh-emacs` to choose a different server.
+The service must already be running. The session list opens after
+authentication and initialization succeed.
 The address normally remains the last attempted endpoint, so retrying a failed
 switch targets the new service rather than rolling back to the old one. Use
 `M-x dsh-emacs-switch` when the profile's resolver must refresh its address or

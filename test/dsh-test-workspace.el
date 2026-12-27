@@ -21,8 +21,7 @@
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (&rest _) (setq calls (1+ calls))))
-                  ((symbol-function 'dsh-emacs-server-start)
-                   (lambda (&optional _) t))
+                  ((symbol-function 'dsh-emacs--server-alive-p) (lambda () t))
                   ((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
                   ((symbol-function 'dsh-emacs-events-host-disconnect) #'ignore)
                   ((symbol-function 'dsh-emacs-events--host-refresh-begin)

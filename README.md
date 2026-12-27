@@ -113,19 +113,26 @@ Pinned and Recents groups are configurable in
 
 ## Server setup
 
-By default, `dsh-emacs` manages a local server. To connect to your own server:
+To connect directly to a running local or remote server, run
+`C-u M-x dsh-emacs` and paste the full URL printed by `dsh web`, such as
+`https://host.example/?token=…`. This skips local startup.
+
+By default, `M-x dsh-emacs` manages a local server. To configure an existing
+server as the default, use the following settings.
 
 ```emacs-lisp
 (setq dsh-emacs-base-url "http://127.0.0.1:3080"
       dsh-emacs-server-auto-start nil)
 ```
 
-Remote URLs (including HTTPS) never start a local server. Authentication is
-automatic for Emacs-managed servers; for external servers, pass the launch URL
-(`http://host:port/?token=…`) in `dsh-emacs-base-url`, set
-`dsh-emacs-server-auth-token`, or enter the token when prompted. If your
-login expires, press `g` in the session list. When asked, paste only the
-value after `?token=` from the current `dsh web` launch URL.
+Emacs-managed servers authenticate automatically. For external servers,
+the authentication prompt accepts either the full HTTP or HTTPS launch URL
+or just the token. If your login expires, press `g` in the session list.
+The session list's login prompt can [switch servers](docs/server-switching.md)
+after checking for unsent work. After a disconnect, `M-x dsh-emacs` retries
+the configured server. Use `C-u M-x dsh-emacs` to choose another one.
+You can also set `dsh-emacs-base-url` to the launch URL or set
+`dsh-emacs-server-auth-token` to the token alone.
 
 See [Server options](docs/customization.md#server-options),
 [Adding providers](docs/customization.md#adding-providers), and

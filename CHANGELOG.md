@@ -17,6 +17,12 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Paste a full dsh launch URL.** Use `C-u M-x dsh-emacs` to connect
+  directly to a local or remote server. The token prompt also accepts the
+  full link. A list refresh can switch servers after checking for unsent
+  work. Reconnecting after a disconnect keeps the configured address.
+  (rationale: [postmortem/238](postmortem/238-paste-launch-url.md))
+
 - **Check streaming performance offline.** Contributors can now freeze a
   source baseline, replay the same workloads on two versions and inspect
   paired results and a regression verdict using Emacs alone.

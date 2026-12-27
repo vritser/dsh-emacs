@@ -98,20 +98,13 @@ call and WebSocket stream with a per-process \"launch token\": they print
 `/?token=TOKEN' mints a signed browser cookie that all later calls must
 carry.  dsh-emacs performs that exchange itself.
 
-This should normally stay nil: for a server dsh-emacs starts itself the
-token is captured automatically from the `*dsh-server*' output.  Set it to
-the TOKEN (the `token=' value from the printed URL) only when pointing at a
-server dsh-emacs did not start, so its own token is not available to
-parse.  When nil and dsh-emacs points at an already-running external server
-that requires the cookie, it asks you for the token interactively
-rather than showing a Basic username/password prompt.  A token that
-successfully authenticates an external server is remembered here
-automatically (saved with `customize-save-variable'), so the next session
-reuses it instead of prompting again; only a stale token — one that fails
-validation after a server restart — re-prompts, pre-filled for easy edit.
-The token changes on
-every server restart, so a manually-maintained value goes stale whenever the
-server is restarted."
+Leave this nil for a managed server.  Its token is captured automatically
+from `*dsh-server*'.  For an external server, set this to the token alone
+or paste the token or full launch URL at the authentication prompt.
+The default connection saves a working token here with
+`customize-save-variable'.  When it expires after a server restart, the
+prompt opens empty for a fresh paste.  Explicit connections and switches
+to another server leave this option unchanged."
   :type '(choice (const :tag "None (auto-capture from managed server)" nil)
                  (string :tag "Launch token (token= value from `dsh web:' output)"))
   :group 'dsh-emacs-server)
@@ -618,18 +611,61 @@ its `$events' client id belongs to the old Peer."
   (and (listp err) (equal (nth 2 err) 404)))
 
 (defun dsh-emacs--server-auth-token-from-url (url)
-  "Return the `token' query value in URL, or nil.
+  "Return the single `token' query value in URL, or nil.
 Lets a user point `dsh-emacs-base-url' at the exact URL dsh printed
 (`http://.../?token=...') without a separate `dsh-emacs-server-auth-token'."
   (ignore-errors
-    (let* ((parsed (url-generic-parse-url url))
+    (let* ((parsed (if (stringp url) (url-generic-parse-url url) url))
            (query (cdr (url-path-and-query parsed)))
            (value (and query
                        (cdr (assoc "token" (url-parse-query-string query))))))
-      (cond
-       ((stringp value) value)
-       ((and (consp value) (stringp (car value))) (car value))
-       (t nil)))))
+      (and (consp value) (null (cdr value)) (car value)))))
+
+(defun dsh-emacs--server-auth-read-token (base &optional allow-switch)
+  "Read a launch token or the full HTTP(S) launch URL for BASE.
+With ALLOW-SWITCH, return (NEW-BASE . TOKEN) for a different service.
+When BASE is nil, require a launch URL and always return that pair.
+Other callers must keep their original endpoint, especially draft sends."
+  (let* ((current (and base (url-generic-parse-url base)))
+         (prompt (if current
+                     (format "dsh launch token or URL for %s:%d: "
+                             (url-host current) (url-port current))
+                   "dsh launch URL: "))
+         (history-add-new-input nil)
+         (space "[[:space:]\u00a0]+")
+         (input (string-trim
+                 (substring-no-properties
+                  (if (and current (eq dsh-emacs--connection-status 'initial))
+                      (read-string prompt)
+                    (read-passwd prompt)))
+                 space space)))
+    (if (and current (not (string-match-p "[:?]" input)))
+        input
+      (let* ((parsed (url-generic-parse-url input))
+             (token (dsh-emacs--server-auth-token-from-url parsed)))
+        (unless (and (member (url-type parsed) '("http" "https"))
+                     (not (url-user parsed))
+                     (not (string-match-p "[[:space:]]" input))
+                     (string-match-p "\\`\\(?:[^:/?#]+\\|\\[[[:xdigit:]:.]+\\]\\)\\'"
+                                     (or (url-host parsed) ""))
+                     (<= 1 (url-port parsed) 65535)
+                     (stringp token) (not (string-blank-p token)))
+          (user-error "Expected an HTTP(S) launch URL with one nonempty token"))
+        ;; Preserve existing Basic credentials only on the same service.
+        (dolist (url (delq nil (list current parsed)))
+          (setf (url-user url) nil (url-password url) nil (url-target url) nil
+                (url-filename url)
+                (string-remove-suffix "/" (car (url-path-and-query url)))))
+        (let ((target (url-recreate-url parsed)))
+          (cond
+           ((and current (equal target (url-recreate-url current))) token)
+           ((and current (not allow-switch))
+            (user-error "Launch URL belongs to a different dsh server"))
+           ;; A new service must expose the cookie exchange and WebSocket
+           ;; at the root.  Reject a deep link before closing existing views.
+           ((not (string-empty-p (url-filename parsed)))
+            (user-error "Expected the dsh launch URL at the server root"))
+           (t (cons target token))))))))
 
 (defun dsh-emacs--server-auth-cookie-header ()
   "Return (\"Cookie\" . \"dsh-auth-*=*\") for the current base URL, or nil.
@@ -726,7 +762,7 @@ a plain-http BASE is exchanged over a raw TCP socket (no redirect handling,
 see `dsh-emacs--server-get-plain'), and an https BASE through the
 `url' library with redirects disabled (`url-max-redirections' bound to 0).
 Returns the cookie string, else nil."
-  (let ((url (concat base "/?token=" token)))
+  (let ((url (concat base "/?token=" (url-hexify-string token))))
     (if (equal (url-type (url-generic-parse-url base)) "https")
         ;; HTTPS: TLS requires the url library; disable 303 redirect-follow so
         ;; the response buffer is dsh's 303 (where the Set-Cookie lives).
@@ -785,9 +821,11 @@ auto-captured per process and would be stale once pinned)."
     (setq dsh-emacs-server-auth-token token)
     (customize-save-variable 'dsh-emacs-server-auth-token token)))
 
-(defun dsh-emacs--server-auth-ensure-interactive (&optional required)
+(defun dsh-emacs--server-auth-ensure-interactive (&optional required allow-switch)
   "Ensure an auth cookie is ready before talking to a live external server.
 When REQUIRED, a request already returned 401, so skip the root probe.
+With ALLOW-SWITCH, return (NEW-BASE . TOKEN) for a different service
+without exchanging the new token with the current server.
 For a server dsh-emacs manages itself, the launch token is auto-captured from
 the server's output (see `dsh-emacs--server-auth-token'), so this is a silent
 no-op: a cookie that is not yet minted just means the `token=' line has not
@@ -823,27 +861,20 @@ to prompt again."
         t)
        ;; A failed attempt aborts this command; the next command can retry.
        (t
-        (pcase-let* ((`(,host . ,port) (dsh-emacs--server-host-port))
-                     (default (dsh-emacs--server-auth-token))
-                     (prompt (format "dsh launch token for %s:%d (paste the `token=' value): "
-                                     host port))
-                     (token (cond
-                             ((not (eq dsh-emacs--connection-status 'initial))
-                              (read-passwd prompt))
-                             (default (read-string prompt default))
-                             (t (read-string prompt)))))
+        (let ((token (dsh-emacs--server-auth-read-token base allow-switch)))
           (unless (dsh-emacs--server-current-p generation base)
             (user-error "Server startup cancelled or endpoint changed during token input"))
-          (if (string-empty-p token)
-              (user-error (concat "No launch token given.  Set `dsh-emacs-server-auth-token' "
-                                  "(or put `?token=' in `dsh-emacs-base-url') to authenticate "
-                                  "to the external dsh server"))
-            (unless (dsh-emacs--server-auth-ensure token)
-              (user-error "dsh token exchange failed; the token may be stale or the URL wrong — check `C-h v dsh-emacs-server-auth-token'"))
+          (cond
+           ((consp token) token)
+           ((string-empty-p token)
+            (user-error "No launch token given.  Check `dsh-emacs-server-auth-token'"))
+           ((not (dsh-emacs--server-auth-ensure token))
+            (user-error "dsh token exchange failed.  Check the launch token and URL"))
+           (t
             ;; Explicit connections never replace the default credentials.
             (when (eq dsh-emacs--connection-status 'initial)
-              (dsh-emacs--server-auth-remember-token token))))
-        t)))))
+              (dsh-emacs--server-auth-remember-token token))
+            t))))))))
 
 ;;; ---------------------------------------------------------------------------
 ;;;  RPC client
@@ -1606,7 +1637,8 @@ an unknown authentication token still require the usual user interaction."
                     ((eq code 'ready)
                      (when cookie
                        (setq dsh-emacs--server-auth-cookie cookie)
-                       (when prompted (dsh-emacs--server-auth-remember-token token)))
+                       (when (and prompted (eq dsh-emacs--connection-status 'initial))
+                         (dsh-emacs--server-auth-remember-token token)))
                      (setq dsh-emacs--server-alive-check (list base t (float-time)))
                      (finish nil))
                     ((eq code 401)
@@ -1617,7 +1649,7 @@ an unknown authentication token still require the usual user interaction."
                       (t
                        (setq prompted t
                              token (with-current-buffer origin
-                                     (read-string "dsh launch token: " token)))
+                                     (dsh-emacs--server-auth-read-token base)))
                        (if (string-empty-p token)
                            (finish "No launch token given")
                          (request)))))
@@ -1854,7 +1886,8 @@ The origin check also covers temporary buffers that inhibit kill hooks."
   "Connect asynchronously to URL using only this attempt's TOKEN.
 CALLBACK receives (OK RESULT) in the live calling buffer.  Success requires
 authentication, core baselines and a ready session snapshot.  Explicit nil
-TOKEN never falls back to saved or managed-server credentials."
+TOKEN never falls back to saved or managed-server credentials.
+The authentication prompt accepts a token or a launch URL for this service."
   (unless (and (stringp url) (or (null callback) (functionp callback)))
     (user-error "A server URL and optional callback function are required"))
   (let* ((parsed (url-generic-parse-url url))
@@ -1928,10 +1961,11 @@ TOKEN never falls back to saved or managed-server credentials."
                 ((and (eq code 401) (not auth-token) (not noninteractive))
                  (condition-case nil
                      (setq auth-token (with-current-buffer origin
-                                        (read-passwd "dsh launch token: ")))
+                                        (dsh-emacs--server-auth-read-token base)))
+                   (user-error (dsh-emacs--connection-finish attempt 'authentication))
                    (quit (dsh-emacs--connection-finish attempt 'cancelled)))
                  (when (current-p)
-                   (if (or (null auth-token) (string-empty-p auth-token))
+                   (if (string-empty-p auth-token)
                        (dsh-emacs--connection-finish attempt 'authentication)
                      (request))))
                 (t (dsh-emacs--connection-finish

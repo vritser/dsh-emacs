@@ -375,6 +375,34 @@ response whose token still matches this variable may install its snapshot.
 Concurrent refreshes can complete out of order, so an older response must
 not roll the cache back below a newer one.")
 
+(defun dsh-emacs--connect-list (base &optional token project-root)
+  "Connect to BASE with TOKEN and open the session list for PROJECT-ROOT."
+  (apply #'dsh-emacs-connect base
+         :callback (lambda (ok result)
+                     (if ok
+                         (dsh-emacs-list-sessions-display project-root)
+                       (message "dsh connection failed: %s"
+                                (plist-get result :message))))
+         (and token (list :token token))))
+
+(defun dsh-emacs--list-switch-server (credentials &optional generation)
+  "Switch to pasted CREDENTIALS after checking for unsent work.
+With list GENERATION, wait for the command or HTTP callback to leave
+the old list and switch only if that refresh is still current."
+  (if generation
+      (dsh-emacs--server-run-later
+       0 nil
+       (lambda ()
+         (when (= generation dsh-emacs--session-list-fetch-generation)
+           (condition-case err
+               (dsh-emacs--list-switch-server credentials)
+             (user-error (message "%s" (error-message-string err)))))))
+    ;; Disconnect closes the old list and any chat that invoked the command.
+    (with-current-buffer (get-buffer-create " *dsh-list-connect*")
+      (dsh-emacs-disconnect)
+      (let ((dsh-emacs--server-work-owner nil))
+        (dsh-emacs--connect-list (car credentials) (cdr credentials))))))
+
 ;;;###autoload
 (defun dsh-emacs-list-sessions--fetch (&optional retry-auth)
   "Refresh the global session cache independently of the invoking chat.
@@ -415,10 +443,13 @@ RETRY-AUTH allows a foreground refresh to renew a rejected login once."
                       (= generation dsh-emacs--session-list-fetch-generation)
                       (not (active-minibuffer-window)))
              (condition-case err
-                 (when (and (dsh-emacs--server-auth-ensure-interactive t)
-                            dsh-emacs--server-auth-cookie
-                            (= generation dsh-emacs--session-list-fetch-generation))
-                   (dsh-emacs-list-sessions--fetch))
+                 (let ((auth (dsh-emacs--server-auth-ensure-interactive t t)))
+                   (cond
+                    ((consp auth)
+                     (dsh-emacs--list-switch-server auth generation))
+                    ((and dsh-emacs--server-auth-cookie
+                          (= generation dsh-emacs--session-list-fetch-generation))
+                     (dsh-emacs-list-sessions--fetch))))
                (user-error (message "%s" (error-message-string err)))
                (quit (message "dsh authentication cancelled"))))
            ;; Recover missed removals only after all live additions have
@@ -452,31 +483,30 @@ GENERATION and BASE capture the startup that this poll belongs to."
 
 (defun dsh-emacs-list-sessions (&optional retry-auth)
   "Fetch the session list and refresh workspaces.
-Interactively, RETRY-AUTH allows one retry after a rejected login.
+Interactively, RETRY-AUTH allows one retry after a rejected login and
+accepts a different service's launch URL at the authentication prompt.
 With `dsh-emacs-server-auto-start' nil this never starts or installs a
 server: an unreachable server signals a `user-error' with startup
 instructions instead.  A managed process already being started by the
 user is still awaited; an explicit `dsh-emacs-server-start' is
 unaffected."
   (interactive (list t))
-  (dsh-emacs--server-capture-owner)
-  ;; Non-blocking: launch the server in the background if auto-start is
-  ;; allowed.  When the server is starting, poll until it is ready before
-  ;; firing the RPC to avoid a 404 race.
-  (when (and (not dsh-emacs-server-auto-start)
-             (not (dsh-emacs--server-alive-p))
-             (not (dsh-emacs--server-managed-p)))
-    (dsh-emacs--server-unreachable-error))
-  (let* ((generation dsh-emacs--server-generation)
-         (base (dsh-emacs--server-base-url))
-         (alive (dsh-emacs-server-start)))
-    (if alive
-        (dsh-emacs-list-sessions--fetch retry-auth)
-      ;; Server just launched — wait for it within the same grace period a
-      ;; blocking start would use (see `dsh-emacs-server-wait-seconds'); a
-      ;; cold boot regularly outlives a fixed few seconds.
-      (dsh-emacs-list-sessions--fetch-when-ready
-       (+ (float-time) dsh-emacs-server-wait-seconds) generation base))))
+  (pcase-let ((`(,generation . ,base) (dsh-emacs--server-capture-owner))
+              (list-generation dsh-emacs--session-list-fetch-generation))
+    (cond
+     ((dsh-emacs--server-alive-p)
+      (let ((auth (dsh-emacs--server-auth-ensure-interactive nil retry-auth)))
+        (if (consp auth)
+            (dsh-emacs--list-switch-server auth list-generation)
+          (dsh-emacs-list-sessions--fetch retry-auth))))
+     ((or (dsh-emacs--server-managed-p) dsh-emacs-server-auto-start)
+      ;; Launch in the background and poll within the blocking start's
+      ;; grace period.  The service may have become ready since the probe.
+      (if (dsh-emacs-server-start)
+          (dsh-emacs-list-sessions--fetch retry-auth)
+        (dsh-emacs-list-sessions--fetch-when-ready
+         (+ (float-time) dsh-emacs-server-wait-seconds) generation base)))
+     (t (dsh-emacs--server-unreachable-error)))))
 
 ;;;###autoload
 (defun dsh-emacs--new-session-workspace ()
@@ -2222,35 +2252,43 @@ or failed so that opening it can restore authentication.  Use `g' or
 ;;; ---------------------------------------------------------------------------
 
 ;;;###autoload
-(defun dsh-emacs (&optional reconnect)
+(defun dsh-emacs (&optional reconnect prompt-url)
   "Open the dsh session list.
 From a local project buffer, locate and expand its existing workspace.
 Chat and session-list buffers retain active-session navigation.  Project
 matching runs only for a local server and a non-remote directory.
 With RECONNECT non-nil, reconnect to the configured service after disconnect
 or a failed connection, then display the list once initialization succeeds.
-Interactive calls set RECONNECT.  The service must already be running."
-  (interactive (list t))
+Interactive calls set RECONNECT.  The service must already be running.
+With a prefix argument (PROMPT-URL), connect using a full launch URL
+without probing or starting the default server.  Unsent work blocks a switch."
+  (interactive (list t current-prefix-arg))
+  (when (or reconnect prompt-url)
+    ;; An interactive entry must not revive an expired callback or retry a
+    ;; partial disconnect, which would skip the normal unsent-input checks.
+    (when (or dsh-emacs--connection-cleanup-needed
+              (eq dsh-emacs--connection-status 'disconnecting))
+      (user-error "Finish connection cleanup before connecting"))
+    (when (eq dsh-emacs--connection-status 'connecting)
+      (user-error "A dsh connection is already in progress"))
+    (when (or dsh-emacs--server-work-owner dsh-emacs--server-buffer-owner)
+      (dsh-emacs--server-capture-owner)))
   (let ((project-root
-         (and (not (derived-mode-p 'dsh-emacs-mode 'dsh-emacs-session-mode))
+         (and (not prompt-url)
+              (not (derived-mode-p 'dsh-emacs-mode 'dsh-emacs-session-mode))
               (not (file-remote-p default-directory))
               (dsh-emacs--server-local-host-p)
               (dsh-emacs--project-root default-directory))))
     (cond
-     ((and reconnect (eq dsh-emacs--connection-status 'connecting))
-      (user-error "A dsh connection is already in progress"))
+     (prompt-url
+      (let ((generation dsh-emacs--server-generation)
+            (credentials (dsh-emacs--server-auth-read-token nil)))
+        (unless (= generation dsh-emacs--server-generation)
+          (user-error "dsh connection changed during launch URL input"))
+        (dsh-emacs--list-switch-server credentials)))
      ((and reconnect
            (memq dsh-emacs--connection-status '(disconnected failed)))
-      ;; Interactive dispatch must not revive an expired callback or buffer.
-      (when (or dsh-emacs--server-work-owner dsh-emacs--server-buffer-owner)
-        (dsh-emacs--server-capture-owner))
-      (dsh-emacs-connect
-       dsh-emacs-base-url
-       :callback (lambda (ok result)
-                   (if ok
-                       (dsh-emacs-list-sessions-display project-root)
-                     (message "dsh connection failed: %s"
-                              (plist-get result :message))))))
+      (dsh-emacs--connect-list dsh-emacs-base-url nil project-root))
      (t (dsh-emacs-list-sessions-display project-root)))))
 
 ;;;###autoload

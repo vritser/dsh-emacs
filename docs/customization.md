@@ -129,7 +129,7 @@ The most commonly used options, straight in your config:
 
 ```elisp
 (setq dsh-emacs-base-url "http://127.0.0.1:3080")  ; dsh service URL; a `?token=...` query (the URL dsh prints) is read for auth and stripped before paths are appended
-(setq dsh-emacs-server-auth-token nil)         ; launch token for dsh web 0.1.2-rc.1+; nil = auto-captured from a server dsh-emacs starts itself.  Set it for a server YOU run externally (a fresh random value every server restart).  When pointing at an external auth-requiring server with no token set, dsh-emacs asks you for it; a token that successfully authenticates is remembered here automatically (saved), so the next session reuses it — only a stale token (validation fails after a server restart) re-prompts, pre-filled for editing.  Successful authentication also caches the cookie instead of showing a Basic username/password prompt
+(setq dsh-emacs-server-auth-token nil)             ; token alone for an external server. Managed servers supply it automatically.
 (setq dsh-emacs-history-window 30)                  ; maximum messages per opening or older-history network batch
 (setq dsh-emacs-history-rounds 3)                  ; complete earlier user+assistant rounds per C-c C-o; opening always completes only one
 (setq dsh-emacs-show-thinking t)                   ; show thinking content in the Think rows (on by default; nil = hide, unlike dsh web)
@@ -546,10 +546,16 @@ Folded groups stay folded and an active `w` filter stays set.
 Press `g` to refresh on demand. If opening or refreshing the list returns
 HTTP 401, Emacs tries the available launch token. For an external server,
 it asks for a new token if needed and retries the list read once after
-authentication. Paste the value after `?token=` from the latest `dsh web`
-URL. After `C-g` or a rejected token, press `g` to try again. An explicit
-`dsh-emacs-connect` connection keeps its credentials separate from the
-saved default token.
+authentication. The empty prompt accepts the full HTTP or HTTPS launch URL
+from `dsh web` or the token alone. After `C-g` or a rejected token, press
+`g` to try again. For the default server, Emacs saves the working token in
+`dsh-emacs-server-auth-token` through Customize. An explicit connection
+keeps its credentials separate from the saved default token.
+
+Use `C-u M-x dsh-emacs` to paste a launch URL directly, even when the
+default service is offline. Pasting a different server's URL at the list
+prompt also [switches servers](server-switching.md). When creating a chat,
+the URL must match the current service so the draft stays on that service.
 
 ## Choosing a session preset
 
@@ -1111,15 +1117,16 @@ prefetch skips its queued fetch after stop, an endpoint change or closure of
 the originating buffer. Stop does not synchronously cancel all HTTP sockets;
 pending responses release their buffers when they arrive.
 
-For live service switching, use `dsh-emacs-disconnect` followed by the public
+To switch services, paste the launch URL with `C-u M-x dsh-emacs`, use
+`dsh-emacs-disconnect` followed by the public
 `dsh-emacs-connect` API, or the optional `dsh-emacs-switch` profile command.
 Disconnect protects drafts and pending writes, closes service buffers and
 clears connection state; it leaves server processes running. See
 [Switching services](server-switching.md) for setup, callback semantics,
 read APIs and cleanup retries. After disconnect, `M-x dsh-emacs` reconnects
-to the configured running service and prompts for a token if needed; background
-work remains offline. Changing `dsh-emacs-base-url` alone does not
-retire old work and is not a supported switch.
+to the configured running service. The reconnect prompt accepts its token
+or its full launch URL. Background work remains offline. Changing
+`dsh-emacs-base-url` alone leaves old work running.
 
 ### Checking the local CLI
 

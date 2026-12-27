@@ -425,7 +425,10 @@
                      (lambda (&rest _) (push 'launch actions)))
                     ((symbol-function 'dsh-emacs--server-run-later) #'ignore)
                     ((symbol-function 'read-string)
-                     (lambda (&rest _) (push 'prompt actions) "fresh"))
+                     (lambda (prompt)
+                       (should (string-match-p "URL" prompt))
+                       (push 'prompt actions)
+                       " http://127.0.0.1:3080/?token=fresh\u00a0"))
                     ((symbol-function 'customize-save-variable) #'ignore)
                     ((symbol-function 'dsh-emacs--server-auth-exchange)
                      (lambda (_base token)
@@ -708,7 +711,7 @@
                          (apply (caar timers) (cdar timers)))
                        (when (eq scenario 'challenge-stopped)
                          (dsh-emacs-server-stop))
-                       "entered-token"))
+                       "http://127.0.0.1:3080/?token=entered-token"))
                     ((symbol-function 'dsh-emacs--server-auth-remember-token)
                      (lambda (value) (setq remembered value)))
                     ((symbol-function 'dsh-emacs--server-bin)
@@ -1228,7 +1231,8 @@
   (let ((dsh-emacs-server-wait-seconds 30)
         (deadline nil)
         (dsh-emacs--server-process nil))
-    (cl-letf (((symbol-function 'dsh-emacs-server-start) (lambda (&optional _) nil))
+    (cl-letf (((symbol-function 'dsh-emacs--server-alive-p) #'ignore)
+              ((symbol-function 'dsh-emacs-server-start) (lambda (&optional _) nil))
               ((symbol-function 'dsh-emacs-events--host-refresh-begin)
                (lambda () nil))
               ((symbol-function 'float-time) (lambda () 1000.0))
@@ -1326,9 +1330,12 @@
                       ((symbol-function 'read-string)
                        (lambda (_prompt &optional initial &rest _)
                          (push initial prompts)
-                         (if (eq case 'cancelled) (signal 'quit nil) "fresh")))
+                         (if (eq case 'cancelled) (signal 'quit nil)
+                           "https://external.example:443/?x=1&token=fresh#top")))
                       ((symbol-function 'read-passwd)
-                       (lambda (_prompt) (push 'private prompts) "fresh"))
+                       (lambda (_prompt)
+                         (push 'private prompts)
+                         "https://external.example/?token=fresh"))
                       ((symbol-function 'customize-save-variable)
                        (lambda (_var token) (push token saved)))
                       ((symbol-function 'url-retrieve)
@@ -1355,8 +1362,8 @@
                          '(:error (error http 401))))
                 (should (equal prompts (pcase case
                                          ('explicit '(private))
-                                         ('missing '(nil))
-                                         ((or 'refresh 'cancelled 'twice) '("saved")))))
+                                         ((or 'refresh 'missing 'cancelled 'twice)
+                                          '(nil)))))
                 (if (or success (eq case 'twice))
                     (progn
                       (should (equal sent (list "dsh-auth-X=new" old)))
@@ -1484,6 +1491,29 @@
   (ert-info ((format "%s" "auth-token-from-url-clean-is-nil"))
     (should (null (dsh-emacs--server-auth-token-from-url "http://127.0.0.1:3080")))))
 
+(ert-deftest dsh-emacs-test-server-auth-pasted-credentials ()
+  :tags '(dsh-unit)
+  (let ((base "https://host.example")
+        (dsh-emacs--connection-status 'initial)
+        input)
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt) (should-not history-add-new-input) input)))
+      (setq input " \tplain+token\n")
+      (should (equal (dsh-emacs--server-auth-read-token base) "plain+token"))
+      (setq input "https://HOST.example:443/?x=1&token=a%2Bb%26c#top")
+      (should (equal (dsh-emacs--server-auth-read-token base) "a+b&c"))
+      (dolist (invalid '("https://host.example/" "https://host.example/?token="
+                         "https://host.example/?token=A&token=B"
+                         "ftp://host.example/?token=secret"
+                         "http:///?token=secret" "https://host:bad/?token=secret"
+                         "https://host.example:8080/?token=secret"
+                         "http://host.example/?token=secret"
+                         "https://other.example/?token=secret"))
+        (setq input invalid)
+        (let ((err (should-error (dsh-emacs--server-auth-read-token base)
+                                 :type 'user-error)))
+          (should-not (string-match-p "secret" (error-message-string err))))))))
+
 ;; --- Test 93c2: a ?token= query in base-url is stripped when building request URLs ---
 ;; When the user puts the full URL printed by dsh web (including ?token=) into
 ;; dsh-emacs-base-url, RPC/probe/open-web path building must not splice the query
@@ -1539,9 +1569,9 @@
                  (funcall filter 'fake-sock (or (pop chunks) (error "Extra poll")))))
               ((symbol-function 'process-live-p) (lambda (&rest _) t))
               ((symbol-function 'delete-process) (lambda (&rest _) nil)))
-      (let ((cookie (dsh-emacs--server-auth-exchange dsh-emacs-base-url "TokD")))
+      (let ((cookie (dsh-emacs--server-auth-exchange dsh-emacs-base-url "Tok+D")))
         (ert-info ((format "%s" "auth-raw-exchange-hits-token-query"))
-          (should (string-match-p "GET /\\?token=TokD HTTP/1.0" sent)))
+          (should (string-match-p "GET /\\?token=Tok%2BD HTTP/1.0" sent)))
         (ert-info ((format "%s" "auth-raw-exchange-carries-configured-basic-auth"))
           (should (string-match-p
                    (concat "Authorization: Basic " (base64-encode-string "alice:secret" t)
