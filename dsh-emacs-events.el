@@ -860,13 +860,17 @@ VALUE may already be a decoded `dsh-protocol-follow-snapshot'."
                  (dsh-emacs-events--assistant-stream-render-chunk
                   chat (dsh-protocol-assistant-record-chunk record)))
                 ((and type (or "text-chunks" "reasoning-chunks"))
-                 (dolist (text (dsh-protocol-assistant-record-texts record))
+                 ;; Each packed run belongs to one block.  Keep its index
+                 ;; and the host's next frame index when replaying it once.
+                 (when-let* ((texts (cl-remove-if-not
+                                     #'stringp
+                                     (dsh-protocol-assistant-record-texts record))))
                    (dsh-emacs-events--assistant-stream-render-chunk
                     chat `((type . ,(if (equal type "text-chunks")
                                         "text-delta" "reasoning-delta"))
                            (index . ,(dsh-protocol-assistant-record-index
                                       record))
-                           (text . ,text)))))))))
+                           (text . ,(apply #'concat texts))))))))))
         (dsh-emacs-events--apply-snapshot-projections
          session-id projections)
         (dsh-emacs--approval-restore session-id)

@@ -1973,7 +1973,9 @@ gate in `dsh-emacs-events.el`. See
   reset). Revision or frame-index gaps and unexpected attempts cancel and
   reopen only the logical follow stream. Its fresh snapshot replaces transient
   output, and retired stream ids cannot feed queued frames into that
-  replacement.
+  replacement. Events joins the text within each packed text or reasoning
+  record and renders it once, preserving raw chunk order, block indices
+  and the host's next frame index.
 - **Stream health watchdog**: while a turn runs, three seconds without
   business events triggers a WebSocket ping. A matching pong clears the
   probe; only a probe unanswered for more than three seconds kills the

@@ -14,6 +14,10 @@ minor) and stay undated until the release is cut.
   context usage no longer redraw the entire list, even when it is hidden.
   (rationale: [postmortem/227](postmortem/227-session-list-repaints.md))
 
+- **Restore long replies faster on reconnect.** Each packed group of text
+  or reasoning updates now reaches the renderer in one pass.
+  (rationale: [postmortem/228](postmortem/228-packed-snapshot-replay.md))
+
 ## 0.9.0 - 2026-12-26
 
 ### Breaking Changes

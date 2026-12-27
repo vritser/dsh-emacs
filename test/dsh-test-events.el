@@ -3224,6 +3224,11 @@
                                                                (time0 . 2) (dt . [1])
                                                                (index . 1)
                                                                (texts . ["half-" "done"]))])))))))
+          ;; A packed run needs no live burst timer.  The next live delta
+          ;; must still use the host's original frame count.
+          (should (equal (plist-get dsh-emacs--assistant-stream-attempt :next-index) 3))
+          (should (string-match-p "half-done" (buffer-string)))
+          (should-not (plist-get dsh-emacs--streaming-assistant :timer))
           (dsh-emacs-render--flush-stream (current-buffer) t)
           (ert-info ((format "%s" "follow-snapshot-seeds-active-assistant-stream"))
             (should (= dsh-emacs--assistant-stream-revision 4))
@@ -3240,6 +3245,30 @@
                          (chunk . ((type . "text-delta") (text . "stale")))))
                       (not (string-match-p "stale" (buffer-string)))))))
       (when (buffer-live-p buf) (kill-buffer buf)))))
+
+(ert-deftest dsh-emacs-test-events-packed-runs-preserve-chunk-boundaries ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--buffer-session "s")
+    (let (chunks)
+      (cl-letf (((symbol-function 'dsh-emacs-events--assistant-stream-render-chunk)
+                 (lambda (_chat chunk) (push chunk chunks))))
+        (dsh-emacs-events--follow-snapshot
+         (current-buffer)
+         '((type . "snapshot") (cursor . 1) (records . [])
+           (assistantStream
+            (revision . 6)
+            (activeAttempt
+             (attemptId . "a") (turn . 1) (step . 1) (nextIndex . 5)
+             (stream . [((type . "reasoning-chunks") (index . 0) (texts . ["a" 42 "b"]))
+                        ((type . "chunk") (chunk (type . "block-end") (index . 0)))
+                        ((type . "reasoning-chunks") (index . 1) (texts . []))
+                        ((type . "text-chunks") (index . 2) (texts . ["c" "d"]))])))))
+        (should (equal (nreverse chunks)
+                       '(((type . "reasoning-delta") (index . 0) (text . "ab"))
+                         ((type . "block-end") (index . 0))
+                         ((type . "text-delta") (index . 2) (text . "cd")))))))))
 
 ;; --- Review regression: stream restart, missing frames and empty cleanup ---
 (ert-deftest dsh-emacs-test-events-follow-counter-reset-replaces-old-attempt ()
