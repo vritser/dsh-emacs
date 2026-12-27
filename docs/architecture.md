@@ -776,8 +776,9 @@ The implementation targets [dsh 0.3.0-rc.5](rpc.md#13-client-adoption-for-030).
 A control `projection` frame contains a batch of `{key, val}` changes.
 Its sequence is the watermark shared by the values. At 0.3.0-rc.4
 one frame can cover a whole log append batch. The protocol
-decoder produces typed cells; the event layer applies the batch before one
-session-list repaint. Omitted keys remain unchanged. Chat follows explicitly
+decoder produces typed cells. Events repaints the session list at most once
+per batch, only when a consumer requests it. Chat-only updates preserve
+pending activity repaints. Omitted keys remain unchanged. Chat follows explicitly
 request background activation, whose completion is separate from the opening
 snapshot. Image blocks retain their complete attachment reference for both
 automatic reads and RET retries; the renderer passes it to the protocol encoder

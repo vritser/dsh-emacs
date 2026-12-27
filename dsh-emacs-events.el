@@ -108,7 +108,7 @@ generation and a new clientId.")
   "Frames (in arrival order) received while a refresh was in flight.")
 
 (defvar dsh-emacs-events--defer-host-repaint nil
-  "Non-nil while applying a whole host baseline before its final repaint.")
+  "Non-nil while batching host updates, becoming `requested' on a list change.")
 
 (defconst dsh-emacs-events--host-repaint-interval 0.05
   "Seconds grouped activity/status repaints are coalesced into one paint.
@@ -1644,7 +1644,7 @@ dropped without rendering, leaving no pending state behind."
           (setq dsh-emacs-events--host-repaint-last (float-time))
           (dsh-emacs-session--render))))))
 
-(defun dsh-emacs-events--host-repaint (&optional coalesce)
+(cl-defun dsh-emacs-events--host-repaint (&optional coalesce)
   "Repaint the session list buffer, if it is live.
 Wait for the first directory before painting workspace-only frames.
 A loaded directory can be empty, including after its last removal.
@@ -1653,8 +1653,10 @@ the first paint in a quiet period is immediate, while later requests
 within `dsh-emacs-events--host-repaint-interval' collapse into one trailing
 timer repaint.  Without COALESCE the buffer repaints immediately and any
 pending coalesced repaint is superseded."
-  (when-let* (((not dsh-emacs-events--defer-host-repaint))
-              (name (bound-and-true-p dsh-emacs--sessions-buffer))
+  (when dsh-emacs-events--defer-host-repaint
+    (setq dsh-emacs-events--defer-host-repaint 'requested)
+    (cl-return-from dsh-emacs-events--host-repaint nil))
+  (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
               (buffer (get-buffer name))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
@@ -1737,24 +1739,18 @@ the first open block for seconds before any row appeared."
     (setq dsh-emacs--host-refresh-depth
           (1- dsh-emacs--host-refresh-depth)))
   (when (= dsh-emacs--host-refresh-depth 0)
-    ;; Defer repaints for the whole replay: a `session/control' baseline that
-    ;; lands mid-refresh records one `:apply-title' frame per session, and
-    ;; repainting per frame is what made the first open block for seconds.
-    ;; The flag is cleared before the trailing repaint so the batched result
-    ;; actually reaches the list, and a caller's own defer state (a control
-    ;; baseline may already be deferring) is restored either way.
-    (let* ((deferred dsh-emacs-events--defer-host-repaint)
-           (frames (nreverse dsh-emacs--host-refresh-frames))
-           (dsh-emacs-events--defer-host-repaint t))
+    (let ((frames (nreverse dsh-emacs--host-refresh-frames))
+          (dsh-emacs-events--defer-host-repaint t))
       (setq dsh-emacs--host-refresh-frames nil)
       (dolist (frame frames)
         (dsh-emacs-events--host-replay-frame frame))
       ;; A directory alone can change a parent's availability.  Update
       ;; child inputs from the final rows, after replay, in the same batch.
       (when dsh-emacs--subagent-host-live
-        (dsh-emacs-subagent--sync-chats))
-      (setq dsh-emacs-events--defer-host-repaint deferred)
-      (dsh-emacs-events--host-repaint))))
+        (dsh-emacs-subagent--sync-chats)))
+    ;; Issue the request in the caller's scope so an enclosing projection
+    ;; batch retains it even if none of its own cells affect the list.
+    (dsh-emacs-events--host-repaint)))
 
 (defun dsh-emacs-events--host-upsert-workspace (workspace)
   "Insert or replace WORKSPACE (a protocol struct) in the cache.
@@ -1943,11 +1939,12 @@ retires a pending waterfall by `eventId'."
          (dsh-emacs-events--host-control-baseline process value)
          (when (processp process) (process-put process 'dsh-control-baseline t))))
       ("projection"
-       (let ((deferred dsh-emacs-events--defer-host-repaint)
-             (dsh-emacs-events--defer-host-repaint t))
-         (dolist (projection value)
-           (dsh-emacs-events--host-apply-projection process projection))
-         (setq dsh-emacs-events--defer-host-repaint deferred)
+       ;; Only list consumers request a paint.  A chat-only update must
+       ;; also leave any pending activity repaint on its original timer.
+       (when (let ((dsh-emacs-events--defer-host-repaint t))
+               (dolist (projection value)
+                 (dsh-emacs-events--host-apply-projection process projection))
+               (eq dsh-emacs-events--defer-host-repaint 'requested))
          (dsh-emacs-events--host-repaint)))
       ("upsert"
        (when value

@@ -4,6 +4,57 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-events-projection-paints-only-changed-list-rows ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
+    (let* ((dsh-emacs--sessions-buffer (buffer-name))
+           (dsh-emacs--sessions
+            (list (dsh-protocol-session--from-alist '((sessionId . "s")))))
+           (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+           (dsh-emacs-events--host-repaint-last (float-time))
+           (dsh-emacs-events--host-repaint-interval 60)
+           (dsh-emacs-events--host-repaint-timer nil)
+           (dsh-emacs-events--host-repaint-pending-buffer nil)
+           (pressure '((key . "contextPressure")
+                       (val (pressureTokens . 40) (contextWindow . 100))))
+           titles)
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs-session--render)
+                     (lambda ()
+                       (push (dsh-protocol-session-title-value
+                              (car dsh-emacs--sessions)) titles))))
+            (dsh-emacs-events--host-repaint t)
+            (let ((timer dsh-emacs-events--host-repaint-timer))
+              (should (timerp timer))
+              (with-temp-buffer
+                (dsh-emacs-mode)
+                (puthash "s" (current-buffer) dsh-emacs--chat-buffers)
+                (dsh-emacs-events--host-item
+                 nil `((type . "projection") (sessionId . "s")
+                       (changes . [,pressure])))
+                (should (= 40 dsh-emacs--modeline-context-pressure))
+                (remhash "s" dsh-emacs--chat-buffers))
+              (should-not titles)
+              (should (eq timer dsh-emacs-events--host-repaint-timer)))
+            (dsh-emacs-events--host-item
+             nil `((type . "projection") (sessionId . "s")
+                   (changes . [((key . "title") (val . "First"))
+                               ,pressure ((key . "title") (val . "Last"))])))
+            (should (equal titles '("Last")))
+            (should-not dsh-emacs-events--host-repaint-timer)
+            ;; A list refresh can finish during a chat-only projection.
+            ;; Its repaint must reach the enclosing batch.
+            (let ((dsh-emacs--host-refresh-depth 1)
+                  (dsh-emacs--host-refresh-frames '((:apply-title "s" "Replayed"))))
+              (cl-letf (((symbol-function 'dsh-emacs--events-apply-context-projection)
+                         (lambda (_id _value) (dsh-emacs-events--host-refresh-drain))))
+                (dsh-emacs-events--host-item
+                 nil `((type . "projection") (sessionId . "s")
+                       (changes . [,pressure]))))
+              (should (equal titles '("Replayed" "Last")))))
+        (dsh-emacs-events--host-repaint-cancel)))))
+
 (ert-deftest dsh-emacs-test-events-readings-replace-without-touching-directory ()
   :tags '(dsh-unit)
   (let* ((core (dsh-test--event-process :name "readings" :noquery t))

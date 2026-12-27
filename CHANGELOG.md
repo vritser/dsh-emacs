@@ -6,6 +6,14 @@ All notable changes to this project are documented here. Format follows
 sections carry the planned next version (pre-1.0: `fix` → patch, features →
 minor) and stay undated until the release is cut.
 
+## 0.9.1 - Unreleased
+
+### Changed
+
+- **Avoid unnecessary session list refreshes.** Chat-only updates such as
+  context usage no longer redraw the entire list, even when it is hidden.
+  (rationale: [postmortem/227](postmortem/227-session-list-repaints.md))
+
 ## 0.9.0 - 2026-12-26
 
 ### Breaking Changes
