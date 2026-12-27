@@ -228,6 +228,7 @@ current session-list buffer; `dsh-emacs-collapse-workspaces' and
   "Major mode for browsing dsh sessions."
   (setq-local dsh-emacs--server-buffer-owner (dsh-emacs--server-capture-owner))
   (setq buffer-read-only t)
+  (buffer-disable-undo)
   (setq truncate-lines t)
   (setq cursor-type nil)
   (setq-local line-spacing 0.2)

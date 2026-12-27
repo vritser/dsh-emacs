@@ -124,6 +124,22 @@ window's own point behind, which the session list now preserves per window."
 
 (load (expand-file-name "scripts/render-report.el" dsh-emacs-test-root) nil t)
 
+(ert-deftest dsh-emacs-test-session-repaint-keeps-undo-disabled ()
+  :tags '(dsh-unit)
+  (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+            ((symbol-function 'dsh-emacs-events--host-maybe-disconnect) #'ignore))
+    (with-temp-buffer
+      ;; Temporary buffers start with undo disabled, unlike *dsh-sessions*.
+      (buffer-enable-undo)
+      (let ((dsh-emacs--sessions nil)
+            (dsh-emacs--workspaces nil))
+        (dsh-emacs-session-mode)
+        (setq dsh-emacs--sessions
+              (dsh-emacs-test--session-items '(((sessionId . "new")))))
+        (dsh-emacs-session--render)
+        (should (dsh-emacs-session--row-pos 'dsh-emacs-session-id "new"))
+        (should (eq buffer-undo-list t))))))
+
 (ert-deftest dsh-emacs-test-session-repaint-after-last-removal ()
   :tags '(dsh-unit)
   (with-temp-buffer

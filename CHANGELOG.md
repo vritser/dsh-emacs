@@ -74,6 +74,10 @@ minor) and stay undated until the release is cut.
   problem without trying to install or launch the local CLI.
   (rationale: [postmortem/238](postmortem/238-paste-launch-url.md))
 
+- **Prevent undo warnings during session list refreshes.** The read-only
+  `*dsh-sessions*` buffer no longer records undo history for background
+  updates. Chat drafts still support undo.
+
 - **Recognize a running server when opening the session list.** A server
   that closes the connection immediately after returning HTTP 401 now
   prompts for a launch token when needed. Emacs no longer tries to start
