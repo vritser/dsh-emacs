@@ -1006,6 +1006,7 @@
         (dsh-emacs--buffer-session "anim-parent")
         (dsh-emacs--buffer-subagent nil)
         (dsh-emacs--subagent-host-live t)
+        (dsh-emacs--event-ready nil)
         (dsh-emacs--sessions-buffer " *dsh-test-no-sessions*")
         (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
         (dsh-emacs--sessions
@@ -1014,6 +1015,7 @@
         (playing nil)
         (plays 0)
         (stops 0)
+        (activity 'unset)
         (played-slot nil)
         (renderer nil))
     (puthash "anim-parent"
@@ -1024,10 +1026,8 @@
              dsh-emacs--subagent-catalogs)
     (with-temp-buffer
       (puthash "anim-parent" (current-buffer) dsh-emacs--chat-buffers)
-      ;; This test owns the subagent slot only; the whale activity
-      ;; integration has its own tests.
       (cl-letf (((symbol-function 'dsh-emacs-modeline-set-subagent-activity)
-                 #'ignore)
+                 (lambda (active) (setq activity active)))
                 ((symbol-function 'dsh-emacs-modeline-animation-available-p)
                  (lambda () t))
                 ((symbol-function 'dsh-emacs-modeline-animation-playing-p)
@@ -1077,6 +1077,7 @@
           (should (eq played-slot dsh-emacs-subagent--animation-slot))
           (should (eq played-slot 'dsh-subagents))
           (should playing)
+          (should-not activity)
           (should (equal (substring-no-properties (dsh-emacs-subagent-indicator))
                          "   2")))
         (ert-info ((format "%s" "subagent-icon-clip-renders-the-pulse"))
@@ -1096,9 +1097,18 @@
           (should (equal (dsh-test-subagent-indicator-count-tint
                           (funcall renderer 0.6))
                          "#0000ff")))
-        ;; A second update while the child still runs must not restart the
-        ;; clip (that would pin the pulse at its first frame).
-        (dsh-emacs-subagent--changed)
+        ;; Connecting the chat adds the whale without restarting the pulse.
+        ;; Both decisions should share one pass through the children.
+        (let ((read-activity (symbol-function 'dsh-emacs-subagent--activity))
+              seen)
+          (setq dsh-emacs--event-ready t)
+          (cl-letf (((symbol-function 'dsh-emacs-subagent--activity)
+                     (lambda (id)
+                       (push id seen)
+                       (funcall read-activity id))))
+            (dsh-emacs-subagent--changed))
+          (should (equal (nreverse seen) '("a" "b")))
+          (should activity))
         (ert-info ((format "%s" "subagent-icon-pulse-keeps-its-phase"))
           (should (= plays 1)))
         ;; The running child settles: the next change stops the slot and the
@@ -1176,7 +1186,9 @@
       (dsh-emacs-modeline-setup)
       (cl-letf (((symbol-function 'float-time) (lambda (&optional _) 100.0)))
         (dsh-emacs-events--apply-snapshot-projections "cached-parent" snapshot))
-      (should (= (dsh-emacs-subagent--running-count) 1))
+      (should (= (dsh-emacs-subagent--running-count
+                  (dsh-emacs-subagent--value "cached-parent" 'catalog))
+                 1))
       (should dsh-emacs--modeline-subagent-active)
       (should (= dsh-emacs--modeline-run-start 100.0))
       (should-not dsh-emacs--ml-busy)

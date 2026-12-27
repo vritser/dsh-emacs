@@ -308,15 +308,12 @@ unaddressed chat counts when its cached row reports origin `subagent'."
           (session "idle")
           (t "unknown"))))
 
-(defun dsh-emacs-subagent--running-count ()
-  "Return how many of this buffer's direct children are running."
-  (let* ((id (bound-and-true-p dsh-emacs--buffer-session))
-         (catalog (and id (dsh-emacs-subagent--value id 'catalog))))
-    (cl-count-if (lambda (entry)
-                   (equal (dsh-emacs-subagent--activity
-                           (dsh-protocol-subagent-entry-id entry))
-                          "running"))
-                 catalog)))
+(defun dsh-emacs-subagent--running-count (catalog)
+  "Count running children in CATALOG."
+  (cl-loop for entry in catalog
+           count (equal (dsh-emacs-subagent--activity
+                         (dsh-protocol-subagent-entry-id entry))
+                        "running")))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Running-icon pulse
@@ -452,23 +449,26 @@ host is live, the display can repaint SVG and at least one direct child is
 running, so a stale running flag on a disconnected connection stays still.
 While it plays the clip re-renders the indicator, so count and title changes
 need no restart."
-  (dsh-emacs-modeline-set-subagent-activity
-   (and dsh-emacs--event-ready dsh-emacs--subagent-host-live
-        (> (dsh-emacs-subagent--running-count) 0)))
-  (if (not (and (dsh-emacs-modeline-animation-available-p)
-                dsh-emacs--subagent-host-live
-                (dsh-emacs-subagent--icon-animation-p)
-                (> (dsh-emacs-subagent--running-count) 0)))
-      (dsh-emacs-subagent--stop-animation)
-    (unless (dsh-emacs-modeline-animation-playing-p
-             dsh-emacs-subagent--animation-slot)
-      (dsh-emacs-modeline-animation-play
-       dsh-emacs-subagent--animation-slot
-       (dsh-emacs-modeline-animation-clip
-        dsh-emacs-subagent--pulse-duration
-        (lambda (elapsed)
-          (dsh-emacs-subagent-indicator
-           (/ elapsed dsh-emacs-subagent--pulse-duration))))))))
+  (let* ((id (and dsh-emacs--subagent-host-live dsh-emacs--buffer-session))
+         (pulse (and id (dsh-emacs-modeline-animation-available-p)
+                     (dsh-emacs-subagent--icon-animation-p)))
+         (catalog (and id (or dsh-emacs--event-ready pulse)
+                       (dsh-emacs-subagent--value id 'catalog)))
+         (running (and catalog
+                       (> (dsh-emacs-subagent--running-count catalog) 0))))
+    (dsh-emacs-modeline-set-subagent-activity
+     (and dsh-emacs--event-ready running))
+    (if (not (and pulse running))
+        (dsh-emacs-subagent--stop-animation)
+      (unless (dsh-emacs-modeline-animation-playing-p
+               dsh-emacs-subagent--animation-slot)
+        (dsh-emacs-modeline-animation-play
+         dsh-emacs-subagent--animation-slot
+         (dsh-emacs-modeline-animation-clip
+          dsh-emacs-subagent--pulse-duration
+          (lambda (elapsed)
+            (dsh-emacs-subagent-indicator
+             (/ elapsed dsh-emacs-subagent--pulse-duration)))))))))
 
 (defun dsh-emacs-subagent--status (activity)
   "Return (GLYPH . FACE) marking ACTIVITY in lists and completion rows."
@@ -684,10 +684,9 @@ Run this command in a child conversation to choose from its own children."
 PHASE (0..1) selects the running pulse frame when the host is live and at
 least one direct child is running; nil renders the idle tint.  The mode-line
 animation backend supplies PHASE from the elapsed clip time."
-  (let* ((id (bound-and-true-p dsh-emacs--buffer-session))
+  (let* ((id dsh-emacs--buffer-session)
          (catalog (and id (dsh-emacs-subagent--value id 'catalog)))
-         (address (bound-and-true-p dsh-emacs--buffer-subagent))
-         (running (dsh-emacs-subagent--running-count)))
+         (address (bound-and-true-p dsh-emacs--buffer-subagent)))
     (concat
      (when address
        (format " [%s › %s]"
@@ -696,7 +695,8 @@ animation backend supplies PHASE from the elapsed clip time."
                (format "%s · %s" (dsh-emacs-subagent-label address)
                        (dsh-protocol-subagent-address-mode address))))
      (when catalog
-       (let* ((svg (dsh-emacs-subagent--icon-animation-p))
+       (let* ((running (dsh-emacs-subagent--running-count catalog))
+              (svg (dsh-emacs-subagent--icon-animation-p))
               (base (and svg (dsh-emacs-subagent--face-color
                               'dsh-emacs-modeline-face)))
               (accent (and base (dsh-emacs-subagent--face-color

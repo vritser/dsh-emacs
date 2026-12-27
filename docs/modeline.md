@@ -52,12 +52,15 @@ See [asset provenance and conversion](../assets/dsh-whale-tail.md).
 
 While running, the tail is followed by `Deep diving · 12s`. The English
 caption uses a gentle foreground sweep over a three-second cycle in graphical
-Emacs, with a quiet gap between passes. The duration updates in whole seconds,
+Emacs, with a quiet gap between passes. The highlight fades between adjacent
+letters, lighting at most two at once. The duration updates in whole seconds,
 using `1m05s` after a minute. Terminal captions remain static beside the cycling
 text indicator. Whale, caption and clock share the existing animation slot;
 Doom retains the sweep's text properties. Its ordinary running and idle
 states keep the standard major-mode menu; clicking `Compacting` opens status
-details instead.
+details instead. Each chat reuses the formatted clock within a second
+while its face stays the same. A frame change or a change in either
+foreground refreshes the caption colors on the next render.
 
 The clock starts at `0s` when this buffer enters the running state. It measures
 local observed running time, including tools and waits; it is independent of

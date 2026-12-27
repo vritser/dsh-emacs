@@ -301,28 +301,25 @@
 ;; never fired and silently vanished).
 (ert-deftest dsh-emacs-test-modeline-modeinline-wraps-stats-in-parens-and-escapes-percent ()
   :tags '(dsh-unit)
-  (let ((txt (with-temp-buffer
-               (dsh-emacs-mode)
-               (let ((dsh-emacs-modeline-format-spec
-                      '(:separator " " :segments (model tokens ctx))))
-                 (setq-local dsh-emacs--modeline-usage nil)
-                 (dsh-emacs-modeline-note-event
-                  '(("type" . "assistant/message")
-                    ("data" . (("usage" . (("inputTokens" . 100)
-                                           ("outputTokens" . 20)))))))
-                 (dsh-emacs-modeline-note-event
-                  '(("type" . "assistant/message")
-                    ("data" . (("usage" . (("inputTokens" . 200)
-                                           ("outputTokens" . 40)
-                                           ("cacheReadTokens" . 3500)))))))
-                 (setq-local dsh-emacs--modeline-model "m1"
-                             dsh-emacs--modeline-preset "standard")
-                 (dsh-emacs-modeline-set-effort nil)
-                 (dsh-emacs-modeline--modeinline)))))
-    (ert-info ((format "%s" "modeinline wraps stats in parens and escapes percent"))
-      (should (string-prefix-p "(" txt))
-      (should (string-match-p ") *$" txt))
-      (should (string-match "CH92%%" txt)))))
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (setq-local dsh-emacs--modeline-model "m1"
+                dsh-emacs-modeline-format-spec
+                '(:separator " " :segments (model tokens ctx)))
+    (dsh-emacs-modeline-note-event
+     '(("type" . "assistant/message")
+       ("data" . (("usage" . (("inputTokens" . 100)
+                              ("outputTokens" . 20)))))))
+    (dsh-emacs-modeline-note-event
+     '(("type" . "assistant/message")
+       ("data" . (("usage" . (("inputTokens" . 200)
+                              ("outputTokens" . 40)
+                              ("cacheReadTokens" . 3500)))))))
+    (let ((stats (dsh-emacs-modeline--modeinline)))
+      (should (equal stats "(m1 ↑300 ↓60 CH92%%)"))
+      (should (equal-including-properties
+               (dsh-emacs-modeline--doom-segment)
+               (concat " " stats " "))))))
 
 (ert-deftest dsh-emacs-test-modeline-modeline-unchanged-stats-render-once ()
   :tags '(dsh-unit)
@@ -1096,6 +1093,18 @@
                     (should (= redraws 1)))))
             (dsh-emacs--ml-busy-clear)))))))
 
+(ert-deftest dsh-emacs-test-modeline-skips-counting-an-empty-catalog ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((dsh-emacs--buffer-session "parent")
+          (dsh-emacs--subagent-catalogs (make-hash-table :test 'equal))
+          (calls 0))
+      (cl-letf (((symbol-function 'dsh-emacs-subagent--running-count)
+                 (lambda (_catalog) (cl-incf calls))))
+        (should (equal (dsh-emacs-modeline--subagent-text) ""))
+        (should (zerop calls))))))
+
 (ert-deftest dsh-emacs-test-modeline-modeline-joins-status-without-pending-queue ()
   :tags '(dsh-unit)
   (with-temp-buffer
@@ -1114,7 +1123,8 @@
                 ((symbol-function 'dsh-emacs-modeline--step-indicator) (lambda () ""))
                 ((symbol-function 'dsh-emacs-modeline--plan-indicator) (lambda () " Plan "))
                 ((symbol-function 'dsh-emacs-subagent-indicator) (lambda () children))
-                ((symbol-function 'dsh-emacs-modeline--modeinline) (lambda () "(model CH24%%) ")))
+                ((symbol-function 'dsh-emacs-modeline--modeinline)
+                 (lambda () "(model CH24%%)")))
         (let* ((text (dsh-emacs-modeline--doom-segment))
                (icon-pos (string-match " 3" text)))
           (ert-info ((format "%s" "modeline-joins-status-without-pending-queue"))
@@ -1129,7 +1139,8 @@
           (should (equal (dsh-emacs-modeline--splice '("left" mode-line-modes "right"))
                          '("left" mode-line-modes
                            (:eval (dsh-emacs-modeline--doom-segment)) "right"))))
-        (cl-letf (((symbol-function 'dsh-emacs-modeline--ml-indicator) (lambda () ""))
+        (cl-letf (((symbol-function 'dsh-emacs--ml-busy-indicator) #'ignore)
+                  ((symbol-function 'dsh-emacs-modeline--plan-indicator) #'ignore)
                   ((symbol-function 'dsh-emacs-subagent-indicator) (lambda () "")))
           (ert-info ((format "%s" "modeline-empty-indicators-add-no-extra-gaps"))
             (should (equal (dsh-emacs-modeline--doom-segment) " (model CH24%%) ")))
@@ -1165,6 +1176,10 @@
               (should (equal-including-properties
                        (dsh-emacs-modeline--mode-name) "DSH"))
               (should (equal activity " DSH Deep diving · 5s "))
+              (should (eq (get-text-property 1 'mouse-face activity)
+                          'mode-line-highlight))
+              (should-not (get-text-property
+                           0 'mouse-face (motion-line-string 'dsh-running)))
               (should (equal (get-text-property 1 'display activity)
                              '(frame 1.5))))
             (dsh-emacs-modeline-note-execution
@@ -1176,6 +1191,8 @@
                        (dsh-emacs-modeline--mode-name) "DSH"))
               (should (equal activity " DSH Compacting · 0s "))
               (should (get-text-property 1 'display activity))
+              (should-not (get-text-property
+                           0 'local-map (motion-line-string 'dsh-running)))
               (should (eq (get-text-property 5 'local-map activity)
                           dsh-emacs-modeline--status-map)))
             (let ((dsh-emacs-modeline--doom-segment-installed t))
@@ -1577,6 +1594,51 @@
         (dsh-emacs-modeline--running-status 0.25)
         (should (< (abs (- (pop holds) 0.75)) 0.001))))))
 
+;; The sweep changes every frame, but its two source colors rarely do.
+(ert-deftest dsh-emacs-test-modeline-running-reuses-colors-until-theme-change ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((dsh-emacs--modeline-run-start 100.0)
+          (now 159.9)
+          (peak "white")
+          (calls 0))
+      (cl-letf (((symbol-function 'float-time) (lambda (&rest _) now))
+                ((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                ((symbol-function 'dsh-emacs-modeline--running-frame)
+                 (lambda (_) "tail"))
+                ((symbol-function 'face-foreground)
+                 (lambda (face &rest _)
+                   (if (eq face 'dsh-emacs-modeline-running-highlight-face)
+                       peak "black")))
+                ((symbol-function 'color-name-to-rgb)
+                 (lambda (color)
+                   (cl-incf calls)
+                   (pcase color
+                     ("white" '(1.0 1.0 1.0))
+                     ("red" '(1.0 0.0 0.0))
+                     ("black" '(0.0 0.0 0.0))))))
+        (let ((first (dsh-emacs-modeline--running-status 1.5)))
+          (should (string-suffix-p " · 59s" first))
+          (should (equal-including-properties
+                   first (dsh-emacs-modeline--running-status 1.5)))
+          (should (= calls 2))
+          (setq now 160.0)
+          (should (string-suffix-p
+                   " · 1m00s" (dsh-emacs-modeline--running-status 1.5)))
+          (should (= calls 2))
+          (setq peak "red")
+          (let* ((text (dsh-emacs-modeline--running-status 1.5))
+                 (pos (+ 5 (string-match "Deep diving" text))))
+            (should (equal "#bf0000"
+                           (plist-get (get-text-property pos 'face text)
+                                      :foreground))))
+          (let* ((dsh-emacs--modeline-compaction t)
+                 (dsh-emacs--modeline-compaction-start 100.0)
+                 (text (dsh-emacs-modeline--running-status 1.5)))
+            (should (string-suffix-p "Compacting · 1m00s" text))
+            (should (eq (get-text-property (1- (length text)) 'face text)
+                        'dsh-emacs-modeline-compacting-face))))))))
+
 ;; Doom must append its face without overwriting the caption's sweep.
 (ert-deftest dsh-emacs-test-modeline-running-caption-sweep-changes-properties-only ()
   :tags '(dsh-unit)
@@ -1591,7 +1653,7 @@
                 ((symbol-function 'color-name-to-rgb)
                  (lambda (face)
                    (if (eq face 'dsh-emacs-modeline-running-face)
-                       '(0.25 0.25 0.25) '(0.75 0.75 0.75))))
+                       '(0.25 0.0 0.75) '(0.75 1.0 0.25))))
                 ((symbol-function 'dsh-emacs-modeline--running-frame)
                  (lambda (_) (propertize "tail" 'display image))))
         (let* ((rest (dsh-emacs-modeline--running-status 0))
@@ -1602,7 +1664,23 @@
             (should (equal (substring-no-properties rest) "tail Deep diving · 12s"))
             (should (equal rest sweep))
             (should (not (equal-including-properties rest sweep)))
-            (should (equal (plist-get face :foreground) "#9f9f9f"))
+            ;; At half a character both neighbors have 75% intensity.
+            (dolist (offset '(0 1))
+              (should (equal (plist-get (get-text-property
+                                         (+ pos offset) 'face sweep)
+                                        :foreground)
+                             "#9fbf5f")))
+            (dolist (offset '(-1 2))
+              (should (eq (get-text-property (+ pos offset) 'face sweep)
+                          'dsh-emacs-modeline-running-face)))
+            ;; A peak exactly on one letter leaves both neighbors untouched.
+            (let ((peak (dsh-emacs-modeline--running-status (/ 24.0 17))))
+              (should (equal (plist-get (get-text-property pos 'face peak)
+                                        :foreground)
+                             "#bfff3f"))
+              (dolist (offset '(-1 1))
+                (should (eq (get-text-property (+ pos offset) 'face peak)
+                            'dsh-emacs-modeline-running-face))))
             (should (equal (get-text-property 0 'display sweep) image)))
           (cl-letf (((symbol-function 'dsh-emacs-modeline--whale-tail-label)
                      (lambda () sweep)))

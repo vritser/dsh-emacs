@@ -23,7 +23,8 @@ minor) and stay undated until the release is cut.
 ### Changed
 
 - **Reduce work while replies stream.** Plain text skips unnecessary
-  Markdown passes.
+  Markdown passes. The mode line builds the status with fewer temporary
+  strings and the caption highlight now spans at most two letters.
   (rationale: [postmortem/234](postmortem/234-stream-rendering-costs.md))
 
 - **Avoid unnecessary session list refreshes.** Chat-only updates such as

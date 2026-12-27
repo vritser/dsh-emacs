@@ -1120,18 +1120,26 @@ mode-line activity, so the background probe should not outlive it."
   "Return the running, compacting or child activity, empty when all are idle."
   (if (not (dsh-emacs-modeline--activity-p))
       ""
-    (propertize
-     (or (dsh-emacs-modeline-animation-text 'dsh-running)
-         (if dsh-emacs--modeline-compaction
-             (propertize "Compacting" 'face 'dsh-emacs-modeline-compacting-face)
-           (propertize "Deep diving" 'face 'dsh-emacs-modeline-running-face)))
-     'help-echo (if dsh-emacs--modeline-compaction
-                    (concat (dsh-emacs-modeline--status-detail)
-                            "\n\nClick or M-x dsh-emacs-describe-status")
-                  "dsh is running a request…")
-     'mouse-face 'mode-line-highlight
-     'local-map (and dsh-emacs--modeline-compaction
-                     dsh-emacs-modeline--status-map))))
+    ;; Motion Line returns a private copy.  Decorate it just like the
+    ;; freshly propertized fallback without copying the whole frame again.
+    (let* ((compacting dsh-emacs--modeline-compaction)
+           (text (or (dsh-emacs-modeline-animation-text 'dsh-running)
+                     (if compacting
+                         (propertize "Compacting" 'face
+                                     'dsh-emacs-modeline-compacting-face)
+                       (propertize "Deep diving" 'face
+                                   'dsh-emacs-modeline-running-face)))))
+      (add-text-properties
+       0 (length text)
+       (if compacting
+           (list 'help-echo (concat (dsh-emacs-modeline--status-detail)
+                                    "\n\nClick or M-x dsh-emacs-describe-status")
+                 'mouse-face 'mode-line-highlight
+                 'local-map dsh-emacs-modeline--status-map)
+         '(help-echo "dsh is running a request…"
+           mouse-face mode-line-highlight local-map nil))
+       text)
+      text)))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Structural overlay initialization
@@ -1158,7 +1166,7 @@ is inactive (a finished turn's last step is not a status), or when no step is
 known.  The step comes from `step/start' / `step/end' events, which are
 turn-internal boundaries rather than transcript content."
   (if (or (not dsh-emacs-modeline-show-step)
-          (not (bound-and-true-p dsh-emacs--ml-busy))
+          (not dsh-emacs--ml-busy)
           (null dsh-emacs--modeline-step))
       ""
     (let* ((state dsh-emacs--modeline-step)
@@ -1173,12 +1181,18 @@ turn-internal boundaries rather than transcript content."
                                      (plist-get state :step))
                   'mouse-face 'mode-line-highlight))))
 
-(defun dsh-emacs-modeline--join (&rest parts)
-  "Join nonempty PARTS with one space, preserving display-bearing spaces.
-Only ordinary edge padding is removed; SVG placeholders, internal spacing
-and text properties remain intact."
-  (let (trimmed)
-    (dolist (text parts)
+(defun dsh-emacs-modeline--ml-indicator (&optional question subagents stats)
+  "Compose chat activity with optional QUESTION, SUBAGENTS and STATS.
+Join all parts in one pass to copy the animated frame's properties once.
+Trim ordinary edge padding but retain display-bearing spaces."
+  (let (segments)
+    (dolist (text (list question
+                        (unless dsh-emacs-modeline--doom-segment-installed
+                          (dsh-emacs--ml-busy-indicator))
+                        (dsh-emacs-modeline--step-indicator)
+                        (dsh-emacs-modeline--plan-indicator)
+                        (dsh-emacs-modeline--team-indicator)
+                        subagents stats))
       (when text
         (let ((start 0) (end (length text)))
           (while (and (< start end) (= (aref text start) ?\s)
@@ -1187,21 +1201,13 @@ and text properties remain intact."
           (while (and (> end start) (= (aref text (1- end)) ?\s)
                       (not (get-text-property (1- end) 'display text)))
             (setq end (1- end)))
-          (when (< start end) (push (substring text start end) trimmed)))))
-    (string-join (nreverse trimmed) " ")))
-
-(defun dsh-emacs-modeline--ml-indicator ()
-  "Return animation, step, Plan mode and Team badge near the mode name.
-Standalone compaction shares the activity slot without implying a busy turn."
-  (let* ((frame (if dsh-emacs-modeline--doom-segment-installed ""
-                  (dsh-emacs--ml-busy-indicator)))
-         (text (dsh-emacs-modeline--join
-                frame
-                (when dsh-emacs--ml-busy
-                  (dsh-emacs-modeline--step-indicator))
-                (dsh-emacs-modeline--plan-indicator)
-                (dsh-emacs-modeline--team-indicator))))
-    (if (string-empty-p text) "" (concat " " text " "))))
+          (when (< start end)
+            (push (if (and (zerop start) (= end (length text)))
+                      text
+                    (substring text start end))
+                  segments)
+            (push " " segments)))))
+    (if segments (apply #'concat " " (nreverse segments)) "")))
 
 (defun dsh-emacs-modeline--escape-percent (txt)
   "Escape `%' in TXT for mode-line display, keeping text properties.
@@ -1224,9 +1230,7 @@ Empty string outside dsh-emacs buffers, when `dsh-emacs-modeline-enabled'
 is nil, or nothing renders, so the pre-existing mode line is untouched
 when idle.  Percent signs are escaped (%%): mode-line strings undergo
 `%'-sequence expansion, so a raw `%' followed by the closing paren
-would swallow it.  A trailing space also keeps the closing paren off
-the window's right edge, where right-aligned mode lines (doom-modeline)
-clip the last visible column."
+would swallow it."
   (if (not (derived-mode-p 'dsh-emacs-mode))
       ""
     ;; INPUTS mirrors every value the segments read: a segment input missing
@@ -1235,30 +1239,30 @@ clip the last visible column."
            (segments (or (plist-get spec :segments)
                          '(cwd branch model tokens ctx cost)))
            (inputs
-            (list dsh-emacs-modeline-enabled
-                  (or (plist-get spec :separator) " • ") segments
-                  (or dsh-emacs--modeline-model
-                      (and (boundp 'dsh-emacs-default-model)
-                           dsh-emacs-default-model))
-                  dsh-emacs--modeline-provider dsh-emacs--modeline-effort
-                  dsh-emacs--modeline-preset
-                  default-directory
-                  dsh-emacs--modeline-permission
-                  dsh-emacs-modeline-permission-style
-                  ;; The shield's color is baked into the SVG image, so a
-                  ;; theme change (same value, different face color) must
-                  ;; invalidate the cached inline string too.
-                  (and dsh-emacs--modeline-permission
-                       (dsh-emacs-modeline--permission-color
-                        (dsh-emacs-modeline--permission-face
-                         dsh-emacs--modeline-permission)))
-                  (and (memq 'cwd segments)
-                       (or (getenv "HOME") (user-login-name)))
-                  (and dsh-emacs-modeline-enabled (memq 'branch segments)
-                       (dsh-emacs-modeline--cached-branch))
-                  dsh-emacs--modeline-context-pressure
-                  dsh-emacs--modeline-context-window-server
-                  dsh-emacs--modeline-usage)))
+            (vector dsh-emacs-modeline-enabled
+                    (or (plist-get spec :separator) " • ") segments
+                    (or dsh-emacs--modeline-model
+                        (and (boundp 'dsh-emacs-default-model)
+                             dsh-emacs-default-model))
+                    dsh-emacs--modeline-provider dsh-emacs--modeline-effort
+                    dsh-emacs--modeline-preset
+                    default-directory
+                    dsh-emacs--modeline-permission
+                    dsh-emacs-modeline-permission-style
+                    ;; The shield's color is baked into the SVG image, so a
+                    ;; theme change (same value, different face color) must
+                    ;; invalidate the cached inline string too.
+                    (and dsh-emacs--modeline-permission
+                         (dsh-emacs-modeline--permission-color
+                          (dsh-emacs-modeline--permission-face
+                           dsh-emacs--modeline-permission)))
+                    (and (memq 'cwd segments)
+                         (or (getenv "HOME") (user-login-name)))
+                    (and dsh-emacs-modeline-enabled (memq 'branch segments)
+                         (dsh-emacs-modeline--cached-branch))
+                    dsh-emacs--modeline-context-pressure
+                    dsh-emacs--modeline-context-window-server
+                    dsh-emacs--modeline-usage)))
       (unless (and dsh-emacs-modeline--inline-cache
                    (equal-including-properties
                     inputs (car dsh-emacs-modeline--inline-cache)))
@@ -1267,18 +1271,13 @@ clip the last visible column."
                          (concat
                           (propertize "(" 'face 'dsh-emacs-modeline-separator-face)
                           (dsh-emacs-modeline--escape-percent txt)
-                          (propertize ") " 'face 'dsh-emacs-modeline-separator-face)))))
-          ;; Snapshot caller-owned strings and lists so an in-place edit
-          ;; differs from the snapshot.  The usage plist is copied the same
-          ;; way, which also hides in-place mutation: every mutator must
-          ;; clear this cache through `dsh-emacs-modeline-update'.
-          (setq dsh-emacs-modeline--inline-cache
-                (cons (mapcar (lambda (value)
-                                (if (or (stringp value) (consp value))
-                                    (copy-sequence value)
-                                  value))
-                              inputs)
-                      inline))))
+                          (propertize ")" 'face 'dsh-emacs-modeline-separator-face)))))
+          ;; On a miss, keep this vector and snapshot its mutable inputs.
+          (dotimes (i (length inputs))
+            (let ((value (aref inputs i)))
+              (when (or (stringp value) (consp value))
+                (aset inputs i (copy-sequence value)))))
+          (setq dsh-emacs-modeline--inline-cache (cons inputs inline))))
       (cdr dsh-emacs-modeline--inline-cache))))
 
 ;; DeepSeek Harness favicon, @deepseek-ai/dsh-web-frontend 0.2.0-rc.2.
@@ -1562,6 +1561,12 @@ indices are selected explicitly; redisplay only sees the cached string."
                       (min 2 (floor seconds)))
                 'face 'dsh-emacs-mode-line-busy-face)))
 
+(defvar-local dsh-emacs-modeline--sweep-colors nil
+  "Last [FRAME BASE PEAK BASE-RGB PEAK-RGB] for the caption sweep.")
+
+(defvar-local dsh-emacs-modeline--running-clock nil
+  "Last [FACE SECONDS TEXT] for the running or compaction clock.")
+
 (defun dsh-emacs-modeline--running-status (phase)
   "Compose the whale, sweeping caption and elapsed time at loop PHASE.
 PHASE drives only the three-second visual loop.  Compaction takes over the
@@ -1579,30 +1584,43 @@ caption and clock while preserving the enclosing turn's running interval."
          (now (float-time))
          (age (max 0 (- now (or start now))))
          (elapsed (floor age))
-         (duration (if (< elapsed 60) (format "%ds" elapsed)
-                     (format "%dm%02ds" (/ elapsed 60) (% elapsed 60)))))
+         (clock dsh-emacs-modeline--running-clock))
+    (unless (and clock (eq face (aref clock 0)) (= elapsed (aref clock 1)))
+      (let ((text (if (< elapsed 60) (format " · %ds" elapsed)
+                    (format " · %dm%02ds" (/ elapsed 60) (% elapsed 60)))))
+        (setq dsh-emacs-modeline--running-clock
+              (vector face elapsed (propertize text 'face face)))))
     (when (display-graphic-p)
-      (let* ((base (color-name-to-rgb
-                    (face-foreground face nil t)))
-             (peak (color-name-to-rgb
-                    (face-foreground highlight nil t)))
+      (let* ((frame (selected-frame))
+             (base-name (face-foreground face frame t))
+             (peak-name (face-foreground highlight frame t))
+             (colors dsh-emacs-modeline--sweep-colors)
              ;; Enter and exit outside the text so the loop has a quiet gap.
              (center (- (* (/ phase 3.0) (+ (length caption) 6)) 3)))
-        (when (and base peak)
-          (dotimes (index (length caption))
-            (let ((strength (max 0 (- 1 (/ (abs (- index center)) 2.0)))))
-              (when (> strength 0)
-                (put-text-property
-                 index (1+ index) 'face
-                 (list :inherit face
-                       :foreground
-                       (apply #'color-rgb-to-hex
-                              (append (cl-mapcar
-                                       (lambda (low high)
-                                         (+ low (* strength (- high low))))
-                                       base peak)
-                                      '(2))))
-                 caption)))))))
+        (unless (and colors (eq frame (aref colors 0))
+                     (equal base-name (aref colors 1))
+                     (equal peak-name (aref colors 2)))
+          (setq dsh-emacs-modeline--sweep-colors
+                (vector frame base-name peak-name
+                        (color-name-to-rgb base-name)
+                        (color-name-to-rgb peak-name))))
+        (when-let* ((base (aref dsh-emacs-modeline--sweep-colors 3))
+                    (peak (aref dsh-emacs-modeline--sweep-colors 4)))
+          ;; Blend only the two nearest letters.  The quadratic falloff
+          ;; keeps both at 75% strength halfway between their centers.
+          (pcase-let ((`(,r ,g ,b) base)
+                      (`(,red ,green ,blue) peak))
+            (cl-loop for index from (max 0 (floor center))
+                     below (min (length caption) (1+ (ceiling center)))
+                     for delta = (- index center)
+                     for strength = (- 1 (* delta delta))
+                     for color = (color-rgb-to-hex
+                                  (+ r (* strength (- red r)))
+                                  (+ g (* strength (- green g)))
+                                  (+ b (* strength (- blue b))) 2)
+                     do (put-text-property index (1+ index) 'face
+                                           (list :inherit face :foreground color)
+                                           caption))))))
     ;; At both ends of the loop the caption sweep is outside the text
     ;; and the GIF masks are identical.  Terminal dots change once a second.
     (when-let* (((fboundp 'motion-line-hold))
@@ -1616,8 +1634,7 @@ caption and clock while preserving the enclosing turn's running interval."
          (min (- until phase) (- (1+ elapsed) age)
               (if (numberp step) (- 1 (mod (- now step) 1)) 1)))))
     (concat (dsh-emacs-modeline--running-frame phase) " " caption
-            (propertize (concat " · " duration)
-                        'face face))))
+            (aref dsh-emacs-modeline--running-clock 2))))
 
 (defun dsh-emacs-modeline--whale-tail-label ()
   "Return the running or idle tail, using a centered 18-pixel display box."
@@ -1728,13 +1745,11 @@ Nonempty pieces have one separating space.  Outer padding separates the
 mode name and protects the final column on right-aligned mode lines."
   (if (not (derived-mode-p 'dsh-emacs-mode))
       ""
-    (let ((text (dsh-emacs-modeline--join
-                 (and (bound-and-true-p dsh-emacs--question-deadlines)
-                      (plist-get (dsh-emacs--question-clock) :label))
-                 (dsh-emacs-modeline--ml-indicator)
-                 (dsh-emacs-modeline--subagent-text)
-                 (dsh-emacs-modeline--modeinline))))
-      (if (string-empty-p text) "" (concat " " text " ")))))
+    (dsh-emacs-modeline--ml-indicator
+     (and (bound-and-true-p dsh-emacs--question-deadlines)
+          (plist-get (dsh-emacs--question-clock) :label))
+     (dsh-emacs-modeline--subagent-text)
+     (dsh-emacs-modeline--modeinline))))
 
 (defun dsh-emacs-modeline--doom-major-mode (text)
   "Show the DSH Web running-status whale tail in Doom's mode slot.
