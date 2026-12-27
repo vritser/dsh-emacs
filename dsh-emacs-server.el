@@ -11,8 +11,8 @@
 
 ;; Out of the box: before any dsh-emacs-* command that needs the service, make
 ;; sure the dsh server is ready.  Flow (see `dsh-emacs-server-ensure'):
-;;   1. probe whether `dsh-emacs-base-url' already responds (one cheap HTTP
-;;      GET /);
+;;   1. check for a ready core stream at `dsh-emacs-base-url', otherwise
+;;      use a cached HTTP GET / probe;
 ;;   2. when it does not and the server is managed by this package
 ;;      (`dsh-emacs-server-auto-start'), locate the `dsh' CLI first — if it
 ;;      is missing, ask whether to install it with
@@ -52,8 +52,8 @@
 
 (defcustom dsh-emacs-server-auto-start t
   "Whether server-touching commands auto-start the dsh server.
-When non-nil, `dsh-emacs-server-ensure' first probes `dsh-emacs-base-url';
-if nothing answers it locates the `dsh' CLI (asking to install it when
+When non-nil, `dsh-emacs-server-ensure' first checks whether the server
+is reachable.  If not, it locates the `dsh' CLI (asking to install it when
 missing — see `dsh-emacs-server-install-command') and spawns
 `dsh web --no-open' in the background, waiting until the server answers.
 Set to nil to manage the server yourself: commands then fail with
@@ -158,6 +158,7 @@ cannot start requests or readiness work on behalf of a newer attempt.")
 (declare-function dsh-emacs--connection-initialize "dsh-emacs" (callback))
 (defvar dsh-emacs-events--host-ready)
 (defvar dsh-emacs-events--host-process)
+(declare-function dsh-emacs-events--host-lost "dsh-emacs-events" (process))
 (declare-function dsh-emacs-events--host-retire-stale-peer
                   "dsh-emacs-events" ())
 (declare-function dsh-emacs-events-host-connected-p
@@ -445,29 +446,28 @@ The token exchange waits up to three seconds for complete headers."
 
 (defun dsh-emacs--server-alive-p ()
   "Return non-nil when the dsh server answers at the base URL.
-A live core event socket proves reachability without another probe; a
-transient probe miss during reconnect must not look like a dead server
-and reset its authentication cookie.  Otherwise the result is cached for
-`dsh-emacs--server-alive-ttl' seconds, so repeated guard calls in one
-command chain do not re-probe."
+Prefer a current core stream that completed its WebSocket handshake.
+Otherwise cache HTTP probe results for `dsh-emacs--server-alive-ttl' seconds."
   (let ((generation dsh-emacs--server-generation)
         (now (float-time))
         (base (dsh-emacs--server-base-url)))
-    ;; A reconnect's session-list callback calls server-ensure.  The socket
-    ;; already proves reachability; a transiently failing HTTP probe here
-    ;; would start the server again and reset its auth cookie.
-    (if (dsh-emacs-events-host-connected-p)
-        t
-      (if (and dsh-emacs--server-alive-check
-               (equal base (car dsh-emacs--server-alive-check))
-               (<= (- now (nth 2 dsh-emacs--server-alive-check))
-                   dsh-emacs--server-alive-ttl))
-          (cadr dsh-emacs--server-alive-check)
-        (let ((alive (dsh-emacs--server-probe)))
-          (unless (dsh-emacs--server-startup-current-p generation base)
-            (user-error "Server startup cancelled or endpoint changed during probe"))
-          (setq dsh-emacs--server-alive-check (list base alive now))
-          alive)))))
+    (cond
+     ;; A cold list opens a :nowait socket before checking for a server.
+     ;; After the upgrade, a probe miss could reset the new login cookie.
+     ((and (bound-and-true-p dsh-emacs-events--host-ready)
+           (dsh-emacs-events-host-connected-p))
+      t)
+     ((and dsh-emacs--server-alive-check
+           (equal base (car dsh-emacs--server-alive-check))
+           (<= (- now (nth 2 dsh-emacs--server-alive-check))
+               dsh-emacs--server-alive-ttl))
+      (cadr dsh-emacs--server-alive-check))
+     (t
+      (let ((alive (dsh-emacs--server-probe)))
+        (unless (dsh-emacs--server-startup-current-p generation base)
+          (user-error "Server startup cancelled or endpoint changed during probe"))
+        (setq dsh-emacs--server-alive-check (list base alive now))
+        alive)))))
 
 (defun dsh-emacs--server-startup-current-p (generation base)
   "Whether a process startup still owns GENERATION and BASE.
@@ -1350,14 +1350,19 @@ disconnect the client or stop an external server."
         (process-put process 'dsh-server-owner
                      (cons dsh-emacs--server-generation (cdr owner))))))
   (dsh-emacs--server-invalidate-alive)
-  (prog1
-      (when (process-live-p dsh-emacs--server-process)
-        (delete-process dsh-emacs--server-process)
-        (setq dsh-emacs--server-process nil)
-        (message "dsh server stopped")
-        t)
-    (when dsh-emacs--connection-attempt
-      (dsh-emacs--connection-finish dsh-emacs--connection-attempt 'cancelled))))
+  (let ((core (and (dsh-emacs--server-managed-p)
+                   (bound-and-true-p dsh-emacs-events--host-process))))
+    (prog1
+        (when (process-live-p dsh-emacs--server-process)
+          (delete-process dsh-emacs--server-process)
+          (setq dsh-emacs--server-process nil)
+          (message "dsh server stopped")
+          t)
+      (cond
+       (dsh-emacs--connection-attempt
+        (dsh-emacs--connection-finish dsh-emacs--connection-attempt 'cancelled))
+       ;; Restart can check readiness before the old socket's sentinel runs.
+       (core (dsh-emacs-events--host-lost core))))))
 
 (defun dsh-emacs-server-restart ()
   "Restart the managed dsh server process."

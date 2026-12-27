@@ -1290,6 +1290,12 @@ while it is live and belongs to the configured endpoint. Start/readiness
 paths distinguish that process from a managed server at another endpoint;
 launch never replaces a live process implicitly. The liveness cache holds
 `(BASE ALIVE TIMESTAMP)` and cannot satisfy a probe at another address.
+Synchronous readiness checks skip the cache and HTTP probe when the current
+core socket has completed its WebSocket handshake. A pending connection
+still needs the usual check because the session list opens its socket
+before starting a local server. See
+[decision record 230](../postmortem/230-stale-event-peer-reconnect.md).
+
 Managed-process ownership remains independent of the connection-generation
 isolation for requests, streams and chat buffers. See
 [decision record 182](../postmortem/182-managed-server-endpoint.md).
@@ -1297,6 +1303,8 @@ isolation for requests, streams and chat buffers. See
 Server work captures `dsh-emacs--server-generation` with its endpoint.
 Explicit server stop advances it even before a process exists, invalidates
 the liveness cache, and leaves new startup attempts free to proceed.
+Stopping the managed server at the current endpoint also retires its core
+stream before restart can reuse it. An external endpoint keeps its stream.
 Readiness checks compare both this generation and the endpoint before sending
 another request, launching after installation, accepting auth results or
 continuing list/init polling. Existing attempt-local completion and buffer
