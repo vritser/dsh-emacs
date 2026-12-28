@@ -112,8 +112,8 @@ generation and a new clientId.")
 
 (defconst dsh-emacs-events--host-repaint-interval 0.05
   "Seconds grouped activity/status repaints are coalesced into one paint.
-The first repaint in a quiet period is immediate; later requests inside
-this window collapse into one trailing timer repaint.")
+The first repaint in a quiet period is immediate; later requests within
+this window after it finishes collapse into one trailing timer repaint.")
 
 (defvar dsh-emacs-events--host-repaint-timer nil
   "Pending trailing timer for a coalesced session-list repaint, or nil.")
@@ -122,7 +122,7 @@ this window collapse into one trailing timer repaint.")
   "Session-list buffer awaiting a coalesced trailing repaint, or nil.")
 
 (defvar dsh-emacs-events--host-repaint-last nil
-  "Time of the last coalescible repaint, or nil when none is pending.")
+  "Time the last coalescible repaint finished, or nil when reset.")
 
 ;; `:nowait' network process filters installed as native-compiled subrs are
 ;; never invoked (repeatedly) on some Emacs builds: the socket is read once
@@ -1636,10 +1636,10 @@ dropped without rendering, leaving no pending state behind."
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (when (dsh-emacs-events--host-repaint-eligible-p)
+          (dsh-emacs-session--render)
           ;; A new burst arriving right after this paint still coalesces
-          ;; against its paint time.
-          (setq dsh-emacs-events--host-repaint-last (float-time))
-          (dsh-emacs-session--render))))))
+          ;; against its completion time, even when the paint was slow.
+          (setq dsh-emacs-events--host-repaint-last (float-time)))))))
 
 (cl-defun dsh-emacs-events--host-repaint (&optional coalesce)
   "Repaint the session list buffer, if it is live.
@@ -1647,9 +1647,9 @@ Wait for the first directory before painting workspace-only frames.
 A loaded directory can be empty, including after its last removal.
 COALESCE non-nil marks a low-priority repaint (session status/activity):
 the first paint in a quiet period is immediate, while later requests
-within `dsh-emacs-events--host-repaint-interval' collapse into one trailing
-timer repaint.  Without COALESCE the buffer repaints immediately and any
-pending coalesced repaint is superseded."
+within `dsh-emacs-events--host-repaint-interval' after it finishes collapse
+into one trailing timer repaint.  Without COALESCE the buffer repaints
+immediately and any pending coalesced repaint is superseded."
   (when dsh-emacs-events--defer-host-repaint
     (setq dsh-emacs-events--defer-host-repaint 'requested)
     (cl-return-from dsh-emacs-events--host-repaint nil))
@@ -1669,9 +1669,9 @@ pending coalesced repaint is superseded."
                       (run-at-time dsh-emacs-events--host-repaint-interval nil
                                    #'dsh-emacs-events--host-repaint-flush))))
           (dsh-emacs-events--host-repaint-cancel)
+          (dsh-emacs-session--render)
           (when coalesce
-            (setq dsh-emacs-events--host-repaint-last (float-time)))
-          (dsh-emacs-session--render))))))
+            (setq dsh-emacs-events--host-repaint-last (float-time))))))))
 
 (defun dsh-emacs-events--host-frame-record (frame)
   "Record FRAME while a list refresh is in flight (best-effort).

@@ -99,6 +99,10 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep rapid session-list updates coalesced after a slow repaint.** The
+  quiet window now starts when the paint finishes, so activity or status
+  updates arriving immediately afterward share one trailing repaint.
+
 - **Keep the main session's dot orange while a direct subagent runs.**
   The session list and `i` details now match the chat's mode line even
   when subagents are collapsed. Unread reminders reappear once the main

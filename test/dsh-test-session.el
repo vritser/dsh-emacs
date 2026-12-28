@@ -2652,6 +2652,53 @@ span balanced and failures were reported."
           (dsh-emacs-events--host-repaint-cancel)))))))
 
 
+(ert-deftest dsh-emacs-test-session-slow-repaint-keeps-followup-coalesced ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
+    (let* ((dsh-emacs--sessions-buffer (buffer-name))
+           (dsh-emacs--sessions
+            (dsh-emacs-test--session-items
+             '(((sessionId . "t-0") (updatedAt . 100))
+               ((sessionId . "t-1") (updatedAt . 200)))))
+           (dsh-emacs--workspaces nil)
+           (dsh-emacs--archived-sessions nil)
+           (dsh-emacs--pinned-sessions nil)
+           (dsh-emacs--current-session nil)
+           (dsh-emacs--chat-buffers (make-hash-table :test 'equal))
+           (dsh-emacs--subagent-catalogs (make-hash-table :test 'equal))
+           (dsh-emacs--subagent-summary-request nil)
+           (dsh-emacs--subagent-host-live nil)
+           (dsh-emacs--connection-session-status 'ready)
+           (dsh-emacs-events--readings nil)
+           (dsh-emacs-events--defer-host-repaint nil)
+           (dsh-emacs-events--host-repaint-timer nil)
+           (dsh-emacs-events--host-repaint-pending-buffer nil)
+           (dsh-emacs-events--host-repaint-last nil)
+           (dsh-emacs-events--host-repaint-interval 1.0)
+           (dsh-emacs-session-recents-limit 0)
+           (now 100.0)
+           (renders 0)
+           (render (symbol-function 'dsh-emacs-session--render)))
+      (unwind-protect
+          (progn
+            (dsh-emacs-session--render)
+            (cl-letf (((symbol-function 'float-time) (lambda () now))
+                      ((symbol-function 'dsh-emacs-session--render)
+                       (lambda ()
+                         (cl-incf renders)
+                         (funcall render)
+                         ;; A paint slower than the window must not absorb
+                         ;; the coalescing window for the next update.
+                         (setq now (+ now 2.0)))))
+              (dsh-emacs-events--host-session-activity "t-1" 30000)
+              (should (= 1 renders))
+              (dsh-emacs-events--host-session-activity "t-0" 40000)
+              (should (= 1 renders))
+              (should (timerp dsh-emacs-events--host-repaint-timer))))
+        (when (fboundp 'dsh-emacs-events--host-repaint-cancel)
+          (dsh-emacs-events--host-repaint-cancel))))))
+
 (ert-deftest dsh-emacs-test-session-coalesced-repaint-timer-fires ()
   :tags '(dsh-unit)
   (with-temp-buffer
