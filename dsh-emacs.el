@@ -764,6 +764,123 @@ may still appear in the session list.  Return the draft buffer."
     (with-current-buffer buf (dsh-emacs-retry-session-creation))
     buf))
 
+(defun dsh-emacs--context-target-p (owner dir)
+  "Whether this buffer is an open chat or draft for OWNER in DIR.
+DIR is the source project root or directory, or nil for explicit choice."
+  (and (equal dsh-emacs--server-buffer-owner owner)
+       (derived-mode-p 'dsh-emacs-mode 'dsh-emacs-draft-mode)
+       (not dsh-emacs--buffer-subagent)
+       (cond
+        ((null dir) t)
+        ((file-remote-p default-directory) nil)
+        ((file-equal-p default-directory dir) t)
+        ;; A nested worktree belongs to its own project.
+        ((file-in-directory-p default-directory dir)
+         (when-let* ((root (dsh-emacs--project-root)))
+           (file-equal-p root dir))))))
+
+(defun dsh-emacs--select-context-target (owner dir)
+  "Select and return a chat or draft for OWNER in DIR, or ask if DIR is nil.
+A new session is created when DIR is non-nil and no target matches."
+  (let* ((targets
+          (cl-loop for buf in (buffer-list)
+                   when (with-current-buffer buf
+                          (dsh-emacs--context-target-p owner dir))
+                   collect (cons (buffer-name buf) buf)))
+         (target
+          (cond
+           ((and dir (null targets))
+            (dsh-emacs-new-session dir nil dsh-emacs-default-preset))
+           ((null targets) (user-error "No open chat for remote context"))
+           ((and dir (null (cdr targets))) (cdar targets))
+           (t (cdr (assoc (completing-read "Add context to: " targets nil t)
+                          targets))))))
+    (unless (buffer-live-p target)
+      (user-error "No live chat selected"))
+    target))
+
+(defun dsh-emacs--add-context (scope)
+  "Append SCOPE to its originating chat or a project draft, without sending.
+Nil SCOPE lets the source choose the most specific range at point."
+  (let* ((owner (dsh-emacs--require-chat-connection))
+         (chat (derived-mode-p 'dsh-emacs-mode))
+         (dir (and (not chat) (not (file-remote-p default-directory))
+                   (dsh-emacs--server-local-host-p)
+                   (or (dsh-emacs--project-root) default-directory)))
+         (snapshot
+          (if (and (derived-mode-p 'diff-mode) (memq scope '(nil region hunk diff)))
+              (dsh-emacs-input--diff-snapshot
+               (or scope (and (use-region-p) 'region)))
+            (dsh-emacs-input--context-snapshot dir scope)))
+         (target (if chat (current-buffer)
+                   (dsh-emacs--select-context-target owner dir))))
+    (unless (eq target (current-buffer))
+      ;; A rejected command should leave the source selected.
+      (with-current-buffer target (dsh-emacs--context-input-bounds))
+      (if-let* ((id (buffer-local-value 'dsh-emacs--buffer-session target)))
+          (dsh-emacs-open-session id)
+        (dsh-emacs-ui-navigate (point-marker) #'pop-to-buffer target)))
+    (with-current-buffer target
+      (dsh-emacs--server-capture-owner)
+      (if chat
+          (dsh-emacs-ui-navigate (point-marker)
+                                 #'dsh-emacs-input--append-context snapshot)
+        (dsh-emacs-input--append-context snapshot)))))
+
+;;;###autoload
+(defun dsh-emacs-add-context-dwim ()
+  "Append context at point to a draft without sending.
+Prefer the active region.  In prose or an assistant reply use the
+current paragraph, in Diff the hunk or file diff, and in code the
+current defun.  Otherwise use the accessible buffer.
+Replies return to their own chat.  Other sources use a local project
+chat or draft, prompting when the target is ambiguous."
+  (interactive)
+  (dsh-emacs--add-context nil))
+
+;;;###autoload
+(defun dsh-emacs-add-context-region ()
+  "Append the active region to a chat draft."
+  (interactive)
+  (dsh-emacs--add-context 'region))
+
+;;;###autoload
+(defun dsh-emacs-add-context-paragraph ()
+  "Append the paragraph at point to a chat draft.
+In a chat, stay within the current assistant reply."
+  (interactive)
+  (dsh-emacs--add-context 'paragraph))
+
+;;;###autoload
+(defun dsh-emacs-add-context-defun ()
+  "Append the programming mode's defun at point to a chat draft."
+  (interactive)
+  (dsh-emacs--add-context 'defun))
+
+;;;###autoload
+(defun dsh-emacs-add-context-buffer ()
+  "Append the accessible buffer to a chat draft, respecting narrowing."
+  (interactive)
+  (dsh-emacs--add-context 'buffer))
+
+;;;###autoload
+(defun dsh-emacs-add-context-hunk ()
+  "Append the diff hunk at point to a chat draft."
+  (interactive)
+  (dsh-emacs--add-context 'hunk))
+
+;;;###autoload
+(defun dsh-emacs-add-context-diff ()
+  "Append the current file's complete diff to a chat draft."
+  (interactive)
+  (dsh-emacs--add-context 'diff))
+
+;;;###autoload
+(defun dsh-emacs-add-context-reply ()
+  "Append the complete assistant reply at point to this chat's draft."
+  (interactive)
+  (dsh-emacs--add-context 'reply))
+
 ;;;###autoload
 (defun dsh-emacs-new-session-choose-preset ()
   "Create a new session after choosing its agent preset.

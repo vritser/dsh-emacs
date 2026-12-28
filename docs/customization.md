@@ -286,6 +286,59 @@ next check. Set
 this option to nil to retain all loaded text; long sessions can then use more
 memory.
 
+## Adding editor context
+
+Run `M-x dsh-emacs-add-context-dwim` at the source. The active region
+always wins. Without a selection, DWIM uses the paragraph in text modes
+(including Markdown and Org) and assistant replies, the hunk or file at
+point in Diff mode, or the current defun in programming modes. It uses the
+accessible buffer in other modes and when there is no defun. In a chat,
+put point inside the reply or make a selection. DWIM never falls back to
+quoting the whole conversation.
+
+Each range also has its own command. These commands ignore an active
+selection unless you ask for the region. If the requested range is
+missing, the command stops before selecting a chat.
+
+| Command | What it quotes |
+|---|---|
+| `dsh-emacs-add-context-region` | Active selection |
+| `dsh-emacs-add-context-paragraph` | Paragraph at point, confined to one assistant reply in chat |
+| `dsh-emacs-add-context-defun` | Current defun as defined by the programming mode |
+| `dsh-emacs-add-context-buffer` | Accessible buffer, respecting narrowing |
+| `dsh-emacs-add-context-hunk` | Current hunk in Diff mode |
+| `dsh-emacs-add-context-diff` | Current file's full diff, even from inside a hunk |
+| `dsh-emacs-add-context-reply` | Rendered assistant reply at point, including all its paragraphs |
+
+The package leaves global keys free. For example, add these bindings
+to your init file to keep DWIM and two explicit commands handy.
+
+```elisp
+(global-set-key (kbd "C-c a a") #'dsh-emacs-add-context-dwim)
+(global-set-key (kbd "C-c a p") #'dsh-emacs-add-context-paragraph)
+(global-set-key (kbd "C-c a r") #'dsh-emacs-add-context-reply)
+```
+
+The command appends an editable, fenced snapshot to the draft and leaves
+point below it. Editor excerpts include the file path or buffer name,
+original line numbers and range type. A modified file is marked `modified`.
+Quoting an entire accessible buffer above 32,768 characters asks for
+confirmation.
+Later edits in the source do not change the snapshot. Existing text,
+references and staged attachments stay in place. A draft starting with
+`!` is protected because [local shell commands](shell-commands.md) can
+execute multiple lines.
+
+Chat excerpts stay in that chat. For other sources, including ordinary
+Diff buffers, the command reuses a top-level chat or pending draft in the
+local project. If several match, choose one by buffer name. If none match,
+it opens a [new session draft](#new-session-drafts) at the project root.
+Outside a project it uses the source directory. With TRAMP or a remote dsh
+server, choose an already open chat or draft explicitly.
+
+Use `M-,` to return to the source and repeat for another snippet. Review
+the draft and send with `C-c C-c` when ready. No global key is installed.
+
 ## Attachment staging
 
 `C-c C-a` (`dsh-emacs-attach-file`) uses standard `read-file-name` once with

@@ -17,6 +17,19 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Bind a context command to the range you use most.** The
+  `dsh-emacs-add-context-` commands now include `region`, `paragraph`, `defun`,
+  `buffer`, `hunk`, `diff` and `reply`. DWIM picks the current paragraph in
+  prose and assistant replies. Quote a reply in its own chat and use `M-,`
+  to return to the same spot.
+  (rationale: [postmortem/239](postmortem/239-editor-context.md))
+
+- **Quote code directly into a chat draft.** Run `M-x dsh-emacs-add-context-dwim`
+  to append the selection, current function or accessible buffer with its
+  source and line numbers. Unsaved edits are included. Nothing is sent until
+  you submit the draft.
+  (rationale: [postmortem/239](postmortem/239-editor-context.md))
+
 - **Paste a full dsh launch URL.** Use `C-u M-x dsh-emacs` to connect
   directly to a local or remote server. The token prompt also accepts the
   full link. A list refresh can switch servers after checking for unsent

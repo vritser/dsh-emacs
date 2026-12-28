@@ -4,6 +4,310 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-input-context-explicit-editor-scopes ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (setq buffer-file-name (expand-file-name "example.el"))
+    (insert ";; Header\n\n(defun demo ()\n  (+ 1 2))\n\n;; Tail")
+    (goto-char (point-min))
+    (search-forward "+ 1")
+    (let ((transient-mark-mode t)
+          (source (current-buffer))
+          (draft (generate-new-buffer " *dsh-context-draft*")))
+      (set-mark (- (point) 3))
+      (save-window-excursion
+        (unwind-protect
+            (cl-letf (((symbol-function 'dsh-emacs--select-context-target)
+                       (lambda (_owner _dir) draft)))
+              (with-current-buffer draft (dsh-emacs-draft-mode))
+              (call-interactively #'dsh-emacs-add-context-region)
+              (should (equal (buffer-string)
+                             "[example.el:4-4 · region · modified]\n```\n+ 1\n```\n"))
+              (erase-buffer)
+              (with-current-buffer source
+                (call-interactively #'dsh-emacs-add-context-defun))
+              (should (equal (buffer-string)
+                             (concat "[example.el:3-4 · defun · modified]\n"
+                                     "```\n(defun demo ()\n  (+ 1 2))\n```\n")))
+              (erase-buffer)
+              (with-current-buffer source
+                (narrow-to-region (line-beginning-position) (point-max))
+                (call-interactively #'dsh-emacs-add-context-buffer))
+              (should (equal (buffer-string)
+                             (concat "[example.el:4-6 · buffer · modified]\n"
+                                     "```\n  (+ 1 2))\n\n;; Tail\n```\n"))))
+          (kill-buffer draft))))))
+
+(ert-deftest dsh-emacs-test-input-context-prose-paragraph ()
+  :tags '(dsh-unit)
+  (dolist (mode '(text-mode org-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (setq buffer-file-name (expand-file-name "notes.org"))
+      (insert "First\n\n  第二段\n  continued\n\nLast")
+      (goto-char (point-min))
+      (search-forward "第二段")
+      (let ((expected (concat "[notes.org:3-4 · paragraph · modified]\n"
+                              "```\n  第二段\n  continued\n```\n"))
+            (transient-mark-mode t)
+            (pos (point)))
+        (should (equal (dsh-emacs-input--context-snapshot nil) expected))
+        (set-mark (- (point) 3))
+        (should (equal (dsh-emacs-input--context-snapshot nil 'paragraph)
+                       expected))
+        (should (= (point) pos))
+        (should (equal (dsh-emacs-input--context-snapshot nil)
+                       "[notes.org:3-3 · region · modified]\n```\n第二段\n```\n"))))))
+
+(ert-deftest dsh-emacs-test-input-context-missing-scope-stays-at-source ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (insert "  \n\n")
+    (let ((source (current-buffer))
+          (pos (point)))
+      (cl-letf (((symbol-function 'dsh-emacs--select-context-target)
+                 (lambda (&rest _) (ert-fail "Unexpected chat selection"))))
+        (dolist (command '(dsh-emacs-add-context-region
+                           dsh-emacs-add-context-paragraph
+                           dsh-emacs-add-context-defun
+                           dsh-emacs-add-context-hunk
+                           dsh-emacs-add-context-diff
+                           dsh-emacs-add-context-reply))
+          (should-error (call-interactively command) :type 'user-error)
+          (should (eq source (current-buffer)))
+          (should (= pos (point))))
+        (emacs-lisp-mode)
+        (insert ";; No definition here")
+        (should-error (dsh-emacs-add-context-defun) :type 'user-error)))))
+
+(ert-deftest dsh-emacs-test-input-context-chat-paragraph-and-reply ()
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (dsh-emacs-mode)
+      (dsh-emacs-modeline-setup)
+      (setq dsh-emacs--buffer-session "source")
+      (dsh-emacs-render-user-message
+       '((seq . 1) (data . ((content . [((type . "text") (text . "Question"))])))))
+      (dsh-emacs-render-assistant-message
+       '((seq . 2) (data . ((turn . 1) (step . 1)
+                            (message . ((content . [((type . "text")
+                                                     (text . "Alpha\n\nBeta 1\nBeta 2"))])))))))
+      (dsh-emacs-render-assistant-message
+       '((seq . 3) (data . ((turn . 1) (step . 2)
+                            (message . ((content . [((type . "text")
+                                                     (text . "Unrelated"))])))))))
+      (goto-char dsh-emacs--input-marker)
+      (insert "draft")
+      (goto-char (point-min))
+      (search-forward "Question")
+      (cl-letf (((symbol-function 'dsh-emacs--project-root)
+                 (lambda () (ert-fail "Unexpected project lookup")))
+                ((symbol-function 'dsh-emacs--select-context-target)
+                 (lambda (&rest _) (ert-fail "Unexpected chat selection"))))
+        (should-error (dsh-emacs-add-context-reply) :type 'user-error)
+        (should-error (dsh-emacs-add-context-dwim) :type 'user-error)
+        (search-forward "Beta 1")
+        (let ((pos (point))
+              (transient-mark-mode t)
+              (paragraph "draft\n[Agent reply · paragraph]\n```\nBeta 1\nBeta 2\n```\n"))
+          (call-interactively #'dsh-emacs-add-context-dwim)
+          (should (equal (dsh-emacs--get-input) paragraph))
+          (call-interactively (key-binding (kbd "M-,")))
+          (should (= (point) pos))
+          (set-mark (- pos 4))
+          (call-interactively #'dsh-emacs-add-context-reply)
+          (should (equal (dsh-emacs--get-input)
+                         (concat paragraph
+                                 "[Agent reply]\n```\nAlpha\n\nBeta 1\nBeta 2\n```\n")))
+          (should (= (point) (dsh-emacs--input-end)))
+          (call-interactively (key-binding (kbd "M-,")))
+          (should (= (point) pos)))))))
+
+(ert-deftest dsh-emacs-test-input-context-region-defun-and-buffer ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (setq buffer-file-name (expand-file-name "src/example.el"))
+    (insert ";; Header\n\n(defun demo ()\n  (message \"你好\"))\n\n;; End")
+    (goto-char (point-min))
+    (search-forward "你好")
+    (let ((transient-mark-mode t))
+      (set-mark (- (point) 2))
+      (put-text-property (mark) (point) 'face 'bold)
+      (should (equal-including-properties
+               (dsh-emacs-input--context-snapshot default-directory)
+               "[src/example.el:4-4 · region · modified]\n```\n你好\n```\n")))
+    (deactivate-mark)
+    (should (equal (dsh-emacs-input--context-snapshot default-directory)
+                   (concat "[src/example.el:3-4 · defun · modified]\n```\n"
+                           "(defun demo ()\n  (message \"你好\"))\n```\n")))
+    (goto-char (point-max))
+    (should (equal (dsh-emacs-input--context-snapshot default-directory)
+                   (concat "[src/example.el:1-6 · buffer · modified]\n```\n"
+                           (buffer-string) "\n```\n")))))
+
+(ert-deftest dsh-emacs-test-input-context-respects-narrowing-and-fences ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (insert "hidden\n```\nx\n```\nhidden")
+    (narrow-to-region 8 18)
+    (should (equal (dsh-emacs-input--context-snapshot nil)
+                   (concat "[" (buffer-name) ":2-4 · buffer]\n"
+                           "````\n```\nx\n```\n````\n")))))
+
+(ert-deftest dsh-emacs-test-input-context-empty-or-declined-before-routing ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (should-error (dsh-emacs-input--context-snapshot nil) :type 'user-error)
+    (insert (make-string 40000 ?x))
+    (let (asked)
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (prompt) (setq asked prompt) nil)))
+        (should-error (dsh-emacs-input--context-snapshot nil) :type 'user-error)
+        (should (string-match-p "40000" asked))))))
+
+(ert-deftest dsh-emacs-test-input-context-reuses-draft-outside-nested-project ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--server-generation 12345)
+        (starts 0) draft)
+    (save-window-excursion
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs--project-root)
+                     (lambda (&optional dir)
+                       (directory-file-name (or dir default-directory))))
+                    ((symbol-function 'dsh-emacs-server-ensure-async)
+                     (lambda (_callback)
+                       (cl-incf starts)
+                       (setq draft (current-buffer)))))
+            (with-temp-buffer
+              (dsh-emacs-draft-mode)
+              (setq default-directory dsh-emacs-test-directory)
+              (insert "nested worktree")
+              (with-temp-buffer
+                (setq default-directory dsh-emacs-test-root)
+                (insert "first")
+                (let ((source (current-buffer)))
+                  (call-interactively #'dsh-emacs-add-context-dwim)
+                  (should (= 1 starts))
+                  (should (eq (current-buffer) draft))
+                  (should (derived-mode-p 'dsh-emacs-draft-mode))
+                  (insert "question")
+                  (with-current-buffer source
+                    (erase-buffer)
+                    (insert "second")
+                    (dsh-emacs-add-context-dwim))
+                  (should (= 1 starts))
+                  (should (string-match-p "first\n```\nquestion\n" (buffer-string)))
+                  (should (string-suffix-p "second\n```\n" (buffer-string)))))
+              (should (equal (buffer-string) "nested worktree"))))
+        (when (buffer-live-p draft) (kill-buffer draft))))))
+
+(ert-deftest dsh-emacs-test-input-context-chooses-chat-and-preserves-draft ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--server-generation 12345)
+        (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+        dsh-emacs--current-session dsh-emacs--current-buffer
+        (files '(((file . "/tmp/a") (name . "a") (bytes . 12))))
+        choices)
+    (save-window-excursion
+      (with-temp-buffer
+        (dsh-emacs-draft-mode)
+        (let ((other (buffer-name)))
+          (with-temp-buffer
+            (dsh-emacs-mode)
+            (dsh-emacs-modeline-setup)
+            (setq dsh-emacs--buffer-session "chosen"
+                  dsh-emacs--pending-attachments files)
+            (puthash "chosen" (current-buffer) dsh-emacs--chat-buffers)
+            (goto-char dsh-emacs--input-marker)
+            (insert "Ask ")
+            (dsh-emacs-reference--insert-at-point "@[topic](dsh-session:one)")
+            (goto-char (point-min))
+            (let ((chat (current-buffer)))
+              (with-temp-buffer
+                (insert "quoted")
+                (cl-letf (((symbol-function 'dsh-emacs--project-root) #'ignore)
+                          ((symbol-function 'completing-read)
+                           (lambda (_prompt entries &rest _)
+                             (setq choices entries)
+                             (buffer-name chat))))
+                  (call-interactively #'dsh-emacs-add-context-dwim))
+                (should (eq (current-buffer) chat)))
+              (should (assoc other choices))
+              (should (eq chat (cdr (assoc (buffer-name chat) choices)))))
+            (should (string-prefix-p "Ask @[topic](dsh-session:one)\n["
+                                     (dsh-emacs--get-input)))
+            (should (string-suffix-p "quoted\n```\n" (dsh-emacs--get-input)))
+            (should (= (point) (1- (point-max))))
+            (should (eq files (dsh-emacs-pending-attachments)))
+            (undo-boundary)
+            (undo)
+            (should (equal (dsh-emacs--get-input) "Ask @[topic](dsh-session:one)"))
+            (should (equal (buffer-substring-no-properties
+                            dsh-emacs--input-marker (dsh-emacs--input-end))
+                           "Ask @topic"))))
+        (should (zerop (buffer-size)))))))
+
+(ert-deftest dsh-emacs-test-input-context-protects-shell-drafts ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-draft-mode)
+    (dolist (script '("!" " \n!git status"))
+      (erase-buffer)
+      (insert script)
+      (should-error (dsh-emacs-input--append-context "data") :type 'user-error)
+      (should (equal (buffer-string) script)))))
+
+(ert-deftest dsh-emacs-test-input-context-refuses-shell-draft-without-navigating ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--server-generation 12345)
+        draft source)
+    (save-window-excursion
+      (delete-other-windows)
+      (unwind-protect
+          (progn
+            (setq draft (generate-new-buffer " *dsh-test-shell-draft*"))
+            (with-current-buffer draft
+              (dsh-emacs-draft-mode)
+              (setq default-directory dsh-emacs-test-root)
+              (insert "!echo hi"))
+            (setq source (generate-new-buffer " *dsh-test-context-source*"))
+            (switch-to-buffer source)
+            (setq default-directory dsh-emacs-test-root)
+            (insert "source text")
+            (cl-letf (((symbol-function 'dsh-emacs--project-root)
+                       (lambda (&optional dir)
+                         (directory-file-name (or dir default-directory)))))
+              (should-error (call-interactively #'dsh-emacs-add-context-dwim)
+                            :type 'user-error))
+            (should (eq (current-buffer) source))
+            (should (equal (buffer-string) "source text"))
+            (with-current-buffer draft
+              (should (equal (buffer-string) "!echo hi"))))
+        (when (buffer-live-p source) (kill-buffer source))
+        (when (buffer-live-p draft) (kill-buffer draft))))))
+
+(ert-deftest dsh-emacs-test-input-context-remote-requires-explicit-target ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-base-url "https://dsh.example.org")
+        (dsh-emacs--server-generation 12345)
+        asked)
+    (with-temp-buffer
+      (dsh-emacs-draft-mode)
+      (insert "remote draft")
+      (with-temp-buffer
+        (insert "local source")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt entries &rest _)
+                     (setq asked (length entries))
+                     "")))
+          (should-error (dsh-emacs-add-context-dwim) :type 'user-error)))
+      (should (equal 1 asked))
+      (should (equal "remote draft" (buffer-string))))))
+
 (ert-deftest dsh-emacs-test-input-owner-load-and-consumption ()
   :tags '(dsh-unit)
   (pcase-let ((`(,status . ,output)

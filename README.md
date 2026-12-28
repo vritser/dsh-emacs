@@ -80,6 +80,11 @@ Pinned and Recents groups are configurable in
 
 ### Workflow highlights
 
+- **Quote context** with `M-x dsh-emacs-add-context-dwim`. It prefers the
+  selection, then picks a paragraph, function, hunk, file diff or accessible
+  buffer. In chat, quote a paragraph of the assistant's reply or run
+  `dsh-emacs-add-context-reply` for the whole reply. Use `M-,` to return.
+  You can [bind each range separately](docs/customization.md#adding-editor-context).
 - **Transcript & history**: Opening a chat loads the latest round; use `C-c C-o`
   for earlier history. Completed tool/thinking details and workspace file changes
   fold cleanly (`RET` or click to expand), `M-x imenu` jumps between questions,

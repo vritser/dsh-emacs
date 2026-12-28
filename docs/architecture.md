@@ -459,6 +459,18 @@ Mode setup installs editing hooks and boundary advice. Interactive history
 navigation uses the assembled package's session identity. See
 [180](../postmortem/180-input-state-owner.md).
 
+For [editor context](customization.md#adding-editor-context), the input module
+captures plain text in the source buffer and appends it at the destination's
+editable boundary. The entry point selects a chat or pending draft owned by
+the current connection. Both use the same text representation, which survives
+draft activation without a separate staging list or protocol extension.
+All eight commands share this path. An explicit command fixes the range,
+while DWIM chooses it from the selection and major mode. Chat excerpts
+reuse the history module's assistant message boundaries. Narrowing to a
+single reply during paragraph lookup prevents adjacent replies from being
+quoted together. Native Diff buffers use Emacs's own hunk and file bounds.
+See [239](../postmortem/239-editor-context.md).
+
 ## Composer (`dsh-emacs-composer.el`)
 
 The bottom of a chat buffer is a **Composer**: a persistent, non-transcript UI

@@ -812,6 +812,161 @@ attachment-bearing prompt."
         (setcdr (nthcdr (1- dsh-emacs-input-history-length) own) nil))
       (puthash session-id own dsh-emacs--input-history-by-session))))
 
+(defun dsh-emacs-input--quote (label beg end &optional language)
+  "Quote BEG to END under LABEL, optionally marking the fence with LANGUAGE."
+  (when (= beg end)
+    (user-error "No text to add"))
+  ;; An example in the source must not close the outer Markdown fence.
+  (let ((width 3))
+    (save-excursion
+      (goto-char beg)
+      (while (re-search-forward (rx (>= 3 "`")) end t)
+        (setq width (max width (1+ (- (point) (match-beginning 0)))))))
+    (let ((fence (make-string width ?`)))
+      (concat "[" (substring-no-properties label) "]\n" fence language "\n"
+              (buffer-substring-no-properties beg end)
+              (unless (eq (char-before end) ?\n) "\n") fence "\n"))))
+
+(declare-function diff-bounds-of-hunk "diff-mode" ())
+(declare-function diff-bounds-of-file "diff-mode" ())
+(declare-function diff-hunk-file-names "diff-mode" (&optional old))
+
+(defun dsh-emacs-input--diff-snapshot (scope)
+  "Quote SCOPE in Diff mode.
+With no explicit scope, use the hunk at point or the file at its header."
+  (save-excursion
+    (save-restriction
+      (when (memq scope '(diff hunk)) (widen))
+      (when (and (not (eq scope 'region)) (eobp) (not (bobp))) (backward-char))
+      ;; Diff can return the next hunk for a file header.  A quote must
+      ;; contain point, especially when a file has no comparison.
+      (cl-flet ((source-at (pos)
+                  (goto-char pos)
+                  (cl-find-if (lambda (path) (not (equal path "/dev/null")))
+                              (diff-hunk-file-names)))
+                (at-point (motion)
+                  (pcase-let ((`(,beg ,end)
+                               (condition-case err
+                                   (funcall motion)
+                                 (error (user-error "%s" (error-message-string err))))))
+                    (when (and (<= beg (point)) (< (point) end))
+                      (cons beg end)))))
+        (let* ((region (eq scope 'region))
+               (hunk (unless (or region (eq scope 'diff))
+                       (at-point #'diff-bounds-of-hunk)))
+               (bounds (cond
+                        (region
+                         (unless (and (use-region-p) (/= (point) (mark)))
+                           (user-error "No active region"))
+                         (cons (region-beginning) (region-end)))
+                        (hunk hunk)
+                        ((eq scope 'hunk) (user-error "No hunk at point"))
+                        ((at-point #'diff-bounds-of-file))
+                        (t (user-error "No file diff at point"))))
+               (name (when hunk (source-at (car bounds)))))
+          (dsh-emacs-input--quote
+           (format "%s · %s" (or name (buffer-name))
+                   (cond (region "region") (hunk "hunk") (t "file diff")))
+           (car bounds) (cdr bounds) "diff"))))))
+
+(defun dsh-emacs-input--paragraph-bounds ()
+  "Find the paragraph at point, omitting leading separator lines.
+Preserve indentation and respect the current mode's paragraph motion."
+  (save-excursion
+    (when (and (eobp) (not (bobp))) (backward-char))
+    (pcase-let* ((`(,beg . ,end)
+                  (or (bounds-of-thing-at-point 'paragraph)
+                      (user-error "No paragraph at point"))))
+      (goto-char beg)
+      (skip-chars-forward " \t\r\n" end)
+      (when (= (point) end) (user-error "No paragraph at point"))
+      (cons (max beg (line-beginning-position)) end))))
+
+(declare-function dsh-emacs--assistant-message-region-at "dsh-emacs-history" (pos))
+
+(defun dsh-emacs-input--context-snapshot (root &optional scope)
+  "Quote SCOPE at point, using paths relative to ROOT.
+With nil SCOPE, prefer the selection, a reply or prose paragraph, or
+the current defun in code.  Only automatic defun lookup can fall back
+to the accessible buffer."
+  (let* ((chat (derived-mode-p 'dsh-emacs-mode))
+         (kind (or scope
+                   (cond ((use-region-p) 'region)
+                         ((or chat (derived-mode-p 'text-mode)) 'paragraph)
+                         ((derived-mode-p 'prog-mode) 'defun)
+                         (t 'buffer))))
+         (reply (when (or (eq kind 'reply) (and chat (eq kind 'paragraph)))
+                  (or (and chat (dsh-emacs--assistant-message-region-at (point)))
+                      (user-error "No assistant reply at point"))))
+         (bounds
+          (pcase kind
+            ('region
+             (unless (and (use-region-p) (/= (point) (mark)))
+               (user-error "No active region"))
+             (cons (region-beginning) (region-end)))
+            ('reply reply)
+            ('paragraph
+             (save-restriction
+               (when reply (narrow-to-region (car reply) (cdr reply)))
+               (dsh-emacs-input--paragraph-bounds)))
+            ('defun
+             ;; When both motions hit the buffer limits, thing-at-point
+             ;; can report the entire buffer even for a lone comment.
+             (or (when-let* (((derived-mode-p 'prog-mode))
+                             (range (bounds-of-thing-at-point 'defun)))
+                   (save-excursion
+                     (goto-char (cdr range))
+                     (and (beginning-of-defun) range)))
+                 (when scope (user-error "No defun at point"))))
+            ('buffer nil)
+            (_ (user-error "No %s at point" kind))))
+         (beg (or (car bounds) (point-min)))
+         (end (or (cdr bounds) (point-max)))
+         (file (buffer-file-name (buffer-base-buffer)))
+         (name (if file (file-relative-name file (or root default-directory))
+                 (buffer-name))))
+    (when (and (not bounds) (> (- end beg) 32768)
+               (not (y-or-n-p (format "Add all %d characters from %s? "
+                                      (- end beg) name))))
+      (user-error "Context addition cancelled"))
+    (dsh-emacs-input--quote
+     (cond
+      ((eq kind 'reply) "Agent reply")
+      (reply "Agent reply · paragraph")
+      (t (format "%s:%d-%d · %s%s" name
+                 (line-number-at-pos beg t)
+                 (line-number-at-pos (max beg (1- end)) t)
+                 (if bounds kind 'buffer)
+                 (if (and file (buffer-modified-p)) " · modified" ""))))
+     beg end)))
+
+(defun dsh-emacs--context-input-bounds ()
+  "Return (BEG . END) for appending context to the current input.
+A draft uses its whole accessible text; a chat uses its editable input.
+Signal `user-error' when the input is unavailable or starts a shell command.
+Callers can validate a target before navigating to it."
+  (let* ((draft (derived-mode-p 'dsh-emacs-draft-mode))
+         (end (if draft (point-max) (dsh-emacs--composer-boundary)))
+         (beg (if draft (point-min) dsh-emacs--input-marker)))
+    (unless (and end (not buffer-read-only) (not (buffer-narrowed-p)))
+      (user-error "Chat input is unavailable"))
+    ;; A leading ! runs the entire draft, including later lines, locally.
+    (save-excursion
+      (goto-char beg)
+      (skip-chars-forward " \t\r\n" end)
+      (when (eq (char-after) ?!)
+        (user-error "Cannot append context to a shell command")))
+    (cons beg end)))
+
+(defun dsh-emacs-input--append-context (snapshot)
+  "Append SNAPSHOT to the current draft, leaving point ready to type."
+  (pcase-let ((`(,beg . ,end) (dsh-emacs--context-input-bounds))
+              (draft (derived-mode-p 'dsh-emacs-draft-mode)))
+    (unless draft (dsh-emacs--reset-undo-history))
+    (goto-char end)
+    (undo-boundary)
+    (insert (if (or (= beg end) (bolp)) "" "\n") snapshot)))
+
 (defun dsh-emacs--replace-input (text)
   "Replace the input area of the current buffer with TEXT and park point."
   (when (and dsh-emacs--input-marker (marker-buffer dsh-emacs--input-marker))
