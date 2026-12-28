@@ -1,5 +1,7 @@
 # 239 — Quote editor context in a chat draft
 
+_Reply formatting superseded by [241](241-reply-blockquotes.md)._
+
 ## Background
 
 File references and attachments cannot capture an unsaved edit, a few

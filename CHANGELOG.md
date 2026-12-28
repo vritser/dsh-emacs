@@ -58,6 +58,12 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Quote assistant replies as Markdown blockquotes.** Whole replies,
+  paragraphs and selections within a reply go into the draft without a
+  heading. A blank line separates the quote from your follow-up. Code
+  and diffs keep their source labels.
+  (rationale: [postmortem/241](postmortem/241-reply-blockquotes.md))
+
 - **Open a single file's recorded diff.** Expand **Edited N files** and
   select a text file to see just its changes. Press `RET` on a hunk to
   visit the source. Binary and oversized paths still open the file directly.

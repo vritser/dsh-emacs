@@ -112,19 +112,44 @@
         (search-forward "Beta 1")
         (let ((pos (point))
               (transient-mark-mode t)
-              (paragraph "draft\n[Agent reply · paragraph]\n```\nBeta 1\nBeta 2\n```\n"))
+              (paragraph "draft\n> Beta 1\n> Beta 2\n\n"))
           (call-interactively #'dsh-emacs-add-context-dwim)
           (should (equal (dsh-emacs--get-input) paragraph))
           (call-interactively (key-binding (kbd "M-,")))
           (should (= (point) pos))
           (set-mark (- pos 4))
           (call-interactively #'dsh-emacs-add-context-reply)
-          (should (equal (dsh-emacs--get-input)
-                         (concat paragraph
-                                 "[Agent reply]\n```\nAlpha\n\nBeta 1\nBeta 2\n```\n")))
           (should (= (point) (dsh-emacs--input-end)))
+          (insert "Why?")
+          (should (equal (dsh-emacs--get-input)
+                         (concat paragraph "> Alpha\n>\n> Beta 1\n> Beta 2\n\nWhy?")))
           (call-interactively (key-binding (kbd "M-,")))
           (should (= (point) pos)))))))
+
+(ert-deftest dsh-emacs-test-input-context-region-inside-one-reply ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (dsh-emacs-mode)
+    (let ((transient-mark-mode t)
+          (inhibit-read-only t))
+      (goto-char (point-min))
+      (insert (propertize "First\n  Second\n" 'dsh-emacs-assistant-message 1
+                          'read-only t)
+              (propertize "Other" 'dsh-emacs-assistant-message 2))
+      (goto-char (point-min))
+      (set-mark (+ (point) 2))
+      (search-forward "Sec")
+      (should (equal-including-properties
+               (dsh-emacs-input--context-snapshot nil)
+               "> rst\n>   Sec\n\n"))
+      ;; The exclusive end can be the start of the next reply.
+      (forward-line)
+      (exchange-point-and-mark)
+      (should (equal (dsh-emacs-input--context-snapshot nil 'region)
+                     "> rst\n>   Second\n\n"))
+      (set-mark (+ (mark) 5))
+      (should (string-suffix-p " · region]\n```\nrst\n  Second\nOther\n```\n"
+                               (dsh-emacs-input--context-snapshot nil))))))
 
 (ert-deftest dsh-emacs-test-input-context-region-defun-and-buffer ()
   :tags '(dsh-unit)

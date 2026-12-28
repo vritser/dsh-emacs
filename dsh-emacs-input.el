@@ -887,6 +887,17 @@ Preserve indentation and respect the current mode's paragraph motion."
       (when (= (point) end) (user-error "No paragraph at point"))
       (cons (max beg (line-beginning-position)) end))))
 
+(defun dsh-emacs-input--quote-reply (beg end)
+  "Quote the reply text from BEG to END as a Markdown blockquote."
+  (let ((text (buffer-substring-no-properties beg end)))
+    ;; A rendered reply can already end in a newline.  Leave one blank
+    ;; line after the quote so the next question starts outside it.
+    (concat (mapconcat (lambda (line)
+                         (if (string-empty-p line) ">" (concat "> " line)))
+                       (split-string (string-remove-suffix "\n" text) "\n")
+                       "\n")
+            "\n\n")))
+
 (declare-function dsh-emacs--assistant-message-region-at "dsh-emacs-history" (pos))
 
 (defun dsh-emacs-input--context-snapshot (root &optional scope)
@@ -934,16 +945,18 @@ to the accessible buffer."
                (not (y-or-n-p (format "Add all %d characters from %s? "
                                       (- end beg) name))))
       (user-error "Context addition cancelled"))
-    (dsh-emacs-input--quote
-     (cond
-      ((eq kind 'reply) "Agent reply")
-      (reply "Agent reply · paragraph")
-      (t (format "%s:%d-%d · %s%s" name
-                 (line-number-at-pos beg t)
-                 (line-number-at-pos (max beg (1- end)) t)
-                 (if bounds kind 'buffer)
-                 (if (and file (buffer-modified-p)) " · modified" ""))))
-     beg end)))
+    (if (or reply
+            (and chat (eq kind 'region)
+                 (when-let* ((body (dsh-emacs--assistant-message-region-at beg)))
+                   (<= end (cdr body)))))
+        (dsh-emacs-input--quote-reply beg end)
+      (dsh-emacs-input--quote
+       (format "%s:%d-%d · %s%s" name
+               (line-number-at-pos beg t)
+               (line-number-at-pos (max beg (1- end)) t)
+               (if bounds kind 'buffer)
+               (if (and file (buffer-modified-p)) " · modified" ""))
+       beg end))))
 
 (defun dsh-emacs--context-input-bounds ()
   "Return (BEG . END) for appending context to the current input.

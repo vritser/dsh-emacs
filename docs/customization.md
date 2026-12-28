@@ -350,8 +350,13 @@ to your init file to keep DWIM and two explicit commands handy.
 (global-set-key (kbd "C-c a r") #'dsh-emacs-add-context-reply)
 ```
 
-The command appends an editable, fenced snapshot to the draft and leaves
-point below it. Editor excerpts include the file path or buffer name,
+The command appends an editable snapshot and leaves point below it.
+A whole assistant reply, a paragraph or a selection within one reply
+becomes a Markdown blockquote without a heading. A blank line keeps
+your follow-up outside the quote.
+
+Code, diffs and selections spanning multiple messages keep their source
+labels and fences. Editor excerpts include the file path or buffer name,
 original line numbers and range type. A modified file is marked `modified`.
 Quoting an entire accessible buffer above 32,768 characters asks for
 confirmation.
