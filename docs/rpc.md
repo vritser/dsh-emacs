@@ -7,7 +7,7 @@ This source audit compares
 (`22a53e17f6`). It includes the intervening 0.2.3, 0.3.0 alpha and 0.3.0
 release-candidate changes.
 
-**Client compatibility.** The development version of dsh-emacs 0.9.0
+**Client compatibility.** dsh-emacs 0.9.1
 targets [0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5).
 See the [migration table](#08-030-migration)
 for the changed requests and the [adoption notes](#13-client-adoption-for-030)
