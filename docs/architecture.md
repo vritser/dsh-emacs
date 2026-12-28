@@ -11,7 +11,7 @@ dsh-emacs/
 ├── dsh-emacs-faces.el        # Shared faces and palette defaults
 ├── dsh-emacs-tokens.el       # Token tracking and formatting
 ├── dsh-emacs-markdown.el     # Markdown syntax highlighting
-├── dsh-emacs-render.el       # Event renderer (user/assistant/tool/thinking)
+├── dsh-emacs-render.el       # Event renderer (user/assistant/tool/thinking) and turn diffs
 ├── dsh-emacs-history.el      # Round loading, Imenu, reply boundaries and transcript copying
 ├── dsh-emacs-notify.el       # Desktop notification delivery and click actions
 ├── dsh-emacs-events.el       # Event stream: native WebSocket + reconnect
@@ -470,6 +470,25 @@ reuse the history module's assistant message boundaries. Narrowing to a
 single reply during paragraph lookup prevents adjacent replies from being
 quoted together. Native Diff buffers use Emacs's own hunk and file bounds.
 See [239](../postmortem/239-editor-context.md).
+
+## Turn diffs (`dsh-emacs-render.el`)
+
+**View changes** requests [file comparisons](rpc.md#105-workspace-changes-017)
+for all listed text files in summary order. Selecting one text file under
+**Edited N files** fetches just its diff using the file's original index.
+Binary and oversized paths open the file directly.
+
+The renderer writes a unified diff to a read-only `diff-mode` buffer.
+It reuses the buffer for the same turn and file selection. When the Host
+lists one file, both diff actions share a buffer. The buffer's
+`revert-buffer-function` reloads the same selection for the recorded
+session and event sequence. Emacs handles highlighting, navigation and
+source visits.
+
+The input module uses the same Diff bounds for turn diffs and ordinary
+Diff buffers. The entry point routes turn excerpts to the recorded chat
+and uses project selection for ordinary diffs. See
+[240](../postmortem/240-native-turn-diff.md).
 
 ## Composer (`dsh-emacs-composer.el`)
 
@@ -934,8 +953,11 @@ protocol field changes stay in the decoder. Covered payloads:
   summary fetched from `/api/changes.summary` → `dsh-protocol-workspace-changes-summary`
   (turn, cwd, total, counts, changed files). The server owns the authenticated
   GET; the renderer owns the per-turn announcement state, fetch-once cache,
-  turn-tail marker and `Changed files` row. A summary without listed files
+  turn-tail marker and `Edited N files` row. A summary without listed files
   renders nothing. See [207](../postmortem/207-workspace-changes-row.md).
+- `/api/changes.diff` → `dsh-protocol-workspace-diff` with
+  `dsh-protocol-diff-hunk` entries for text comparisons. The decoder checks
+  line prefixes and counts before the renderer formats the hunks.
 - `tool/call` data → `dsh-protocol-tool-call` (name, call-id, arguments).
   The renderer decodes once, then selects a Plan card, todo snapshot, hidden
   call or ordinary tool card. Protocol decoders interpret tool arguments and
@@ -1629,7 +1651,7 @@ refresh (`C-c C-r`):
    their sequence. An absent or blank Plan document uses an ordinary card.
 5. **tool/result** → `dsh-emacs-render-tool-result`: updates the existing tool card (success/error state). `create_goal` / `get_goal` / `update_goal` settle into dsh web's goal card (`dsh-emacs-render--goal-card-body`): objective summary, State / Rounds, and the blocker message while blocked.
 6. **turn/start** / **turn/end** → `dsh-emacs-render-turn-start/end` track
-   the turn boundary. The end flushes the changed-files and deliverables rows
+   the turn boundary. The end flushes the **Edited N files** and **Deliverables** rows
    in event-sequence order (the reply footer stays last), displays any model
    error, and leaves a tail anchor for a late `workspace/changes` summary.
 

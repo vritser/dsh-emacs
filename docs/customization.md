@@ -67,12 +67,12 @@ This applies to live completion and loaded history, independently of
 `dsh-emacs-reply-footer-items`. Reconnects and older-page loads preserve manual
 expansion. Completed tasks also fold a partially loaded tail: the loaded work
 bounds the disclosure, and older pages extend it without resetting your choice.
-When the Host recorded workspace changes for the turn, a collapsed
-**Changed files · N files  +A -D** row appears in the turn tail; its order
-against Deliverables follows the announcing events' sequence.
-Expanding it lists each path with its line counts; the path opens the file.
-Set `dsh-emacs-show-workspace-changes` to nil to consume the announcement
-without fetching or showing the row.
+When the Host records workspace changes, a collapsed **Edited N files** row
+appears in the turn tail. It follows the same event order as Deliverables.
+Expand it for individual file diffs or select [View changes](#viewing-a-turn-diff)
+for the whole turn. Set `dsh-emacs-show-workspace-changes` to nil
+to skip fetching and displaying the row.
+
 Failed and stopped turns show non-foldable **Failed** / **Stopped** status
 rows without elapsed time. Mid-turn input also prevents whole-turn folding.
 In these cases all replies remain visible, while contiguous thinking/tool cards
@@ -135,7 +135,7 @@ The most commonly used options, straight in your config:
 (setq dsh-emacs-show-thinking t)                   ; show thinking content in the Think rows (on by default; nil = hide, unlike dsh web)
 (setq dsh-emacs-thinking-style 'expand)            ; live thinking: expand = stream the body then fold (default); inline = dsh web's compact collapsed row with a running paragraph preview
 (setq dsh-emacs-show-tool-calls t)                 ; show tool calls
-(setq dsh-emacs-show-workspace-changes t)          ; show the Host's changed-files row after a turn (nil = hide)
+(setq dsh-emacs-show-workspace-changes t)          ; show the Edited N files row after a turn (nil = hide)
 (setq dsh-emacs-stream-markdown-limit 8192)        ; pending characters before idle formatting; nil = synchronous
 (setq dsh-emacs-default-cwd default-directory)     ; fallback working directory for new sessions (interactive ones use the current buffer's default-directory first)
 (setq dsh-emacs-new-session-auto-project t)        ; auto-detect the Emacs project of the working directory and place new sessions in its workspace (nil = always start in CWD)
@@ -286,6 +286,37 @@ next check. Set
 this option to nil to retain all loaded text; long sessions can then use more
 memory.
 
+## Viewing a turn diff
+
+Click **View changes** or press `RET` on it to see the whole turn, even
+while the row is collapsed. To see just one file's diff, expand **Edited N files**
+and click its path or press `RET` on it. Paths marked `binary` or `oversized`
+open the file directly because they have no text hunks.
+
+Recorded changes open in a read-only Emacs `diff-mode` buffer with your
+usual Diff bindings. Selecting the same diff again reuses its buffer.
+When the only entry is a text file, both links share a buffer.
+Turn diffs set `diff-refine` to `nil` locally for line-level highlighting.
+Use `M-x diff-refine-hunk` to highlight changes within lines for one hunk.
+Other Diff buffers keep your settings.
+
+| Default key | Action |
+|---|---|
+| `n` / `p` | Next or previous hunk |
+| `N` / `P` | Next or previous file |
+| `RET` | Visit the source for the current hunk with `diff-goto-source` |
+| `g` | Reload the same file or whole turn from the Host |
+| `q` | Quit the diff window |
+
+To quote a change, run [`M-x dsh-emacs-add-context-dwim`](#adding-editor-context).
+It appends the selection to the originating chat's draft. With no selection
+it quotes the current hunk, or the whole file diff from a file header.
+Use `M-,` after quoting to return to the diff. Send the draft with
+`C-c C-c` when ready.
+
+Relative paths use the turn's working directory. Local files may have
+changed since the turn ended.
+
 ## Adding editor context
 
 Run `M-x dsh-emacs-add-context-dwim` at the source. The active region
@@ -329,7 +360,8 @@ references and staged attachments stay in place. A draft starting with
 `!` is protected because [local shell commands](shell-commands.md) can
 execute multiple lines.
 
-Chat excerpts stay in that chat. For other sources, including ordinary
+Chat excerpts stay in that chat. A [turn diff](#viewing-a-turn-diff) also
+targets its originating chat's draft. For other sources, including ordinary
 Diff buffers, the command reuses a top-level chat or pending draft in the
 local project. If several match, choose one by buffer name. If none match,
 it opens a [new session draft](#new-session-drafts) at the project root.

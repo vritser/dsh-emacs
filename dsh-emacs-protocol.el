@@ -373,6 +373,67 @@ FILES may be empty; the renderer hides a summary without listed files."
        :turn turn :cwd cwd :total total :added added :deleted deleted
        :files files))))
 
+(cl-defstruct (dsh-protocol-diff-hunk
+               (:constructor dsh-protocol--make-diff-hunk))
+  "One Host hunk, with 1-based starts even for a side with zero lines."
+  old-start old-count new-start new-count lines)
+
+(defun dsh-protocol-diff-hunk--from-alist (value)
+  "Decode a hunk VALUE, rejecting bodies that disagree with their ranges."
+  (let ((old-start (dsh-protocol--field 'oldStart value))
+        (old-count (dsh-protocol--field 'oldLines value))
+        (new-start (dsh-protocol--field 'newStart value))
+        (new-count (dsh-protocol--field 'newLines value))
+        (lines (dsh-protocol--field 'lines value)))
+    (when (and (integerp old-start) (> old-start 0) (natnump old-count)
+               (integerp new-start) (> new-start 0) (natnump new-count)
+               (vectorp lines)
+               (cl-loop for line across lines
+                        unless (and (stringp line)
+                                    (string-match-p "\\`[+ -][^\n]*\\'" line))
+                        return nil
+                        count (/= (aref line 0) ?+) into old
+                        count (/= (aref line 0) ?-) into new
+                        finally return (and (= old old-count)
+                                            (= new new-count))))
+      (dsh-protocol--make-diff-hunk
+       :old-start old-start :old-count old-count
+       :new-start new-start :new-count new-count
+       :lines (dsh-protocol--list lines)))))
+
+(cl-defstruct (dsh-protocol-workspace-diff
+               (:constructor dsh-protocol--make-workspace-diff))
+  "A Host file comparison.  Only text files carry flags and hunks."
+  kind path display before after hunks coarse)
+
+(defun dsh-protocol-workspace-diff--from-alist (value)
+  "Decode the `/api/changes.diff' VALUE, or nil for a malformed comparison."
+  (let ((kind (dsh-protocol--field 'kind value))
+        (path (dsh-protocol--field 'path value))
+        (display (dsh-protocol--field 'display value)))
+    (when (and (stringp path) (not (string-empty-p path))
+               (stringp display) (not (string-empty-p display)))
+      (pcase kind
+        ((or "binary" "oversized")
+         (dsh-protocol--make-workspace-diff
+          :kind (if (equal kind "binary") 'binary 'oversized)
+          :path path :display display))
+        ("text"
+         (let* ((before (dsh-protocol--field 'before value))
+                (after (dsh-protocol--field 'after value))
+                (coarse (dsh-protocol--field 'coarse value))
+                (raw (dsh-protocol--field 'hunks value))
+                (hunks (and (vectorp raw)
+                            (mapcar #'dsh-protocol-diff-hunk--from-alist raw))))
+           (when (and (memq before '(t :json-false))
+                      (memq after '(t :json-false))
+                      (memq coarse '(t :json-false))
+                      (vectorp raw) (cl-every #'identity hunks))
+             (dsh-protocol--make-workspace-diff
+              :kind 'text :path path :display display
+              :before (eq before t) :after (eq after t)
+              :hunks hunks :coarse (eq coarse t)))))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Provider configuration (settings, llm directory and credentials)
 ;; ---------------------------------------------------------------------------

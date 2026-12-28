@@ -263,18 +263,20 @@ for no added meaning (see
   lines, or the Host's failure message) as indented rows.  The argument JSON
   is never repeated.  The turn-tail Deliverables row still lists the same
   paths with their descriptions and clickable links.
-- **Changed files is a Host-backed turn-tail row** (web `ChangedFiles`): when
-  the turn's `workspace/changes` event has a served summary, the tail shows a
-  collapsed `● Changed files · N files  +A -D` row in the turn tail, ordered
-  with Deliverables by the announcing events (the reply footer stays last).
-  Expanding lists one indented clickable path per file with its counts (or
-  `binary`/`oversized`); the dot uses the tool-icon face, the title the bold
-  tool-title face and the counters the success/error faces. Tail rows form one
-  group: the earliest row by event sequence owns a leading blank, later rows
-  stay flush, and the reply footer keeps its own gap. A superseding
-  announcement moves the row to its new sequence position. Paths use the
-  reference-file link with the summary `cwd` as the resolved target. There is
-  no diff pane or hover preview; the row opens the file.
+- **Edited N files** (web `ChangedFiles`) appears when the Host serves a
+  summary for the turn's `workspace/changes` event. A collapsed row reads
+  `● Edited 4 files  +98 -10  View changes`. Narrow windows omit the line
+  counts to keep [View changes](customization.md#viewing-a-turn-diff) visible.
+  The dot uses the tool-icon face, the title the bold tool-title face and
+  the counters the success/error faces. The title toggles the file list.
+  **View changes** opens the whole turn's diff. A text file link opens its
+  own diff. Both use read-only `diff-mode` with `diff-refine` set to `nil`
+  locally. Paths marked `binary` or `oversized` open the file directly.
+  Relative paths use the summary's `cwd`.
+  This row and Deliverables follow announcement order.
+  The first row owns a leading blank, later rows stay flush, and the reply
+  footer keeps its own gap. A superseding announcement moves the row to its
+  new sequence position.
 - **Background-job rows expand into a job card** (this client's own model; web
   keeps these generic): a `job_output` row shows the job's output as body rows
   and renders the Host's trailing `[status: …]` line as a footer in the face

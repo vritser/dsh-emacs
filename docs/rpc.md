@@ -351,6 +351,8 @@ actual handlers at the two tags.
 | HTTP GET | `/api/present.host` | C→S | Deliverable desktop-capability probe: `{name, available, fileManager}` (§10) |
 | HTTP POST | `/api/present.open?sessionId&seq&index` | C→S | Open/reveal a delivered file on the host desktop; args carry `action: 'open'\|'reveal'` (§10) |
 | HTTP GET | `/api/changes.summary?sessionId&seq` | C→S | Host summary for a `workspace/changes` event: `{turn,cwd,total,added,deleted,files:[{path,display,added,deleted,binary?,oversized?}]}`; 404 when no summary (§10.5) |
+| HTTP GET | `/api/changes.diff?sessionId&seq&index` | C→S | Comparison of one listed file at turn start and end, fetched on demand for a turn diff (§10.5) |
+| HTTP GET/POST | `/api/changes.open?sessionId&seq&index[&action]` | C→S | Open or reveal a changed file on the Host desktop. Emacs visits local files directly (§10.5). |
 | HTTP POST | `/api/session/uploadFileBinary?sessionId[&name]` | C→S | Raw byte upload (`content-type: application/octet-stream`, streaming body); replies `{ok, value:{receiptId, file}}` or `{ok:false, error}` (§4.17) |
 | HTTP GET | `/`, `/assets/*` | S→C | Frontend static assets (public); the root path handles the browser session login exchange (§1.3) |
 
@@ -362,7 +364,8 @@ actual handlers at the two tags.
   `/api/session.export` 400/404/500, the upload route 400/405/415); unary Remote
   and `/$events/result` are always 200 + envelope (including business errors).
 - Only Remote (including `$events/result`), `/api/file`, `/api/session.export`,
-  `/api/present.host`, `/api/present.open`, `/api/changes.summary`, and
+  `/api/present.host`, `/api/present.open`, `/api/changes.summary`,
+  `/api/changes.diff`, `/api/changes.open`, and
   `/api/session/uploadFileBinary` are claimed; an unclaimed `/api/*` POST
   returns **404** (`not found`). Non-POST
   RPC paths are likewise 404 (exact routes match by their own method).
@@ -2476,11 +2479,12 @@ expanded, it lists one indented line per path, click to open, with no body
 background; the same path takes the latest description, and `write`/`edit` changes
 are not merged in — their tool cards are already shown). A `workspace/changes`
 event announces the Host-recorded summary; the client fetches
-`/api/changes.summary` and renders a collapsed `Changed files · N files` row
+`/api/changes.summary` and renders a collapsed `Edited N files` row
 in the turn tail, ordered with Deliverables by the announcing events' sequence
 (the reply footer stays last), with per-file `+A -D` (or `binary`/`oversized`)
-and clickable paths resolved against the summary `cwd`. It fetches no diff
-route. `system/message` is still not rendered.
+and clickable paths resolved against the summary `cwd`. **View changes**
+opens the whole turn's diff. A text file path opens just that file's diff
+(§10.5). `system/message` is still not rendered.
 
 **Execution feedback**: `assistant/attempt` alone carries no cause. The renderer
 correlates `llm/retry` with the preceding unresolved attempt in the same turn
@@ -2534,7 +2538,7 @@ what the *model* sees, not what the transcript holds.
 
 **0.1.7 additions and the dispatcher**: `developer/message` still has no
 renderer and falls through `dsh-emacs-render-event`'s `_ → nil` default;
-`workspace/changes` is consumed and renders the Host's changed-files row
+`workspace/changes` is consumed and renders the **Edited N files** row
 (§10.5, postmortem/207). `turn/end` with
 `reason.kind === 'forked'` reaches the client only in a fork child's seed prefix,
 where the client already renders seed history without special-casing the closer
@@ -2800,12 +2804,32 @@ GET /api/changes.summary?sessionId=<id>&seq=<event-seq>
    files: [{path, display, added, deleted, binary?, oversized?}]}
 ```
 
-`cwd` is the directory the turn started in; `path` is relative to it and
-`display` is the workspace-relative path web shows. `total` can exceed
-`files.length` when the Host truncates the listing. The web review surface also
-uses `/api/changes.diff` (per-file comparison) and `/api/changes.open` (native
-open); dsh-emacs consumes only the summary and opens the file through its
-reference-file link.
+`cwd` is the working directory at turn start. Each `path` is relative to
+`cwd` or absolute for a file outside that directory. `display` is the
+Host's label. `total` includes any files omitted by the Host's listing cap.
+
+[View changes](customization.md#viewing-a-turn-diff) requests a comparison
+for each listed text file. A text file link requests only its comparison.
+Each authenticated GET uses the event sequence and the file's original
+zero-based index in `files`. Entries marked `binary` or `oversized` count
+toward the index but open directly without a comparison request.
+Reloading repeats the requests for the same selection.
+
+```
+GET /api/changes.diff?sessionId=<id>&seq=<event-seq>&index=<file-index>
+→ {kind: "text", path, display, before, after, coarse,
+   hunks: [{oldStart, oldLines, newStart, newLines, lines}]}
+  | {kind: "binary" | "oversized", path, display}
+```
+
+`before` and `after` indicate whether the file existed at turn start and
+end. Hunk starts are one-based, including a start of 1 for an empty side
+with zero lines. Each line retains its `+`, `-` or space prefix. An empty
+`hunks` array means the lines match. A comparison timeout sets `coarse` and
+returns a whole-file replacement. A 404 means that the comparison is
+unavailable, for example after Session disposal. Emacs delegates source
+visits to `diff-mode`. The Web client can also use `/api/changes.open` to
+open a file on the Host desktop.
 
 ---
 

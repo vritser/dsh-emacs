@@ -24,6 +24,12 @@ minor) and stay undated until the release is cut.
   to return to the same spot.
   (rationale: [postmortem/239](postmortem/239-editor-context.md))
 
+- **View a turn's changes in Emacs Diff mode.** Select **View changes** at
+  the end of the **Edited N files** row to browse the turn with your usual
+  bindings and line-level highlighting. Run `M-x dsh-emacs-add-context-dwim` to
+  quote the selection, hunk or file diff in the original chat draft.
+  (rationale: [postmortem/240](postmortem/240-native-turn-diff.md))
+
 - **Quote code directly into a chat draft.** Run `M-x dsh-emacs-add-context-dwim`
   to append the selection, current function or accessible buffer with its
   source and line numbers. Unsaved edits are included. Nothing is sent until
@@ -51,6 +57,11 @@ minor) and stay undated until the release is cut.
   [postmortem/235](postmortem/235-foreground-stream-replay.md))
 
 ### Changed
+
+- **Open a single file's recorded diff.** Expand **Edited N files** and
+  select a text file to see just its changes. Press `RET` on a hunk to
+  visit the source. Binary and oversized paths still open the file directly.
+  (rationale: [postmortem/240](postmortem/240-native-turn-diff.md))
 
 - **Reduce work while replies stream.** Plain text skips unnecessary
   Markdown passes. The mode line builds the status with fewer temporary

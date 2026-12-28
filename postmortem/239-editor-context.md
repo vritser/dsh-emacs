@@ -30,10 +30,10 @@ Appending preserves existing references and staged attachments. A leading
 ## Consequence
 
 The input module owns capture and insertion (`ec4868b`). The entry point
-routes replies to their own chat. For other sources it matches open
-chats and drafts by connection and project root, keeping nested projects
-separate. Users can collect excerpts with `M-,` between visits and decide
-when to send the draft.
+routes replies and [turn diffs](240-native-turn-diff.md) to their own
+chat. For other sources it matches open chats and drafts by connection
+and project root, keeping nested projects separate. Users can collect
+excerpts with `M-,` between visits and decide when to send the draft.
 
 ## Known limitations
 

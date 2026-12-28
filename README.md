@@ -80,6 +80,10 @@ Pinned and Recents groups are configurable in
 
 ### Workflow highlights
 
+- Select **View changes** for the [whole turn's diff](docs/customization.md#viewing-a-turn-diff)
+  or expand **Edited N files** and select a text file for just its diff.
+  In Emacs `diff-mode`, press `RET` on a hunk to visit the source or run
+  `M-x dsh-emacs-add-context-dwim` to quote it in the original chat draft.
 - **Quote context** with `M-x dsh-emacs-add-context-dwim`. It prefers the
   selection, then picks a paragraph, function, hunk, file diff or accessible
   buffer. In chat, quote a paragraph of the assistant's reply or run

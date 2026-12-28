@@ -831,8 +831,8 @@ attachment-bearing prompt."
 (declare-function diff-bounds-of-file "diff-mode" ())
 (declare-function diff-hunk-file-names "diff-mode" (&optional old))
 
-(defun dsh-emacs-input--diff-snapshot (scope)
-  "Quote SCOPE in Diff mode.
+(defun dsh-emacs-input--diff-snapshot (scope &optional turn)
+  "Quote SCOPE in Diff mode, optionally identifying the originating TURN.
 With no explicit scope, use the hunk at point or the file at its header."
   (save-excursion
     (save-restriction
@@ -863,9 +863,14 @@ With no explicit scope, use the hunk at point or the file at its header."
                         ((eq scope 'hunk) (user-error "No hunk at point"))
                         ((at-point #'diff-bounds-of-file))
                         (t (user-error "No file diff at point"))))
-               (name (when hunk (source-at (car bounds)))))
+               (name (when (or hunk turn) (source-at (car bounds)))))
           (dsh-emacs-input--quote
-           (format "%s · %s" (or name (buffer-name))
+           (format "%s%s · %s"
+                   (if (and turn region
+                            (not (equal name (source-at (1- (cdr bounds))))))
+                       "Multiple files"
+                     (or name (buffer-name)))
+                   (if turn (format " · turn %d" turn) "")
                    (cond (region "region") (hunk "hunk") (t "file diff")))
            (car bounds) (cdr bounds) "diff"))))))
 

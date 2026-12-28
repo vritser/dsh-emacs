@@ -1,5 +1,7 @@
 # 207 — Render the Host's workspace-change summary
 
+_File links and diff availability superseded by [240](240-native-turn-diff.md)._
+
 ## Background
 
 `workspace/changes` is a durable session event appended when a turn changes

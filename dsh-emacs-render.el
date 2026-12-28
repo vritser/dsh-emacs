@@ -5558,51 +5558,208 @@ is then the tail."
           " "
           (propertize (format "-%d" deleted) 'face 'dsh-emacs-tool-error-face)))
 
-(defun dsh-emacs-render--changes-file-line (file cwd)
-  "Return one body line for changed FILE listed relative to CWD.
-The display path is clickable with the file's absolute path as the target,
-so a turn that started in another directory still opens the right buffer."
-  (let* ((path (dsh-protocol-changed-file-path file))
-         (display (dsh-protocol-changed-file-display file))
-         (absolute (if (and (stringp cwd) (not (file-name-absolute-p path)))
-                       (expand-file-name path cwd)
-                     path))
-         (link (dsh-emacs-reference-file-link display absolute))
-         (counts (cond
-                  ((dsh-protocol-changed-file-binary file)
-                   (propertize "binary" 'face 'dsh-emacs-muted-face))
-                  ((dsh-protocol-changed-file-oversized file)
-                   (propertize "oversized" 'face 'dsh-emacs-muted-face))
-                  (t
-                   (dsh-emacs-render--changes-counts
+(defun dsh-emacs-render--diff-button (label seq summary &optional index)
+  "Make LABEL open the diff for SEQ and SUMMARY, optionally for file INDEX."
+  (make-text-button label nil
+                    'face (if index 'dsh-emacs-reference-face 'link)
+                    'follow-link t 'mouse-face 'highlight
+                    'help-echo (if index "View this file in Diff mode"
+                                 "View this turn in Diff mode")
+                    'action #'dsh-emacs-render--diff-action
+                    'dsh-emacs-diff-seq seq
+                    'dsh-emacs-diff-summary summary
+                    'dsh-emacs-diff-index index))
+
+(defun dsh-emacs-render--changes-file-line (file index seq summary)
+  "Link FILE at INDEX in SEQ's SUMMARY to its diff or, without hunks, source."
+  (let ((display (dsh-protocol-changed-file-display file))
+        (status (cond ((dsh-protocol-changed-file-binary file) "binary")
+                      ((dsh-protocol-changed-file-oversized file) "oversized"))))
+    (if status
+        (let ((path (dsh-protocol-changed-file-path file))
+              (cwd (dsh-protocol-workspace-changes-summary-cwd summary)))
+          (concat "  " (dsh-emacs-reference-file-link
+                        display (if (file-name-absolute-p path) path
+                                  (expand-file-name path cwd)))
+                  "  " (propertize status 'face 'dsh-emacs-muted-face)))
+      (concat "  " (dsh-emacs-render--diff-button display seq summary index)
+              "  " (dsh-emacs-render--changes-counts
                     (dsh-protocol-changed-file-added file)
                     (dsh-protocol-changed-file-deleted file))))))
-    (concat "  " link "  " counts)))
 
-(defun dsh-emacs-render--changes-body (files cwd)
-  "Compose the expanded changed FILES as indented, clickable lines."
-  (mapconcat (lambda (file) (dsh-emacs-render--changes-file-line file cwd))
-             files "\n"))
+(defvar-local dsh-emacs-render--diff-origin nil
+  "Session ID, event sequence, summary and optional file index for Diff.")
+(defvar-local dsh-emacs-render--diff-request nil
+  "Identity of the current fetch, replaced on revert.")
 
-(defun dsh-emacs-render--changes-row (turn summary)
-  "Build TURN's changed-files SUMMARY as a collapsed tail row."
+(defun dsh-emacs-render--insert-file-diff (file diff)
+  "Append the Host comparison DIFF of FILE as ordinary unified diff text."
+  (let* ((inhibit-read-only t)
+         (buffer-undo-list t)
+         (path (dsh-protocol-changed-file-path file))
+         ;; Use the real path relative to the recorded directory.  Diff
+         ;; resolves its source files from these headers, not the UI label.
+         (name (if (or (string-match-p "[[:cntrl:]]" path) (file-remote-p path))
+                   (let ((print-escape-newlines t) (print-escape-control-characters t))
+                     (prin1-to-string path))
+                 path))
+         (kind (and diff (equal path (dsh-protocol-workspace-diff-path diff))
+                    (dsh-protocol-workspace-diff-kind diff)))
+         (hunks (and (eq kind 'text) (dsh-protocol-workspace-diff-hunks diff))))
+    (save-excursion
+      (goto-char (point-max))
+      (if (not hunks)
+          (insert (cond
+                   ((or (eq kind 'binary) (dsh-protocol-changed-file-binary file))
+                    "Binary file")
+                   ((or (eq kind 'oversized)
+                        (dsh-protocol-changed-file-oversized file))
+                    "File too large")
+                   ((eq kind 'text) "No text changes")
+                   ;; A line starting with "diff " belongs to the next
+                   ;; patch in Diff mode, even with case folding.
+                   (t "File diff unavailable"))
+                  ": " name "\n")
+        (when (dsh-protocol-workspace-diff-coarse diff)
+          (insert "Coarse diff (whole file)\n"))
+        (insert "--- " (if (dsh-protocol-workspace-diff-before diff)
+                           name "/dev/null")
+                "\n+++ " (if (dsh-protocol-workspace-diff-after diff)
+                             name "/dev/null") "\n")
+        (dolist (hunk hunks)
+          (let ((old (dsh-protocol-diff-hunk-old-start hunk))
+                (new (dsh-protocol-diff-hunk-new-start hunk))
+                (removed (dsh-protocol-diff-hunk-old-count hunk))
+                (added (dsh-protocol-diff-hunk-new-count hunk)))
+            ;; An empty side of a unified hunk starts on the previous line.
+            (insert (format "@@ -%d,%d +%d,%d @@\n"
+                            (if (zerop removed) (1- old) old) removed
+                            (if (zerop added) (1- new) new) added)
+                    (mapconcat #'identity (dsh-protocol-diff-hunk-lines hunk)
+                               "\n")
+                    "\n"))))
+      (set-buffer-modified-p nil))))
+
+(defun dsh-emacs-render--reload-diff (&optional _ignore-auto _noconfirm)
+  "Refetch the selected file or the recorded turn in summary order."
+  (dsh-emacs--server-capture-owner)
+  (pcase-let* ((`(,session ,seq ,summary ,selected) dsh-emacs-render--diff-origin)
+               (listed (dsh-protocol-workspace-changes-summary-files summary))
+               (files (if selected (list (nth selected listed)) listed))
+               (total (if selected 1
+                        (dsh-protocol-workspace-changes-summary-total summary)))
+               (url (format "%s/api/changes.diff?sessionId=%s&seq=%s&index="
+                            (dsh-emacs--server-base-url)
+                            (url-hexify-string session) seq))
+               (request (list url))
+               (index 0)
+               (pending nil)
+               (running nil))
+    (setq dsh-emacs-render--diff-request request)
+    (let ((inhibit-read-only t)
+          (buffer-undo-list t))
+      (erase-buffer)
+      (set-buffer-modified-p nil))
+    (cl-labels
+        ((received (value)
+           (when (eq request dsh-emacs-render--diff-request)
+             (save-restriction
+               (widen)
+               (dsh-emacs-render--insert-file-diff
+                pending (dsh-protocol-workspace-diff--from-alist value))
+               (setq pending nil)
+               ;; A synchronous startup failure is still inside the loop.
+               (unless running (advance)))))
+         (advance ()
+           (setq running t)
+           (while (and files (not pending))
+             (let ((file (pop files)))
+               (if (or (dsh-protocol-changed-file-binary file)
+                       (dsh-protocol-changed-file-oversized file))
+                   (dsh-emacs-render--insert-file-diff file nil)
+                 (setq pending file)
+                 (dsh-emacs--http-get
+                  (concat url (number-to-string (or selected index))) #'received t))
+               (cl-incf index)))
+           (setq running nil)
+           (setq-local mode-line-process
+                       (cond (pending (format " [%d/%d]" (1- index) total))
+                             ((< index total)
+                              (format " [%d/%d listed]" index total))))))
+      (advance))))
+
+(defun dsh-emacs-render--open-diff (session-id seq summary &optional index)
+  "Open SESSION-ID's change event SEQ, optionally just file INDEX in SUMMARY."
+  (let* ((owner (dsh-emacs--server-capture-owner))
+         (files (dsh-protocol-workspace-changes-summary-files summary))
+         ;; Both buttons describe the same patch for a one-file turn.
+         (selected (and (cdr files) index))
+         (origin (list session-id seq summary selected))
+         (existing
+          (cl-find-if
+           (lambda (buf)
+             (with-current-buffer buf
+               (and (equal origin dsh-emacs-render--diff-origin)
+                    (equal owner dsh-emacs--server-buffer-owner))))
+           (buffer-list)))
+         (buf (or existing
+                  (generate-new-buffer
+                   (format "*Diff · %s · Turn %d%s*" (buffer-name)
+                           (dsh-protocol-workspace-changes-summary-turn
+                            summary)
+                           (if selected
+                               (concat " · " (dsh-protocol-changed-file-display
+                                               (nth selected files)))
+                             ""))))))
+    (unless existing
+      (with-current-buffer buf
+        (let ((cwd (dsh-protocol-workspace-changes-summary-cwd summary)))
+          (when (and (file-name-absolute-p cwd) (not (file-remote-p cwd)))
+            (setq default-directory (file-name-as-directory cwd))))
+        (setq buffer-read-only t)
+        (diff-mode)
+        (setq-local dsh-emacs--server-buffer-owner owner
+                    dsh-emacs-render--diff-origin origin
+                    diff-refine nil
+                    revert-buffer-function #'dsh-emacs-render--reload-diff)))
+    (pop-to-buffer buf)
+    (unless existing (dsh-emacs-render--reload-diff))
+    buf))
+
+(defun dsh-emacs-render--diff-action (button)
+  "Open the recorded turn or file diff identified by BUTTON."
+  (dsh-emacs-render--open-diff dsh-emacs--buffer-session
+                               (button-get button 'dsh-emacs-diff-seq)
+                               (button-get button 'dsh-emacs-diff-summary)
+                               (button-get button 'dsh-emacs-diff-index)))
+
+(defun dsh-emacs-render--changes-row (turn seq summary)
+  "Build a collapsed tail row for TURN's SUMMARY announced at SEQ."
   (let* ((files (dsh-protocol-workspace-changes-summary-files summary))
          (total (dsh-protocol-workspace-changes-summary-total summary))
-         (added (dsh-protocol-workspace-changes-summary-added summary))
-         (deleted (dsh-protocol-workspace-changes-summary-deleted summary))
-         (cwd (dsh-protocol-workspace-changes-summary-cwd summary))
-         (label (format "Changed files · %d file%s"
-                        total (if (= total 1) "" "s"))))
+         (title (concat (propertize "● " 'face 'dsh-emacs-tool-icon-face)
+                        (propertize
+                         (format "Edited %d file%s" total (if (= total 1) "" "s"))
+                         'face (dsh-emacs-render--row-label-face
+                                'dsh-emacs-tool-title-face))))
+         (counts (dsh-emacs-render--changes-counts
+                  (dsh-protocol-workspace-changes-summary-added summary)
+                  (dsh-protocol-workspace-changes-summary-deleted summary)))
+         (action (dsh-emacs-render--diff-button "View changes" seq summary))
+         (label (concat title "  " counts "  " action)))
     (dsh-emacs-ui-make-fragment
      :namespace-id (dsh-emacs-render--make-namespace)
      :block-id (format "changes-%s" turn)
-     :label-left (concat
-                  (propertize "● " 'face 'dsh-emacs-tool-icon-face)
-                  (propertize label
-                              'face (dsh-emacs-render--row-label-face
-                                     'dsh-emacs-tool-title-face))
-                  "  " (dsh-emacs-render--changes-counts added deleted))
-     :body (dsh-emacs-render--changes-body files cwd)
+     ;; Drop the counts before clipping the action in narrow windows.
+     :label-left (if (<= (string-width label) (dsh-emacs-ui--box-width))
+                     label
+                   (concat title "  " action))
+     :body (lambda ()
+             (string-join
+              (cl-loop for file in files for index from 0
+                       collect (dsh-emacs-render--changes-file-line
+                                file index seq summary))
+              "\n"))
      :style 'minimal
      :status 'changes
      :header-face (dsh-emacs-render--row-chrome-face
@@ -5645,6 +5802,7 @@ so a turn that started in another directory still opens the right buffer."
 No row is created until the Host serves at least one listed file."
   (let* ((state (and dsh-emacs-render--reply-turns
                      (gethash turn dsh-emacs-render--reply-turns)))
+         (seq (plist-get state :changes-seq))
          (summary (plist-get state :changes-summary))
          (files (and summary
                      (dsh-protocol-workspace-changes-summary-files summary)))
@@ -5656,8 +5814,8 @@ No row is created until the Host serves at least one listed file."
                (format "reply-footer-%s" turn)))))
     (when (and state files tail-ready)
       (dsh-emacs-render--tail-insert
-       turn (plist-get state :changes-seq) (format "changes-%s" turn)
-       (dsh-emacs-render--changes-row turn summary)))))
+       turn seq (format "changes-%s" turn)
+       (dsh-emacs-render--changes-row turn seq summary)))))
 
 (defun dsh-emacs-render--flush-pending-tails ()
   "Place turn tails cut before `turn/end' in the current history batch.

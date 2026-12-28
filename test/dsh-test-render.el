@@ -3170,10 +3170,10 @@ so the turn owns a foldable activity."
            (data . ((turn . 1) (step . 1)
                     (message . ((content . [((type . "text")
                                              (text . "closing reply"))])))))))
-        (should-not (string-match-p "Changed files" (buffer-string)))
+        (should-not (string-match-p "● Edited " (buffer-string)))
         (dsh-emacs-render-event
          '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
-        (should-not (string-match-p "Changed files" (buffer-string)))
+        (should-not (string-match-p "● Edited " (buffer-string)))
         (dsh-emacs-render-event
          '((type . "turn/end") (seq . 3)
            (data . ((turn . 1) (reason . ((kind . "completed")))))))
@@ -3181,29 +3181,32 @@ so the turn owns a foldable activity."
           (should (= 1 (length urls)))
           (should (string-match-p
                    "/api/changes.summary\\?sessionId=sess&seq=2" (car urls)))
-          (should (string-match-p (regexp-quote "Changed files · 2 files  +5 -1") text))
           (should (string-match-p
-                   (regexp-quote "closing reply\n\n● Changed files") text))
+                   (regexp-quote "Edited 2 files  +5 -1  View changes")
+                   text))
+          (should (string-match-p
+                   (regexp-quote "closing reply\n\n● Edited 2 files") text))
           (should-not (string-match-p "a\\.el" text)))
         (let ((full (buffer-string)))
           (should (memq 'dsh-emacs-tool-icon-face
                         (ensure-list
-                         (get-text-property (string-match "● Changed files" full)
+                         (get-text-property (string-match "● Edited 2 files" full)
                                             'face full))))
           (should (memq 'dsh-emacs-tool-title-face
                         (ensure-list
-                         (get-text-property (string-match "Changed files" full)
+                         (get-text-property (string-match "Edited 2 files" full)
                                             'face full)))))
         (goto-char (point-min))
-        (search-forward "Changed files")
+        (search-forward "Edited 2 files")
         (dsh-emacs-ui-toggle-fragment)
         (let* ((full (buffer-string))
                (text (buffer-substring-no-properties (point-min) (point-max)))
                (path (string-match "a\\.el" full))
                (counts (string-match "+3 -1" full)))
           (should (string-match-p (regexp-quote "a.el  +3 -1") text))
-          (should (equal '(file . "/workspace/a.el")
-                         (get-text-property path 'dsh-emacs-reference-ref full)))
+          (should (eql 0 (get-text-property path 'dsh-emacs-diff-index full)))
+          (should (eql 1 (get-text-property (string-match "b\\.el" full)
+                                            'dsh-emacs-diff-index full)))
           (should (memq 'dsh-emacs-reference-face
                         (ensure-list (get-text-property path 'face full))))
           (should (memq 'dsh-emacs-tool-success-face
@@ -3227,15 +3230,15 @@ so the turn owns a foldable activity."
            (data . ((turn . 1) (reason . ((kind . "completed")))))))
         (dsh-emacs-render-event
          '((type . "workspace/changes") (seq . 3) (data . ((turn . 1)))))
-        (should-not (string-match-p "Changed files" (buffer-string)))
+        (should-not (string-match-p "● Edited " (buffer-string)))
         (funcall callback
                  '((turn . 1) (cwd . "/workspace")
                    (total . 1) (added . 2) (deleted . 1)
                    (files . [((path . "late.el") (display . "late.el")
                              (added . 2) (deleted . 1))])))))
-    (should (string-match-p (regexp-quote "Changed files · 1 file  +2 -1")
-                            (buffer-substring-no-properties
-                             (point-min) (point-max))))))
+    (should (string-match-p
+             (regexp-quote "Edited 1 file  +2 -1  View changes")
+             (buffer-substring-no-properties (point-min) (point-max))))))
 
 (ert-deftest dsh-emacs-test-render-workspace-changes-missing-or-disabled ()
   :tags '(dsh-unit)
@@ -3254,7 +3257,7 @@ so the turn owns a foldable activity."
       (dsh-emacs-render-event
        '((type . "turn/end") (seq . 3)
          (data . ((turn . 1) (reason . ((kind . "completed"))))))))
-    (should-not (string-match-p "Changed files" (buffer-string))))
+    (should-not (string-match-p "● Edited " (buffer-string))))
   (with-temp-buffer
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "sess")
@@ -3273,14 +3276,16 @@ so the turn owns a foldable activity."
          '((type . "turn/end") (seq . 3)
            (data . ((turn . 1) (reason . ((kind . "completed"))))))))
       (should-not called)
-      (should-not (string-match-p "Changed files" (buffer-string))))))
+      (should-not (string-match-p "● Edited " (buffer-string))))))
 
 (ert-deftest dsh-emacs-test-render-workspace-changes-superseding-announcement ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "sess")
-    (let* ((responses
+    (let* ((last-command-event ?\r)
+           opened
+           (responses
             (list '((turn . 1) (cwd . "/workspace")
                     (total . 1) (added . 3) (deleted . 1)
                     (files . [((path . "old.el") (display . "old.el")
@@ -3291,7 +3296,14 @@ so the turn owns a foldable activity."
                               (added . 9) (deleted . 2))])))))
       (cl-letf (((symbol-function 'dsh-emacs--http-get)
                  (lambda (_url callback &optional _missing-404)
-                   (funcall callback (pop responses)))))
+                   (funcall callback (pop responses))))
+                ((symbol-function 'dsh-emacs-render--open-diff)
+                 (lambda (session seq summary &optional index)
+                   (push (list session seq
+                               (dsh-protocol-workspace-changes-summary-added
+                                summary)
+                               index)
+                         opened))))
         (dsh-emacs-render-event
          '((type . "assistant/message") (seq . 1)
            (data . ((turn . 1) (step . 1)
@@ -3299,16 +3311,39 @@ so the turn owns a foldable activity."
                                              (text . "closing reply"))])))))))
         (dsh-emacs-render-event
          '((type . "workspace/changes") (seq . 2) (data . ((turn . 1)))))
+        ;; Even a narrow chat must leave the action accessible.
+        (cl-letf (((symbol-function 'dsh-emacs-ui--box-width) (lambda () 31)))
+          (dsh-emacs-render-event
+           '((type . "turn/end") (seq . 3)
+             (data . ((turn . 1) (reason . ((kind . "completed"))))))))
+        ;; RET opens the diff, while the title still toggles it.
+        (goto-char (point-min))
+        (search-forward "View changes")
+        (backward-char)
+        (should (button-get (button-at (point)) 'follow-link))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal opened '(("sess" 2 3 nil))))
+        (search-backward "Edited 1 file")
+        (call-interactively (key-binding (kbd "RET")))
         (dsh-emacs-render-event
-         '((type . "turn/end") (seq . 3)
-           (data . ((turn . 1) (reason . ((kind . "completed")))))))
-        (dsh-emacs-render-event
-         '((type . "workspace/changes") (seq . 4) (data . ((turn . 1))))))
+         '((type . "workspace/changes") (seq . 4) (data . ((turn . 1)))))
+        ;; The expanded row must carry the replacement announcement.
+        (goto-char (point-min))
+        (search-forward "View changes")
+        (backward-char)
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal opened '(("sess" 4 9 nil) ("sess" 2 3 nil))))
+        (search-forward "new.el")
+        (backward-char)
+        (should (button-get (button-at (point)) 'follow-link))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal (car opened) '("sess" 4 9 0))))
       (let ((text (buffer-substring-no-properties (point-min) (point-max))))
-        (should (= 1 (how-many "Changed files" (point-min) (point-max))))
-        (should (string-match-p (regexp-quote "Changed files · 1 file  +9 -2") text))
+        (should (= 1 (how-many "● Edited " (point-min) (point-max))))
         (should (string-match-p
-                 (regexp-quote "closing reply\n\n● Changed files") text))
+                 (regexp-quote "Edited 1 file  +9 -2  View changes") text))
+        (should (string-match-p
+                 (regexp-quote "closing reply\n\n● Edited 1 file") text))
         (should-not (string-match-p "old.el" text))))))
 
 
@@ -3350,14 +3385,14 @@ so the turn owns a foldable activity."
         (dsh-emacs-render-event
          '((type . "workspace/changes") (seq . 6) (data . ((turn . 1))))))
       (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
-             (changed (string-match "Changed files" text))
+             (changed (string-match "Edited 1 file" text))
              (delivered (string-match "Deliverables" text)))
-        (should (= 1 (how-many "Changed files" (point-min) (point-max))))
-        (should (string-match-p (regexp-quote "Changed files · 1 file  +9 -2")
-                                text))
+        (should (= 1 (how-many "● Edited " (point-min) (point-max))))
+        (should (string-match-p
+                 (regexp-quote "Edited 1 file  +9 -2  View changes") text))
         (should (string-match-p
                  (regexp-quote
-                  "closing reply\n\n● Deliverables · 1 file\n● Changed files")
+                  "closing reply\n\n● Deliverables · 1 file\n● Edited 1 file")
                  text))
         (should-not (string-match-p "old.el" text))
         (should (< delivered changed))))))
@@ -3396,7 +3431,7 @@ so the turn owns a foldable activity."
                  (files . [((path . "first.el") (display . "first.el")
                            (added . 2) (deleted . 1))]))))
     (let* ((text (buffer-substring-no-properties (point-min) (point-max)))
-           (changed (string-match "Changed files" text))
+           (changed (string-match "Edited 1 file" text))
            (second (string-match "SECOND" text)))
       (should changed)
       (should second)
@@ -3438,7 +3473,7 @@ so the turn owns a foldable activity."
     ;; An empty snapshot batch must not resurrect the pruned row.
     (dsh-emacs-render-history-events nil)
     (should-not (string-match-p
-                 "Changed files"
+                 "● Edited "
                  (buffer-substring-no-properties (point-min) (point-max))))))
 
 (ert-deftest dsh-emacs-test-render-workspace-changes-history ()
@@ -3472,7 +3507,7 @@ so the turn owns a foldable activity."
                                 (data . ((turn . 1)
                                          (reason . ((kind . "completed")))))))))))))
       (should (string-match-p
-               (regexp-quote "Changed files · 1 file  +2 -1")
+               (regexp-quote "Edited 1 file  +2 -1  View changes")
                (buffer-substring-no-properties (point-min) (point-max)))))))
 
 (ert-deftest dsh-emacs-test-render-workspace-changes-stays-before-footer ()
@@ -3500,9 +3535,9 @@ so the turn owns a foldable activity."
               (plist-get state :tail-end) (copy-marker (point-max) t))
         (dsh-emacs-render--flush-changes 1)))
     (let ((full (buffer-string)))
-      (should (string-match-p "Changed files" full))
+      (should (string-match-p "Edited 1 file" full))
       (should (string-match-p "Copy" full))
-      (should (< (string-match "Changed files" full)
+      (should (< (string-match "Edited 1 file" full)
                  (string-match "Copy" full))))))
 
 (ert-deftest dsh-emacs-test-render-turn-tail-rows-follow-event-sequence ()
@@ -3540,7 +3575,7 @@ so the turn owns a foldable activity."
            '((type . "turn/end") (seq . 5)
              (data . ((turn . 1) (reason . ((kind . "completed"))))))))
         (let* ((full (buffer-string))
-               (changed (string-match "Changed files" full))
+               (changed (string-match "Edited 1 file" full))
                (delivered (string-match "Deliverables" full))
                (footer (string-match "Copy" full)))
           (ert-info ((format "turn-tail-order-changes-%s-deliverables-%s"
@@ -3555,7 +3590,7 @@ so the turn owns a foldable activity."
             (should (< delivered footer))
             ;; The first tail row owns the group's leading blank.
             (should (string-match-p
-                     "closing reply\n\n● \\(Changed files\\|Deliverables\\)"
+                     "closing reply\n\n● \\(Edited 1 file\\|Deliverables\\)"
                      full))))))))
 
 ;; Reply footers reconcile each human-message group by scanning its rendered

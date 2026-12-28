@@ -18,7 +18,7 @@ and [decision 224](<../postmortem/224-fold-work-between-replies.md>).
 | Turn process | `TurnProcessNodeView`, `ChatNodeSeat` | Hide work around every reply, including each reply's reasoning |
 | Activity group | `ChatGroupSeat`, `TurnGroups` | Fold a contiguous process range between visible replies or other boundaries |
 | Atomic detail | `ToolRow`, `ReasoningRow` | Independently disclose one tool's body or one reasoning block |
-| Changed files | `ChangedFiles` | A turn-tail result card, not an activity group or a count of edit calls |
+| Edited files | `ChangedFiles` | A turn-tail result card that counts files edited during the turn |
 
 An expanded turn can contain collapsed groups; an expanded group can contain
 collapsed tools. Do not flatten these into one shared expanded flag.
@@ -137,7 +137,7 @@ argument detail. The atomic reasoning row is titled `Think` instead.
 - Reasoning previews remove `**`: settled previews use the first line;
   streaming previews advance to completed paragraph first lines.
 
-## Changed files and sources
+## Edited files and sources
 
 `ChangedFiles` uses a Host summary announced by `workspace/changes`, when code
 diffs are enabled and the summary contains files, not tool counts. Headings are
@@ -145,11 +145,13 @@ diffs are enabled and the summary contains files, not tool counts. Headings are
 visible; only more than four gets a show-all/collapse toggle. Heading/row clicks
 open diff review, not disclosure. `Edited 4 files` is not an activity summary.
 
-dsh-emacs renders the same Host summary as a collapsed `Changed files · N
-files` turn-tail row in announcement order (postmortem/207). Its body lists one
-clickable path per file with line counts (or `binary`/`oversized`), and a click
-opens the file rather than a diff review. The row fetches only
-`/api/changes.summary`; no diff route or hover preview is used.
+dsh-emacs renders the same Host summary as a collapsed **Edited N files**
+row in announcement order (postmortem/207). A single file gets the title
+**Edited 1 file**. The title toggles the list of paths. A text file path
+opens its diff. Paths marked `binary` or `oversized` open the file directly.
+[View changes](customization.md#viewing-a-turn-diff) opens the whole turn's
+diff with the row folded or expanded. Transcript loading fetches
+`/api/changes.summary`. Emacs requests `/api/changes.diff` on demand.
 
 Chat source modules: `presentation-policy`, `chat-settings`, `stores`,
 `chat/ChatNodeSeat`, `ChatGroupSeat`, `TurnProcessNodeView`, `use-disclosure`,
@@ -168,5 +170,5 @@ Chat source modules: `presentation-policy`, `chat-settings`, `stores`,
 - Existing attempt diagnostics/non-tool cards remain; not all Web Nodes are reproduced.
 - Emacs keeps all rendered text replies. There is no final-only setting or
   image-only reply projection.
-- The Host-backed `ChangedFiles` row is implemented (postmortem/207), but it
-  has no diff review pane or hover preview; a click opens the file.
+- Turn diffs open in a read-only Emacs `diff-mode` buffer. There is no
+  hover preview.

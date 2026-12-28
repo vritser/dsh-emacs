@@ -804,16 +804,25 @@ A new session is created when DIR is non-nil and no target matches."
 Nil SCOPE lets the source choose the most specific range at point."
   (let* ((owner (dsh-emacs--require-chat-connection))
          (chat (derived-mode-p 'dsh-emacs-mode))
-         (dir (and (not chat) (not (file-remote-p default-directory))
+         (origin dsh-emacs-render--diff-origin)
+         (dir (and (not chat) (not origin) (not (file-remote-p default-directory))
                    (dsh-emacs--server-local-host-p)
                    (or (dsh-emacs--project-root) default-directory)))
          (snapshot
           (if (and (derived-mode-p 'diff-mode) (memq scope '(nil region hunk diff)))
               (dsh-emacs-input--diff-snapshot
-               (or scope (and (use-region-p) 'region)))
+               (or scope (and (use-region-p) 'region))
+               (and origin (dsh-protocol-workspace-changes-summary-turn
+                            (nth 2 origin))))
             (dsh-emacs-input--context-snapshot dir scope)))
-         (target (if chat (current-buffer)
-                   (dsh-emacs--select-context-target owner dir))))
+         (target
+          (cond
+           (chat (current-buffer))
+           (origin
+            (let ((buf (gethash (car origin) dsh-emacs--chat-buffers)))
+              (if (buffer-live-p buf) buf
+                (dsh-emacs-open-session (car origin)))))
+           (t (dsh-emacs--select-context-target owner dir)))))
     (unless (eq target (current-buffer))
       ;; A rejected command should leave the source selected.
       (with-current-buffer target (dsh-emacs--context-input-bounds))
@@ -833,8 +842,8 @@ Nil SCOPE lets the source choose the most specific range at point."
 Prefer the active region.  In prose or an assistant reply use the
 current paragraph, in Diff the hunk or file diff, and in code the
 current defun.  Otherwise use the accessible buffer.
-Replies return to their own chat.  Other sources use a local project
-chat or draft, prompting when the target is ambiguous."
+Replies and turn diffs return to their own chat.  Other sources use a
+local project chat or draft, prompting when the target is ambiguous."
   (interactive)
   (dsh-emacs--add-context nil))
 
