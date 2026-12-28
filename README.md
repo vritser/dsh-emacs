@@ -50,7 +50,8 @@ workspace; from a chat it highlights that session).
 
 - `RET` open session · `c` create session · `TAB` fold group or expand subagents
 - `p` pin/unpin across Emacs and Web (`k` / `C-p` moves up) · `m` toggle reading reminder
-- Status dots show idle, running (orange), unread (blue), and unread failure (red);
+- Status dots show idle, running (orange), unread (blue), and unread failure (red).
+  The main session stays orange while it or a direct subagent is running.
   `[Approval]` marks chats waiting on tool approval.
 
 Pinned and Recents groups are configurable in

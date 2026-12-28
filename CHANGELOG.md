@@ -69,6 +69,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Keep the main session's dot orange while a direct subagent runs.**
+  The session list and `i` details now match the chat's mode line even
+  when subagents are collapsed. Unread reminders reappear once the main
+  session and its direct subagents are idle.
+
 - **Keep local startup out of remote list refreshes.** When a remote server
   is unreachable, opening or refreshing the list reports the connection
   problem without trying to install or launch the local CLI.

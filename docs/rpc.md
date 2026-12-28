@@ -2654,7 +2654,9 @@ live `approval/request` / `user-questions/request` waterfall **taker**
 (`ui-session`'s `pendingInteractions`; `ui-approval` / `ui-user-questions` each
 register a domain), not in `session/list`.
 
-dsh-emacs uses the row's `running` flag for running state. Its separate
+Each row's `running` flag describes its own turn. While connected, the
+session list also counts running direct subagents toward the main session's
+display status, leaving the cached flags unchanged. The separate
 `[Approval]` marker reflects live `approval/request` deliveries retained
 by this client, including requests received before closing a chat.
 The same connection keeps them until settlement or cancellation. A new

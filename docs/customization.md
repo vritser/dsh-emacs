@@ -696,9 +696,11 @@ an item with attachments while idle reports an error and leaves it queued.
 
 In the session list, press `m` (`dsh-emacs-session-toggle-unread`) to mark
 an unread session read or leave a reminder on a read session. A blue dot
-indicates an unread completion, a red dot an unread failure. An orange
-running dot takes priority until the turn ends. Pinned, Recents and workspace
-rows show the same state.
+indicates an unread completion, a red dot an unread failure. The orange
+running dot takes priority while the main session or any direct subagent
+is running, even with the subagents collapsed. Pinned, Recents, workspace
+rows and the `i` details all show the same status. Sending and interrupting
+still depend on the session's own turn.
 
 Emacs acknowledges a completed turn when the end of the transcript is
 visible in the selected chat with frame focus. A background buffer or a

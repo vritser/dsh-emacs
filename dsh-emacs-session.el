@@ -76,11 +76,13 @@
 (declare-function dsh-emacs-subagent--value "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--label "dsh-emacs-subagent" (entry))
 (declare-function dsh-emacs-subagent--activity "dsh-emacs-subagent" (id))
+(declare-function dsh-emacs-subagent--running-count "dsh-emacs-subagent" (catalog))
 (declare-function dsh-emacs-subagent--activity-face "dsh-emacs-subagent" (activity))
 (declare-function dsh-emacs-subagent--display-mode "dsh-emacs-subagent" (mode))
 (declare-function dsh-emacs-subagent--annotation "dsh-emacs-subagent" (parent entry))
 (declare-function dsh-emacs-subagent-address "dsh-emacs-subagent" (parent entry))
 (defvar dsh-emacs--subagent-catalogs)
+(defvar dsh-emacs--subagent-host-live)
 (declare-function dsh-emacs-subagent-require "dsh-emacs-subagent"
                   (action &optional session-id))
 (declare-function dsh-emacs-events--core-workspace-rebaseline "dsh-emacs-events" ())
@@ -1299,7 +1301,8 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
          (catalog (and cell (dsh-protocol-subagent-cell-value cell)))
          (state (gethash session-id dsh-emacs--subagent-catalogs))
          (expanded (member session-id dsh-emacs-session--expanded-subagents))
-         (status (dsh-emacs-session--compute-status session-id running))
+         (status (dsh-emacs-session--compute-status
+                  session-id running (unless child catalog)))
          (pin-p (and (not shortcut) (not child)
                      (memq dsh-emacs-session-pin-display '(both workspace))
                      dsh-emacs--pinned-sessions
@@ -1456,12 +1459,17 @@ WIDTH display columns without splitting a wide character."
         (concat str (make-string (- width w) ?\s))
       (truncate-string-to-width str width))))
 
-(defun dsh-emacs-session--compute-status (id running)
-  "Return ID's display status.  RUNNING takes precedence over reminders."
+(defun dsh-emacs-session--compute-status (id running &optional catalog)
+  "Return ID's display status, with activity taking priority over reminders.
+Top-level rows include running direct children in CATALOG alongside
+the session's own RUNNING flag."
   (let ((record (and dsh-emacs-events--readings
                      (gethash id dsh-emacs-events--readings))))
     (cond
-     (running 'running)
+     ((or running
+          (and catalog dsh-emacs--subagent-host-live
+               (> (dsh-emacs-subagent--running-count catalog) 0)))
+      'running)
      ((and record
            (or (dsh-protocol-reading-manual record)
                (> (dsh-protocol-reading-completed record)
@@ -1670,7 +1678,9 @@ session list and the follow/control projection frames)."
              (updated-at (dsh-protocol-session-updated-at session))
              (title (dsh-protocol-session-title-value session))
              (preset (or (dsh-protocol-session-agent-preset session) ""))
-             (status (dsh-emacs-session--compute-status session-id running))
+             (status (dsh-emacs-session--compute-status
+                      session-id running
+                      (dsh-emacs-subagent--value session-id 'catalog)))
              (time-str (dsh-emacs-session--compact-time updated-at))
              (cwd-short (dsh-emacs-session--shorten-cwd cwd))
              (branch (dsh-emacs-session--git-branch cwd))
