@@ -2396,11 +2396,13 @@ projection keys are `title`, `context-pressure`, `permissions`, `model-selection
 Unknown projection names stay strings. The child details view shows input,
 output, cache reads and cache writes separately. Usage-only updates and
 activity-preserving timing samples advance their sequence cuts without
-refreshing chats or list rows. Timing updates that change the child's
-activity refresh chats and the affected row. A running summary takes
-precedence over the previous turn's completion flag. Finishing a cold read
-still notifies views to clear the loading notice even if only metrics
-advanced.
+refreshing chats or list rows. A timing change between idle and completed
+refreshes only the affected row. A running summary takes precedence over
+the previous turn's completion flag. When the running flag changes, each
+open chat whose catalog includes the child updates its mode line.
+The event layer handles list rows and continuation actions separately.
+Finishing a cold read still notifies views to clear the loading notice even
+if only metrics advanced.
 The event layer feeds control deltas/baselines
 and follow snapshots, and merges summary facts without replacing projection
 hints. Availability can be true, explicitly unavailable or unknown.

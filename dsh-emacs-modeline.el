@@ -1214,15 +1214,14 @@ Trim ordinary edge padding but retain display-bearing spaces."
 Mode-line strings undergo `%'-sequence expansion, so a literal `%' must be
 doubled to `%%'.  Each duplicate keeps the face at the original position, so
 rendered tokens (faces on `CH99%') keep their color."
-  (save-match-data
-    (let ((start 0) pos parts)
-      (while (setq pos (string-match "%" txt start))
-        (push (substring txt start (1+ pos)) parts)
-        (push (substring txt pos (1+ pos)) parts)
-        (setq start (1+ pos)))
-      (if parts
-          (apply #'concat (nreverse (cons (substring txt start) parts)))
-        txt))))
+  (let ((start 0) pos parts)
+    (while (setq pos (string-match-p "%" txt start))
+      (push (substring txt start (1+ pos)) parts)
+      (push (substring txt pos (1+ pos)) parts)
+      (setq start (1+ pos)))
+    (if parts
+        (apply #'concat (nreverse (cons (substring txt start) parts)))
+      txt)))
 
 (defun dsh-emacs-modeline--modeinline ()
   "Return the compact stats segment for the mode line: \"(model ↑in ↓out CH%)\".

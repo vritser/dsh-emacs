@@ -1096,12 +1096,25 @@ and returns the session IDs actually rendered during the whole batch."
           (should (equal (get-text-property 1 'help-echo indicator)
                          "3 subagents, 1 running; mouse-1 to choose"))
           (should (eq (get-text-property 1 'face indicator) 'dsh-emacs-modeline-face))
-          (should (eq (get-text-property 1 'local-map indicator) dsh-emacs-subagent-map)))))))
+          (should (eq (get-text-property 1 'local-map indicator) dsh-emacs-subagent-map))))
+      (let* ((dsh-emacs--buffer-subagent
+              (dsh-protocol-subagent-address-create
+               "root" "indicator-parent" "continuable"))
+             (lineage " [root › indicator-parent · continuable]")
+             (start (length lineage))
+             (indicator (dsh-emacs-subagent-indicator)))
+        (should (equal indicator (concat lineage " Sub 3")))
+        (should-not (get-text-property (1- start) 'local-map indicator))
+        (should (eq (get-text-property start 'local-map indicator)
+                    dsh-emacs-subagent-map))
+        (should (equal (get-text-property (+ start 4) 'display indicator)
+                       '(space :relative-width 0.5)))
+        (should (equal (get-text-property (+ start 5) 'face indicator)
+                       '(:inherit dsh-emacs-modeline-face :weight bold)))))))
 
 ;; A live host, an SVG display and a running direct child pulse the child-count
-;; icon between the muted and running tints; settling stops it.  `--changed' is
-;; the wiring point every summary/projection update uses, so the test drives
-;; that instead of the timer helper directly.
+;; icon between the muted and running tints.  Drive the full chat sync to
+;; check that the whale and icon share the same activity lookup.
 (defun dsh-test-subagent-indicator-icon (indicator)
   "Return INDICATOR's icon SVG string, or nil."
   (let ((position 0) icon)
@@ -1216,15 +1229,15 @@ and returns the session IDs actually rendered during the whole batch."
                          "#0000ff")))
         ;; Connecting the chat adds the whale without restarting the pulse.
         ;; Both decisions should share one pass through the children.
-        (let ((read-activity (symbol-function 'dsh-emacs-subagent--activity))
-              seen)
+        (let ((index (symbol-function 'dsh-emacs--sessions-index))
+              (lookups 0))
           (setq dsh-emacs--event-ready t)
-          (cl-letf (((symbol-function 'dsh-emacs-subagent--activity)
-                     (lambda (id)
-                       (push id seen)
-                       (funcall read-activity id))))
+          (cl-letf (((symbol-function 'dsh-emacs--sessions-index)
+                     (lambda ()
+                       (cl-incf lookups)
+                       (funcall index))))
             (dsh-emacs-subagent--changed))
-          (should (equal (nreverse seen) '("a" "b")))
+          (should (= lookups 1))
           (should activity))
         (ert-info ((format "%s" "subagent-icon-pulse-keeps-its-phase"))
           (should (= plays 1)))
@@ -1279,6 +1292,110 @@ and returns the session IDs actually rendered during the whole batch."
         (dsh-emacs-subagent--changed)
         (ert-info ((format "%s" "settled-child-clears-modeline-activity"))
           (should-not activity))))))
+
+(ert-deftest dsh-emacs-test-subagent-projections-without-session-list ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+        (dsh-emacs--subagent-host-live t)
+        (dsh-emacs--sessions-buffer nil)
+        (dsh-emacs--sessions-by-id nil)
+        (dsh-emacs--sessions-by-id-state nil)
+        (dsh-emacs--sessions
+         (mapcar #'dsh-protocol-session--from-alist
+                 '(((sessionId . "a") (running . t))
+                   ((sessionId . "b") (running . t))
+                   ((sessionId . "c")))))
+        (repaints 0))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (setq-local dsh-emacs--buffer-session "parent"
+                  dsh-emacs--event-ready t)
+      (puthash "parent" (current-buffer) dsh-emacs--chat-buffers)
+      (cl-letf (((symbol-function 'dsh-emacs-modeline-animation-available-p)
+                 #'ignore)
+                ((symbol-function 'force-mode-line-update)
+                 (lambda (&optional _all) (cl-incf repaints))))
+        (dsh-emacs-subagent-apply
+         "parent" (list (dsh-protocol-subagent-cell--from-alist
+                         '((key . "subagentCatalog") (seq . 1)
+                           (value . [((id . "a")) ((id . "b")) ((id . "c"))])))))
+        (should (eq 'ready (plist-get (gethash "parent" dsh-emacs--subagent-catalogs)
+                                      :state)))
+        (should (= repaints 1))
+        (should dsh-emacs--modeline-subagent-active)
+        (let ((indicator (dsh-emacs-subagent-indicator)))
+          (should (string-suffix-p " 3" indicator))
+          (should (equal (get-text-property 1 'help-echo indicator)
+                         "3 subagents, 2 running; mouse-1 to choose")))
+        ;; The idle child's completion affects only its (absent) list row.
+        (dsh-emacs-subagent-apply
+         "c" (list (dsh-protocol-subagent-cell--from-alist
+                    '((key . "subagentTiming") (seq . 2)
+                      (value (lastTurnCompleted . t))))))
+        (should (equal (dsh-emacs-subagent--activity "c") "completed"))
+        (should (= repaints 1))))))
+
+(ert-deftest dsh-emacs-test-subagent-status-refreshes-only-direct-parent ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+        (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+        (dsh-emacs--subagent-host-live t)
+        (dsh-emacs--subagent-summary-request (make-hash-table :test #'equal))
+        (dsh-emacs--sessions-buffer nil)
+        (dsh-emacs--sessions-by-id nil)
+        (dsh-emacs--sessions-by-id-state nil)
+        (dsh-emacs--sessions
+         (mapcar #'dsh-protocol-session--from-alist
+                 '(((sessionId . "a")) ((sessionId . "b"))
+                   ((sessionId . "other")))))
+        repaints inputs)
+    (dsh-emacs-subagent-apply
+     "parent" (list (dsh-protocol-subagent-cell--from-alist
+                     '((key . "subagentCatalog") (seq . 1)
+                       (value . [((id . "a")) ((id . "b"))])))))
+    (with-temp-buffer
+      (setq-local dsh-emacs--buffer-session "a"
+                  dsh-emacs--buffer-subagent
+                  (dsh-protocol-subagent-address-create "parent" "a" "one-shot"))
+      (puthash "a" (current-buffer) dsh-emacs--chat-buffers)
+      (with-temp-buffer
+        (setq-local dsh-emacs--buffer-session "parent"
+                    dsh-emacs--event-ready t)
+        (puthash "parent" (current-buffer) dsh-emacs--chat-buffers)
+        (cl-letf (((symbol-function 'dsh-emacs-modeline-animation-available-p)
+                   #'ignore)
+                  ((symbol-function 'dsh-emacs--subagent-input-update)
+                   (lambda () (push dsh-emacs--buffer-session inputs)))
+                  ((symbol-function 'force-mode-line-update)
+                   (lambda (&optional all)
+                     (push (if all 'all dsh-emacs--buffer-session) repaints))))
+          (dsh-emacs-events--host-session-status "other" t)
+          (should-not repaints)
+          ;; The tooltip needs a refresh even if the whale remains active.
+          (pcase-dolist (`(,id ,running ,count)
+                         '(("a" t 1) ("b" t 2) ("a" nil 1) ("b" nil 0)))
+            (dsh-emacs-events--host-session-status id running)
+            (should (equal repaints '("parent")))
+            (setq repaints nil)
+            (should (eq dsh-emacs--modeline-subagent-active (> count 0)))
+            (should (eq (gethash id dsh-emacs--subagent-summary-request) 'status))
+            (should (equal (get-text-property
+                            1 'help-echo (dsh-emacs-subagent-indicator))
+                           (format "2 subagents, %d running; mouse-1 to choose"
+                                   count))))
+          ;; Completion changes the child row, but the running count is
+          ;; still zero and the input policy is unchanged.
+          (dsh-emacs-subagent-apply
+           "a" (list (dsh-protocol-subagent-cell--from-alist
+                      '((key . "subagentTiming") (seq . 1)
+                        (value (lastTurnCompleted . t))))))
+          (should (equal (dsh-emacs-subagent--activity "a") "completed"))
+          (should-not repaints)
+          (should-not inputs)
+          ;; Replacing a summary can change input availability.
+          (dsh-emacs-subagent-summary-changed "parent")
+          (should (equal inputs '("a"))))))))
 
 (ert-deftest dsh-emacs-test-subagent-whale-activity-follows-chat-lifecycle ()
   :tags '(dsh-unit)
@@ -1347,6 +1464,7 @@ and returns the session IDs actually rendered during the whole batch."
         (dsh-emacs-subagent--icon-cache nil)
         (dsh-emacs-subagent--nerd-icon-cache nil)
         (create-count 0)
+        (accent-reads 0)
         (svg nil))
     (puthash "cache-parent"
              (list :cells (list (cons 'catalog
@@ -1360,7 +1478,7 @@ and returns the session IDs actually rendered during the whole batch."
                 ((symbol-function 'face-foreground)
                  (lambda (face &optional _frame _inherit)
                    (pcase face
-                     ('dsh-emacs-status-running-face "blue")
+                     ('dsh-emacs-status-running-face (cl-incf accent-reads) "blue")
                      (_ "red"))))
                 ((symbol-function 'color-values)
                  (lambda (color &optional _frame)
@@ -1378,6 +1496,7 @@ and returns the session IDs actually rendered during the whole batch."
                           (dsh-emacs-subagent-indicator))
                          "   1")))
         (ert-info ((format "%s" "subagent-static-icon-cached-per-tint"))
+          (should (zerop accent-reads))
           (should (= create-count 1))
           (should (string-match-p "stroke=\"#ff0000\"" svg)))))
     ;; A graphical frame without SVG uses the Nerd Font glyph path, which

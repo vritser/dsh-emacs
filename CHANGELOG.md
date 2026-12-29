@@ -23,6 +23,12 @@ minor) and stay undated until the release is cut.
   stay on one list line.
   (rationale: [postmortem/243](postmortem/243-live-session-rows.md))
 
+- **Limit mode-line redraws when subagents start or stop.** The direct
+  parent updates its activity and running count without refreshing other
+  windows or rebuilding child input areas. Moving through a conversation
+  also allocates less memory for its subagent indicator.
+  (rationale: [postmortem/244](postmortem/244-subagent-redisplay.md))
+
 ## 0.9.1 - 2026-12-28
 
 ### Breaking Changes

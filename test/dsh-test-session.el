@@ -2773,9 +2773,12 @@ span balanced and failures were reported."
               (dsh-emacs-events--host-session-activity "t-0" 40000)
               (should (= 1 renders))
               (should (timerp dsh-emacs-events--host-repaint-timer))
-              ;; Let the trailing timer fire by itself; it paints once and
-              ;; clears the pending state.
-              (sit-for 0.12)
+              ;; Wait for the real timer to clear its pending state.  A
+              ;; single sit-for can return before Emacs dispatches it.
+              (let ((deadline (+ (float-time) 1)))
+                (while (and dsh-emacs-events--host-repaint-timer
+                            (< (float-time) deadline))
+                  (accept-process-output nil 0.01)))
               (ert-info ((format "%s: renders=%d" "timer-repaint-fires-once" renders))
                 (should (= 2 renders))
                 (should-not dsh-emacs-events--host-repaint-timer)

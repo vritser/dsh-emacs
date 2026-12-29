@@ -119,10 +119,11 @@ only when affected, or when NOTIFY marks a completed cold read."
     (puthash id state dsh-emacs--subagent-catalogs)
     (cond
      (notify (dsh-emacs-subagent--changed))
-     ((or identity-changed
-          (and old-activity
-               (not (equal old-activity (dsh-emacs-subagent--activity id)))))
-      (dsh-emacs-subagent--changed id)))
+     (identity-changed (dsh-emacs-subagent--changed id))
+     ((and old-activity
+           (not (equal old-activity (dsh-emacs-subagent--activity id))))
+      ;; The chat mode line only counts running children.
+      (dsh-emacs-subagent--changed id 'row-only)))
     (or changed notify)))
 
 (defun dsh-emacs-subagent-refresh (&optional id)
@@ -170,7 +171,7 @@ STATUS-ONLY means only the running flag changed, not Agent availability."
     (unless (and status-only (gethash id changes))
       (puthash id (if status-only 'status 'replaced) changes)))
   ;; The session event already owns the list repaint.
-  (dsh-emacs-subagent--sync-chats))
+  (dsh-emacs-subagent--sync-chats (and status-only id)))
 
 (defun dsh-emacs-subagent--refresh-summaries ()
   "Refresh parent availability while the core stream is connected."
@@ -284,27 +285,35 @@ unaddressed chat counts when its cached row reports origin `subagent'."
            (user-error "One-shot subagents cannot be interrupted")))
         (_ (user-error "This command is unavailable in a subagent conversation"))))))
 
-(defun dsh-emacs-subagent--sync-chats ()
-  "Update open child composers and mode lines after state changes."
+(defun dsh-emacs-subagent--sync-chats (&optional status-id)
+  "Update open child composers and chat mode lines after state changes.
+When only STATUS-ID's running flag changed, just update the mode line
+of a chat whose direct children include STATUS-ID.  Input availability
+depends on the root Agent and the child mode, not the running flag."
   (when (boundp 'dsh-emacs--chat-buffers)
     (maphash
-     (lambda (_id buffer)
-       (when (buffer-live-p buffer)
+     (lambda (id buffer)
+       (when (and (buffer-live-p buffer)
+                  (or (not status-id)
+                      (cl-find status-id (dsh-emacs-subagent--value id 'catalog)
+                               :test #'equal :key #'dsh-protocol-subagent-entry-id)))
          (with-current-buffer buffer
+           ;; Synchronizing activity already requests a buffer-local repaint.
            (dsh-emacs-subagent--sync-animation)
-           (when (bound-and-true-p dsh-emacs--buffer-subagent)
+           (when (and (not status-id) (bound-and-true-p dsh-emacs--buffer-subagent))
              (let ((identity (dsh-emacs-subagent--value
                               dsh-emacs--buffer-session 'identity)))
                (when identity
                  (setf (dsh-protocol-subagent-address-mode dsh-emacs--buffer-subagent)
                        (dsh-protocol-subagent-identity-mode identity))))
              (dsh-emacs--subagent-input-update)))))
-     dsh-emacs--chat-buffers))
-  (force-mode-line-update t))
+     dsh-emacs--chat-buffers)))
 
-(defun dsh-emacs-subagent--changed (&optional id)
-  "Refresh chats and the session list, limiting list updates to ID if given."
-  (dsh-emacs-subagent--sync-chats)
+(defun dsh-emacs-subagent--changed (&optional id row-only)
+  "Refresh chats and the session list, limiting list updates to ID if given.
+Skip chat updates for a ROW-ONLY change from idle to completed or back."
+  (unless row-only
+    (dsh-emacs-subagent--sync-chats))
   (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
               (buffer (get-buffer name)))
     (with-current-buffer buffer
@@ -326,11 +335,12 @@ unaddressed chat counts when its cached row reports origin `subagent'."
           (t "unknown"))))
 
 (defun dsh-emacs-subagent--running-count (catalog)
-  "Count running children in CATALOG."
-  (cl-loop for entry in catalog
-           count (equal (dsh-emacs-subagent--activity
-                         (dsh-protocol-subagent-entry-id entry))
-                        "running")))
+  "Count running children in CATALOG from the live summary index.
+Timing only distinguishes non-running states in the session list."
+  (cl-loop with index = (dsh-emacs--sessions-index)
+           for entry in catalog
+           for session = (gethash (dsh-protocol-subagent-entry-id entry) index)
+           count (and session (dsh-protocol-session-running session))))
 
 ;;; ---------------------------------------------------------------------------
 ;;; Running-icon pulse
@@ -703,53 +713,53 @@ least one direct child is running; nil renders the idle tint.  The mode-line
 animation backend supplies PHASE from the elapsed clip time."
   (let* ((id dsh-emacs--buffer-session)
          (catalog (and id (dsh-emacs-subagent--value id 'catalog)))
-         (address (bound-and-true-p dsh-emacs--buffer-subagent)))
-    (concat
-     (when address
-       (format " [%s › %s]"
-               (or (dsh-emacs--chat-title (dsh-protocol-subagent-address-parent address))
-                   (dsh-protocol-subagent-address-parent address))
-               (format "%s · %s" (dsh-emacs-subagent-label address)
-                       (dsh-protocol-subagent-address-mode address))))
-     (when catalog
-       (let* ((running (dsh-emacs-subagent--running-count catalog))
-              (svg (dsh-emacs-subagent--icon-animation-p))
-              (base (and svg (dsh-emacs-subagent--face-color
-                              'dsh-emacs-modeline-face)))
-              (accent (and base (dsh-emacs-subagent--face-color
-                                 'dsh-emacs-status-running-face)))
-              (pulse (and accent phase dsh-emacs--subagent-host-live
-                          (> running 0)))
-              (frame (and pulse
-                          (% (floor (* phase dsh-emacs-subagent--icon-frame-count))
-                             dsh-emacs-subagent--icon-frame-count)))
-              (tint (and frame
-                         (dsh-emacs-subagent--pulse-tint
-                          base accent
-                          (/ (float frame)
-                             dsh-emacs-subagent--icon-frame-count))))
-              (label
-               (or
-                (when base
-                  (if frame
-                      (aref (dsh-emacs-subagent--icon-images base accent)
-                            frame)
-                    (dsh-emacs-subagent--cached-icon-image base)))
-                (dsh-emacs-subagent--nerd-icon-label)
-                "Sub")))
-         (propertize (concat
-                      (propertize (concat " " label)
-                                  'face 'dsh-emacs-modeline-face)
-                      (propertize " " 'display '(space :relative-width 0.5))
-                      (propertize (number-to-string (length catalog))
-                                  'face (if tint
-                                            (list :inherit 'dsh-emacs-modeline-face
-                                                  :foreground tint :weight 'bold)
-                                          '(:inherit dsh-emacs-modeline-face
-                                            :weight bold))))
-                     'local-map dsh-emacs-subagent-map 'mouse-face 'mode-line-highlight
-                     'help-echo (format "%d subagents, %d running; mouse-1 to choose"
-                                        (length catalog) running)))))))
+         (address (bound-and-true-p dsh-emacs--buffer-subagent))
+         (lineage
+          (if (not address) ""
+            (let ((parent (dsh-protocol-subagent-address-parent address)))
+              (format " [%s › %s · %s]" (or (dsh-emacs--chat-title parent) parent)
+                      (dsh-emacs-subagent-label address)
+                      (dsh-protocol-subagent-address-mode address))))))
+    (if (not catalog) lineage
+      (let* ((total (length catalog))
+             (running (dsh-emacs-subagent--running-count catalog))
+             (base (and (dsh-emacs-subagent--icon-animation-p)
+                        (dsh-emacs-subagent--face-color 'dsh-emacs-modeline-face)))
+             (accent (and phase base dsh-emacs--subagent-host-live (> running 0)
+                          (dsh-emacs-subagent--face-color
+                           'dsh-emacs-status-running-face)))
+             (frame (and accent
+                         (% (floor (* phase dsh-emacs-subagent--icon-frame-count))
+                            dsh-emacs-subagent--icon-frame-count)))
+             (tint (and frame
+                        (dsh-emacs-subagent--pulse-tint
+                         base accent
+                         (/ (float frame) dsh-emacs-subagent--icon-frame-count))))
+             (label (cond
+                     (frame (aref (dsh-emacs-subagent--icon-images base accent)
+                                  frame))
+                     (base (dsh-emacs-subagent--cached-icon-image base))
+                     (t (or (dsh-emacs-subagent--nerd-icon-label) "Sub"))))
+             ;; Build one string per redraw.  Keep the lineage outside the
+             ;; clickable region and preserve the icon's display property.
+             (text (concat lineage " " label " " (number-to-string total)))
+             (start (length lineage))
+             (gap (+ start 1 (length label))))
+        (put-text-property start gap 'face 'dsh-emacs-modeline-face text)
+        (put-text-property gap (1+ gap) 'display '(space :relative-width 0.5) text)
+        (put-text-property
+         (1+ gap) (length text) 'face
+         (if tint
+             (list :inherit 'dsh-emacs-modeline-face :foreground tint :weight 'bold)
+           '(:inherit dsh-emacs-modeline-face :weight bold))
+         text)
+        (add-text-properties
+         start (length text)
+         (list 'local-map dsh-emacs-subagent-map 'mouse-face 'mode-line-highlight
+               'help-echo (format "%d subagents, %d running; mouse-1 to choose"
+                                  total running))
+         text)
+        text))))
 
 (defun dsh-emacs-subagent--disconnect ()
   "Drop all projections, catalogs and pending summary identities."

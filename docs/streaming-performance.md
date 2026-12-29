@@ -117,6 +117,54 @@ fewer roots to keep the list at 607 lines. Hidden usage and elapsed-time
 updates stayed at zero visits. The replay compared text and properties
 against a cold full render and checked command targets and focus.
 
+### Chat redisplay
+
+At `cac6441` a hidden list already skipped row updates. To isolate
+[mode-line redraws](../postmortem/244-subagent-redisplay.md), a graphical
+Emacs 31.1.50 on macOS alternated the old and new functions in the same
+frame. Both versions used interpreted sources, Doom Modeline, global
+current-line highlighting and no Motion Line. The parent had 11 direct
+children and 480 lines of mixed Chinese and English. Its window was 87
+columns wide. The second window showed either an unrelated text buffer
+or the expanded session list.
+
+Each run moved down 36 visual rows and back up 36 with the chat's keys.
+The probe checked focus, window bounds and the final point and modification
+tick. It measured event handling, the key and synchronous `redisplay`
+separately. Checking the cached window bounds matters here.
+`pos-visible-in-window-p` itself triggered extra mode-line evaluations
+in a preliminary run. Status cases alternated one child's running flag
+before every key with list coalescing disabled, a stress test.
+
+| Workload | CPU per 72 steps (ms) | Cons cells during redisplay | GC count | Step P95 (ms) |
+|---|---:|---:|---:|---:|
+| Child running, no status traffic | 361 → 356 | 247,501 → 189,898 | 4 → 3 | 25.69 → 25.88 |
+| Child starts and stops, list hidden | 503 → 427 | 467,835 → 295,469 | 9 → 7 | 25.08 → 24.33 |
+| Child starts and stops, list displayed | 729 → 714 | 497,413 → 439,728 | 12 → 11 | 28.69 → 26.67 |
+
+Medians cover six pairs in order AB, BA, BA, AB, AB, BA. P95 pools all
+432 wall-clock samples per version and workload. With status traffic and
+the list hidden, the other window's mode line went from 72 evaluations to
+zero. The biggest reductions were in allocation and unnecessary redraws.
+Wall-clock times varied substantially, including in separate fresh
+processes. The results do not establish a consistent improvement in tail
+latency. They exclude network traffic and physical screen presentation.
+
+To isolate current-line highlighting with the stock global mode enabled,
+evaluate this in an existing chat with `M-:` and repeat the same movement.
+This temporarily disables the global mode's overlay in this buffer alone.
+
+```elisp
+(progn (setq-local global-hl-line-mode nil) (global-hl-line-unhighlight))
+```
+
+Restore the inherited setting with
+`M-: (kill-local-variable 'global-hl-line-mode)`. In four additional runs
+of the new code without status traffic, this buffer-local test lowered
+the median step from 2.93 to 0.79 ms and median CPU per 72 steps from
+289 to 167 ms. Both cases scrolled the window 21 times. Fonts, wrapping
+and theme can change this result.
+
 ### Motion Line GUI replay
 
 Use a graphical Emacs with GIF support. Supply the directory containing
