@@ -114,5 +114,23 @@
           (should (null (plist-get report :property-calls)))
           (should (not (plist-get report :modified))))))))
 
+(ert-deftest dsh-emacs-test-render-report-incremental-title ()
+  :tags '(dsh-unit)
+  (let* ((dsh-emacs-session-recents-limit 15)
+         report
+         (incremental
+          (dsh-render-report-scenario
+           'session-title-row
+           (lambda (run)
+             (setq report (dsh-render-report-measure run))
+             (buffer-string))))
+         (full (dsh-render-report-scenario
+                'session-title (lambda (run) (funcall run) (buffer-string)))))
+    (should (= (plist-get report :renders) 0))
+    (should (= (plist-get report :session-rows) 1))
+    (should (= (plist-get report :session-row-builds) 1))
+    (should (= (plist-get report :generated-lines) 1))
+    (should (dsh-test-equal-text-p incremental full))))
+
 (provide 'dsh-test-render-report)
 ;;; dsh-test-render-report.el ends here

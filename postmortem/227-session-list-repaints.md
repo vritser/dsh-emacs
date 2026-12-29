@@ -1,5 +1,8 @@
 # 227 — Repaint the session list on request
 
+_Superseded by [242](242-hidden-session-list.md) for hidden lists._
+_Superseded by [243](243-live-session-rows.md) for displayed row updates._
+
 ## Background
 
 At `bf92d47`, every control projection triggered a full session list

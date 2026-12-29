@@ -12,6 +12,14 @@
 (add-to-list 'load-path dsh-emacs-test-root)
 (require 'dsh-emacs)
 
+(defmacro dsh-test--with-displayed-buffer (&rest body)
+  "Run BODY in a temporary buffer displayed by the selected window."
+  (declare (indent 0) (debug t))
+  `(save-window-excursion
+     (with-temp-buffer
+       (set-window-buffer (selected-window) (current-buffer))
+       ,@body)))
+
 (defun dsh-test--event-process (&rest args)
   "Create a pipe with ARGS carrying the current event transport owner."
   (let ((process (apply #'make-pipe-process args)))

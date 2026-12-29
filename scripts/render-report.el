@@ -56,6 +56,7 @@ Nested measurements are rejected."
           (add-hook 'after-change-functions after-change nil t)
           (dolist (symbol '(dsh-emacs-ui--render-fragment
                             dsh-emacs-session--render
+                            dsh-emacs-session--refresh-row
                             dsh-emacs-session--render-session
                             dsh-emacs-session--pad-right
                             dsh-emacs-session--update-rows
@@ -78,6 +79,11 @@ Nested measurements are rejected."
                        ('dsh-emacs-session--render
                         (when (eq (current-buffer) target)
                           (cl-incf renders)
+                          (setq session-start (float-time)))
+                        (apply original args))
+                       ('dsh-emacs-session--refresh-row
+                        ;; The scratch buffer builds one source per occurrence.
+                        (when (eq (car args) target)
                           (setq session-start (float-time)))
                         (apply original args))
                        ('dsh-emacs-session--render-session
@@ -146,12 +152,14 @@ Nested measurements are rejected."
   "Run one fresh synthetic SCENARIO through MEASURE, a function of a thunk.
 Setup is excluded.  No server is contacted and no live chat is modified."
   (with-temp-buffer
-    (if (eq scenario 'session-title)
+    (if (memq scenario '(session-title session-title-row))
         (let ((dsh-emacs--sessions
                (cl-loop for i below 540 collect
                         (dsh-protocol-session--from-alist
                          `((sessionId . ,(format "report-%d" i))
                            (projections (values (title . "Title A")))))))
+              (dsh-emacs--sessions-by-id nil)
+              (dsh-emacs--sessions-by-id-state nil)
               (dsh-emacs--workspaces nil)
               (dsh-emacs--archived-sessions nil)
               (dsh-emacs--current-session nil)
@@ -161,7 +169,12 @@ Setup is excluded.  No server is contacted and no live chat is modified."
                   (dsh-protocol-session--from-alist
                    '((sessionId . "report-0")
                      (projections (values (title . "Title B"))))))
-          (funcall measure #'dsh-emacs-session--render))
+          ;; Directory replacement normally updates its index immediately.
+          (dsh-emacs--sessions-index)
+          (funcall measure
+                   (if (eq scenario 'session-title-row)
+                       (lambda () (dsh-emacs-session--refresh-rows '("report-0")))
+                     #'dsh-emacs-session--render)))
       (let* ((model (dsh-emacs-ui-make-fragment
                      :namespace-id "report" :block-id "card" :style 'minimal
                      :label-left "Title A"
@@ -192,8 +205,8 @@ GC is forced before each timed update and otherwise included in its time.
 Fixtures are rebuilt and warmed separately for every sample."
   (princ (format "Emacs %s; %s; interpreted batch sources\n"
                  emacs-version system-type))
-  (dolist (scenario '(session-title fragment-title fragment-warm
-                     fragment-after-stream fragment-rewarmed))
+  (dolist (scenario '(session-title session-title-row fragment-title
+                     fragment-warm fragment-after-stream fragment-rewarmed))
     (let* ((report (dsh-render-report-scenario
                     scenario #'dsh-render-report-measure))
            (calls (plist-get report :property-calls))

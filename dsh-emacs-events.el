@@ -108,7 +108,9 @@ generation and a new clientId.")
   "Frames (in arrival order) received while a refresh was in flight.")
 
 (defvar dsh-emacs-events--defer-host-repaint nil
-  "Non-nil while batching host updates, becoming `requested' on a list change.")
+  "Batch state for session-list updates, nil outside a batch.
+Start a projection at `collect', accumulate affected session IDs, or
+use t when the batch requires a full repaint.")
 
 (defconst dsh-emacs-events--host-repaint-interval 0.05
   "Seconds grouped activity/status repaints are coalesced into one paint.
@@ -120,6 +122,9 @@ this window after it finishes collapse into one trailing timer repaint.")
 
 (defvar dsh-emacs-events--host-repaint-pending-buffer nil
   "Session-list buffer awaiting a coalesced trailing repaint, or nil.")
+
+(defvar dsh-emacs-events--host-repaint-pending-ids nil
+  "Session IDs to repaint when the pending timer fires, nil for a full list.")
 
 (defvar dsh-emacs-events--host-repaint-last nil
   "Time the last coalescible repaint finished, or nil when reset.")
@@ -166,7 +171,8 @@ this window after it finishes collapse into one trailing timer repaint.")
 (declare-function dsh-emacs--chat-buffer-sync "dsh-emacs" (session-id))
 (declare-function dsh-emacs--chat-buffer-model-sync "dsh-emacs"
                   (session-id buf &optional selection))
-(declare-function dsh-emacs-session--render "dsh-emacs-session" ())
+(declare-function dsh-emacs-session--render "dsh-emacs-session" (&optional window))
+(declare-function dsh-emacs-session--refresh-rows "dsh-emacs-session" (ids))
 (declare-function dsh-emacs-modeline-set-context-snapshot "dsh-emacs-modeline" (pressure window))
 (declare-function dsh-emacs-modeline-set-permission "dsh-emacs-modeline" (permission))
 (declare-function dsh-emacs-queue-apply "dsh-emacs-queue" (chat process items))
@@ -362,10 +368,13 @@ NEXT is the byte offset following this frame; INPUT is never copied as a tail."
     ;; `projections.values.title' (dsh web convention); a real title also
     ;; clears the placeholder `blank' flag, or `display-title' would keep
     ;; showing "New Session" on top of it.
-    (when-let* ((item (dsh-emacs--chat-session-item session-id)))
-      (setf (dsh-protocol-session-title-value item) title)
-      (setf (dsh-protocol-session-blank item) nil))
-    (dsh-emacs-events--host-repaint)
+    (let* ((item (dsh-emacs--chat-session-item session-id))
+           (blank (and item (dsh-protocol-session-blank item))))
+      (when item
+        (setf (dsh-protocol-session-title-value item) title
+              (dsh-protocol-session-blank item) nil))
+      ;; A first title can reveal a previously hidden row and change Recents.
+      (dsh-emacs-events--host-repaint nil (unless blank (list session-id))))
     ;; The live chat buffer of that session (if any) renames immediately;
     ;; `dsh-emacs--chat-buffer-sync' also refreshes default-directory.
     (when (and (hash-table-p dsh-emacs--chat-buffers)
@@ -383,7 +392,7 @@ can replay it after installing its older snapshot."
       (dsh-emacs--chat-buffer-model-sync session-id chat selection))
     (dsh-emacs-events--host-frame-record
      (list :apply-model-selection session-id selection))
-    (dsh-emacs-events--host-repaint)))
+    (dsh-emacs-events--host-repaint nil (list session-id))))
 
 (defun dsh-emacs--events-apply-context-projection (session-id value)
   "Update SESSION-ID's mode-line ctx% from context projection VALUE.
@@ -1625,53 +1634,75 @@ A loaded directory can be empty, including after its last removal."
     (cancel-timer dsh-emacs-events--host-repaint-timer))
   (setq dsh-emacs-events--host-repaint-timer nil
         dsh-emacs-events--host-repaint-pending-buffer nil
+        dsh-emacs-events--host-repaint-pending-ids nil
         dsh-emacs-events--host-repaint-last nil))
 
 (defun dsh-emacs-events--host-repaint-flush ()
   "Paint the buffer waiting for a coalesced session-list repaint.
 Also the trailing timer callback.  A killed or replaced list buffer is
 dropped without rendering, leaving no pending state behind."
-  (let ((buffer dsh-emacs-events--host-repaint-pending-buffer))
+  (let ((buffer dsh-emacs-events--host-repaint-pending-buffer)
+        (ids dsh-emacs-events--host-repaint-pending-ids))
     (dsh-emacs-events--host-repaint-cancel)
-    (when (buffer-live-p buffer)
-      (with-current-buffer buffer
-        (when (dsh-emacs-events--host-repaint-eligible-p)
-          (dsh-emacs-session--render)
-          ;; A new burst arriving right after this paint still coalesces
-          ;; against its completion time, even when the paint was slow.
-          (setq dsh-emacs-events--host-repaint-last (float-time)))))))
+    ;; Recheck visibility.  Clearing the previous timestamp above makes
+    ;; this the leading paint of a new window if the list is still shown.
+    (when (and (buffer-live-p buffer)
+               (bound-and-true-p dsh-emacs--sessions-buffer)
+               (eq buffer (get-buffer dsh-emacs--sessions-buffer)))
+      (dsh-emacs-events--host-repaint t ids))))
 
-(cl-defun dsh-emacs-events--host-repaint (&optional coalesce)
-  "Repaint the session list buffer, if it is live.
+(cl-defun dsh-emacs-events--host-repaint (&optional coalesce ids)
+  "Repaint a displayed session list or defer until the buffer is shown.
+IDS lists affected sessions.  Nil requests a full list, which takes
+precedence over individual rows when batching or coalescing updates.
 Wait for the first directory before painting workspace-only frames.
 A loaded directory can be empty, including after its last removal.
 COALESCE non-nil marks a low-priority repaint (session status/activity):
 the first paint in a quiet period is immediate, while later requests
 within `dsh-emacs-events--host-repaint-interval' after it finishes collapse
-into one trailing timer repaint.  Without COALESCE the buffer repaints
-immediately and any pending coalesced repaint is superseded."
+into one trailing timer repaint.  Without COALESCE a displayed list
+repaints immediately and supersedes any pending coalesced repaint."
   (when dsh-emacs-events--defer-host-repaint
-    (setq dsh-emacs-events--defer-host-repaint 'requested)
+    (setq dsh-emacs-events--defer-host-repaint
+          (cond
+           ((or (eq dsh-emacs-events--defer-host-repaint t) (null ids)) t)
+           ((eq dsh-emacs-events--defer-host-repaint 'collect) ids)
+           (t (cl-union ids dsh-emacs-events--defer-host-repaint :test #'equal))))
     (cl-return-from dsh-emacs-events--host-repaint nil))
   (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
               (buffer (get-buffer name))
               ((buffer-live-p buffer)))
     (with-current-buffer buffer
       (when (dsh-emacs-events--host-repaint-eligible-p)
-        (if (and coalesce
-                 dsh-emacs-events--host-repaint-last
-                 (< (- (float-time) dsh-emacs-events--host-repaint-last)
-                    dsh-emacs-events--host-repaint-interval))
-            (progn
-              (setq dsh-emacs-events--host-repaint-pending-buffer buffer)
-              (unless (timerp dsh-emacs-events--host-repaint-timer)
-                (setq dsh-emacs-events--host-repaint-timer
-                      (run-at-time dsh-emacs-events--host-repaint-interval nil
-                                   #'dsh-emacs-events--host-repaint-flush))))
+        ;; An immediate request must include the rows of the timer it cancels.
+        (when (eq buffer dsh-emacs-events--host-repaint-pending-buffer)
+          (setq ids (and ids dsh-emacs-events--host-repaint-pending-ids
+                         (cl-union ids dsh-emacs-events--host-repaint-pending-ids
+                                   :test #'equal))))
+        (cond
+         ((not (get-buffer-window buffer t))
           (dsh-emacs-events--host-repaint-cancel)
-          (dsh-emacs-session--render)
+          ;; The local hooks themselves mark a pending paint.  A plain
+          ;; buffer switch can skip the list command, and queued input
+          ;; can reach a row command before redisplay.
+          (add-hook 'pre-redisplay-functions #'dsh-emacs-session--render nil t)
+          (add-hook 'pre-command-hook #'dsh-emacs-session--render t t))
+         ((and coalesce dsh-emacs-events--host-repaint-last
+               (< (- (float-time) dsh-emacs-events--host-repaint-last)
+                  dsh-emacs-events--host-repaint-interval))
+          (setq dsh-emacs-events--host-repaint-pending-buffer buffer
+                dsh-emacs-events--host-repaint-pending-ids ids)
+          (unless (timerp dsh-emacs-events--host-repaint-timer)
+            (setq dsh-emacs-events--host-repaint-timer
+                  (run-at-time dsh-emacs-events--host-repaint-interval nil
+                               #'dsh-emacs-events--host-repaint-flush))))
+         (t
+          (dsh-emacs-events--host-repaint-cancel)
+          (if ids
+              (dsh-emacs-session--refresh-rows ids)
+            (dsh-emacs-session--render))
           (when coalesce
-            (setq dsh-emacs-events--host-repaint-last (float-time))))))))
+            (setq dsh-emacs-events--host-repaint-last (float-time)))))))))
 
 (defun dsh-emacs-events--host-frame-record (frame)
   "Record FRAME while a list refresh is in flight (best-effort).
@@ -1785,15 +1816,15 @@ the cached workspace (including its `session-ids') is replaced wholesale."
   (setq dsh-emacs--archived-sessions
         (dsh-emacs--normalize-archived archived-ids)))
 
-(defun dsh-emacs-events--host-summary-changed (session-id change &optional coalesce)
+(defun dsh-emacs-events--host-summary-changed (session-id change &optional ids)
   "Refresh commands and views after a summary CHANGE for SESSION-ID.
-With COALESCE non-nil the list repaint may fold into a pending burst."
+IDS limits a status repaint to the affected rows."
   (dsh-emacs-subagent-summary-changed session-id (eq change 'status))
   (when-let* ((chat (dsh-emacs-events--chat-buffer session-id))
               ((buffer-live-p chat)))
     (with-current-buffer chat
       (dsh-emacs--refresh-continuation (and (eq change 'removed) :reset))))
-  (dsh-emacs-events--host-repaint coalesce))
+  (dsh-emacs-events--host-repaint (eq change 'status) ids))
 
 (defun dsh-emacs-events--host-session-added (summary)
   "Merge live facts from SUMMARY without replacing newer projection cells."
@@ -1824,10 +1855,21 @@ With COALESCE non-nil the list repaint may fold into a pending burst."
 
 (defun dsh-emacs-events--host-session-status (session-id running)
   "Set cached SESSION-ID's decoded RUNNING flag; repaint the list."
-  (let ((item (dsh-emacs--chat-session-item session-id)))
+  (let ((item (dsh-emacs--chat-session-item session-id))
+        (ids (list session-id)))
     (when item
-      (setf (dsh-protocol-session-running item) running)))
-  (dsh-emacs-events--host-summary-changed session-id 'status t))
+      (setf (dsh-protocol-session-running item) running)
+      ;; A collapsed top-level row also shows direct child activity.
+      ;; Hidden lists and baseline replays will repaint in full.
+      (when-let* (((equal (dsh-protocol-session-origin item) "subagent"))
+                  (dsh-emacs--subagent-host-live)
+                  ((not (eq dsh-emacs-events--defer-host-repaint t)))
+                  (name (bound-and-true-p dsh-emacs--sessions-buffer))
+                  ((get-buffer-window name t))
+                  (parent (or (dsh-protocol-session-parent-session-id item)
+                              (car (dsh-emacs-subagent--catalog-owner session-id)))))
+        (push parent ids)))
+    (dsh-emacs-events--host-summary-changed session-id 'status ids)))
 
 (defvar dsh-emacs-events--readings nil
   "Current Host reading records by session id, nil until a baseline arrives.")
@@ -1855,12 +1897,15 @@ With COALESCE non-nil the list repaint may fold into a pending burst."
           (dolist (record records)
             (puthash (dsh-protocol-reading-id record) record
                      dsh-emacs-events--readings))
-          (dsh-emacs--schedule-reading)))
+          (dsh-emacs--schedule-reading))
+        (dsh-emacs-events--host-repaint
+         nil (and (eq kind 'changed)
+                  (mapcar #'dsh-protocol-reading-id records))))
     ;; An unavailable optional stream must not take the core down with it.
     (dsh-emacs-events--reset-readings)
     (message "Session reading reminders unavailable: %s"
-             (dsh-emacs-rpc-error-text (dsh-protocol-mux-frame-error frame))))
-  (dsh-emacs-events--host-repaint))
+             (dsh-emacs-rpc-error-text (dsh-protocol-mux-frame-error frame)))
+    (dsh-emacs-events--host-repaint)))
 
 (defun dsh-emacs-events--host-dispatch (process json)
   "Route one decoded `/api/remote.mux' message from PROCESS.
@@ -1938,11 +1983,13 @@ retires a pending waterfall by `eventId'."
       ("projection"
        ;; Only list consumers request a paint.  A chat-only update must
        ;; also leave any pending activity repaint on its original timer.
-       (when (let ((dsh-emacs-events--defer-host-repaint t))
-               (dolist (projection value)
-                 (dsh-emacs-events--host-apply-projection process projection))
-               (eq dsh-emacs-events--defer-host-repaint 'requested))
-         (dsh-emacs-events--host-repaint)))
+       (pcase (let ((dsh-emacs-events--defer-host-repaint 'collect))
+                (dolist (projection value)
+                  (dsh-emacs-events--host-apply-projection process projection))
+                dsh-emacs-events--defer-host-repaint)
+         ('collect nil)
+         ('t (dsh-emacs-events--host-repaint))
+         (ids (dsh-emacs-events--host-repaint nil ids))))
       ("upsert"
        (when value
          (dsh-emacs-events--host-upsert-workspace value)
@@ -2176,14 +2223,17 @@ mode-line state."
           (dsh-emacs-composer-set-goal goal))))))
 
 (defun dsh-emacs-events--host-session-activity (session-id updated-at)
-  "Advance SESSION-ID's cached activity time to UPDATED-AT and repaint.
+  "Advance SESSION-ID's cached activity time to UPDATED-AT and repaint roots.
 Ignore older or repeated timestamps, including refresh replay over a newer
 snapshot.  UPDATED-AT is the host's timestamp in milliseconds."
   (let ((item (dsh-emacs--chat-session-item session-id)))
     (when (and item (> updated-at (or (dsh-protocol-session-updated-at item) 0)))
       (setf (dsh-protocol-session-updated-at item) updated-at)
       (dsh-emacs--sessions-promote item)
-      (dsh-emacs-events--host-repaint t))))
+      ;; Only top-level rows are sorted by time.  Children follow their
+      ;; catalog order and display activity in place of a timestamp.
+      (unless (member (dsh-protocol-session-origin item) '("subagent" "side"))
+        (dsh-emacs-events--host-repaint t)))))
 
 (defun dsh-emacs-events--host-schedule-reconnect ()
   "Schedule one core reconnect while a list or chat still needs it.

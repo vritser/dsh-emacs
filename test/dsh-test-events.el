@@ -6,7 +6,7 @@
 
 (ert-deftest dsh-emacs-test-events-projection-paints-only-changed-list-rows ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (setq major-mode 'dsh-emacs-session-mode)
     (let* ((dsh-emacs--sessions-buffer (buffer-name))
            (dsh-emacs--sessions

@@ -18,7 +18,7 @@
 (declare-function dsh-emacs-events-host-restore "dsh-emacs-events" ())
 (declare-function dsh-emacs--composer-delete-guard-install "dsh-emacs-input" ())
 (declare-function dsh-emacs-modeline-refresh "dsh-emacs-modeline" ())
-(declare-function dsh-emacs-session--render "dsh-emacs-session" ())
+(declare-function dsh-emacs-session--render "dsh-emacs-session" (&optional window))
 (defvar dsh-emacs--interaction-active)
 (defvar dsh-emacs--creation-pending)
 (defvar dsh-emacs--pending-submissions)

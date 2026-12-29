@@ -807,9 +807,18 @@ The implementation targets [dsh 0.3.0-rc.5](rpc.md#13-client-adoption-for-030).
 A control `projection` frame contains a batch of `{key, val}` changes.
 Its sequence is the watermark shared by the values. At 0.3.0-rc.4
 one frame can cover a whole log append batch. The protocol
-decoder produces typed cells. Events repaints the session list at most once
-per batch, only when a consumer requests it. Chat-only updates preserve
-pending activity repaints. Omitted keys remain unchanged. Chat follows explicitly
+decoder produces typed cells. Events repaints a displayed session list at
+most once per batch, only when a consumer requests it. Chat-only updates
+preserve pending activity repaints. When no window on any frame shows the
+list, the caches continue to advance. Buffer-local hooks request one render
+before the next redisplay or list command. An explicit render also consumes
+the pending update. The trailing activity timer checks visibility again when
+it fires. See [242](../postmortem/242-hidden-session-list.md).
+For a displayed list, a batch carries the affected session IDs or requests
+a full render. A synchronous update takes over the IDs of any trailing
+timer it cancels. A structural change anywhere in that batch takes priority.
+
+Omitted keys remain unchanged. Chat follows explicitly
 request background activation, whose completion is separate from the opening
 snapshot. Image blocks retain their complete attachment reference for both
 automatic reads and RET retries; the renderer passes it to the protocol encoder
@@ -2385,7 +2394,13 @@ constructors give cells the keys `identity`, `catalog`, `timing` and
 projection keys are `title`, `context-pressure`, `permissions`, `model-selection`,
 `goal`, `agent-team`, `continuation`, `plan`, `inbox` and `user-questions`.
 Unknown projection names stay strings. The child details view shows input,
-output, cache reads and cache writes separately.
+output, cache reads and cache writes separately. Usage-only updates and
+activity-preserving timing samples advance their sequence cuts without
+refreshing chats or list rows. Timing updates that change the child's
+activity refresh chats and the affected row. A running summary takes
+precedence over the previous turn's completion flag. Finishing a cold read
+still notifies views to clear the loading notice even if only metrics
+advanced.
 The event layer feeds control deltas/baselines
 and follow snapshots, and merges summary facts without replacing projection
 hints. Availability can be true, explicitly unavailable or unknown.
@@ -2417,12 +2432,24 @@ If the focused row disappears, both buffer and window focus use the previous
 row order to find the next surviving row, then the preceding row. Only a list
 with no surviving candidate falls back to its first new row. See
 [082](../postmortem/082-session-list-focus.md).
-`dsh-emacs-session--build-rows` builds the temporary list and its fresh visual
-cache using the target buffer's fold, expansion and pending-jump state.
+For a full render, `dsh-emacs-session--build-rows` builds the temporary list
+and its fresh visual cache using the target buffer's fold, expansion and
+pending-jump state.
 `dsh-emacs-session--update-rows` installs its text and fresh properties, then
 publishes that cache after installation succeeds. The render coordinator
 prepares jumps and restores buffer focus, window positions and highlighting.
 See [decision record 179](../postmortem/179-session-row-build-boundary.md).
+
+The list retains the row index as markers so title width changes also
+move the positions of later rows. For changes that preserve grouping and
+order, `dsh-emacs-session--refresh-rows` looks up each workspace, Recents
+and Pinned occurrence, then reconciles only that line. A running child can
+also change its parent's dot, even with the children folded. Child activity
+timestamps affect the directory cache alone. Catalog changes, top-level
+activity, first titles that expose a blank session, pending jumps and
+external buffer edits still use a full render. See
+[243](../postmortem/243-live-session-rows.md).
+
 The list updater deletes rows that are no longer visible,
 moves surviving rows by identity with
 `transpose-regions`, and diffs only individual changed lines. This preserves

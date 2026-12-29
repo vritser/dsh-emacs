@@ -6,6 +6,23 @@ All notable changes to this project are documented here. Format follows
 sections carry the planned next version (pre-1.0: `fix` → patch, features →
 minor) and stay undated until the release is cut.
 
+## 0.9.2 - Unreleased
+
+### Fixed
+
+- **Reduce pauses when navigating a chat while subagents run.** Usage-only
+  updates and elapsed-time updates that leave a subagent's activity
+  unchanged no longer trigger a session list redraw. Activity-changing
+  timing updates refresh only the affected row, and a hidden list picks up
+  pending row changes once when you return.
+  (rationale: [postmortem/242](postmortem/242-hidden-session-list.md))
+
+- **Keep navigation responsive beside a live session list.** Title, status,
+  approval and reminder updates refresh the affected rows, including their
+  shortcuts and the parent indicator for a running child. Multiline titles
+  stay on one list line.
+  (rationale: [postmortem/243](postmortem/243-live-session-rows.md))
+
 ## 0.9.1 - 2026-12-28
 
 ### Breaking Changes

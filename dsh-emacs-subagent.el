@@ -25,7 +25,8 @@
 (defvar dsh-emacs--buffer-subagent)
 (defvar dsh-emacs--event-ready)
 (defvar dsh-emacs--sessions-buffer)
-(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" (&optional coalesce))
+(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events"
+                  (&optional coalesce ids))
 (declare-function dsh-emacs-modeline-animation-available-p "dsh-emacs-modeline" ())
 (declare-function dsh-emacs-modeline-animation-clip "dsh-emacs-modeline" (duration renderer))
 (declare-function dsh-emacs-modeline-animation-playing-p "dsh-emacs-modeline" (slot))
@@ -84,18 +85,28 @@ is graphical and which font family `nerd-icons' names.")
   (let ((cell (dsh-emacs-subagent--cell id key)))
     (and cell (dsh-protocol-subagent-cell-value cell))))
 
-(defun dsh-emacs-subagent-apply (id cells)
+(defun dsh-emacs-subagent-apply (id cells &optional notify)
   "Apply decoded CELLS for ID, rejecting older watermarks independently.
-Return non-nil when stored cells or read state change, notifying their views."
+Return non-nil when stored cells or read state change.  Notify views
+only when affected, or when NOTIFY marks a completed cold read."
   (let* ((state (gethash id dsh-emacs--subagent-catalogs))
          (stored (plist-get state :cells))
-         changed)
+         changed identity-changed old-activity)
     (dolist (cell cells)
       (let* ((key (dsh-protocol-subagent-cell-key cell))
              (old (alist-get key stored)))
         (when (or (null old)
                   (> (dsh-protocol-subagent-cell-seq cell)
                      (dsh-protocol-subagent-cell-seq old)))
+          ;; Usage and elapsed time are read on demand.  Timing can also
+          ;; change the child row's activity unless running takes priority.
+          ;; Capture it before updating the shared alist in place.
+          (pcase key
+            ('catalog (setq notify t))
+            ('identity (setq identity-changed t))
+            ('timing
+             (unless (or notify identity-changed old-activity)
+               (setq old-activity (dsh-emacs-subagent--activity id)))))
           (setf (alist-get key stored) cell)
           (setq changed t))))
     (setq state (plist-put state :cells stored))
@@ -104,11 +115,15 @@ Return non-nil when stored cells or read state change, notifying their views."
                (let ((catalog (alist-get 'catalog stored)))
                  (and catalog (dsh-protocol-subagent-cell-present catalog))))
       (setq state (plist-put state :state 'ready)
-            changed t))
+            notify t))
     (puthash id state dsh-emacs--subagent-catalogs)
-    (when changed
-      (dsh-emacs-subagent--changed)
-      t)))
+    (cond
+     (notify (dsh-emacs-subagent--changed))
+     ((or identity-changed
+          (and old-activity
+               (not (equal old-activity (dsh-emacs-subagent--activity id)))))
+      (dsh-emacs-subagent--changed id)))
+    (or changed notify)))
 
 (defun dsh-emacs-subagent-refresh (&optional id)
   "Refresh cold projections for ID, defaulting to the current conversation."
@@ -142,8 +157,10 @@ Return non-nil when stored cells or read state change, notifying their views."
                        current (plist-put current :state (if (and ok value) 'ready 'error))
                        current (plist-put current :error (unless (and ok value) value)))
                  (puthash id current dsh-emacs--subagent-catalogs)
-                 ;; A stale cold response still settles the loading state.
-                 (unless (and ok value (dsh-emacs-subagent-apply id value))
+                 ;; Clear the loading notice even if only metrics advanced
+                 ;; or live updates already superseded the whole response.
+                 (if (and ok value)
+                     (dsh-emacs-subagent-apply id value t)
                    (dsh-emacs-subagent--changed)))))))))))
 
 (defun dsh-emacs-subagent-summary-changed (id &optional status-only)
@@ -285,14 +302,14 @@ unaddressed chat counts when its cached row reports origin `subagent'."
      dsh-emacs--chat-buffers))
   (force-mode-line-update t))
 
-(defun dsh-emacs-subagent--changed ()
-  "Refresh chats and the session list after a subagent update."
+(defun dsh-emacs-subagent--changed (&optional id)
+  "Refresh chats and the session list, limiting list updates to ID if given."
   (dsh-emacs-subagent--sync-chats)
   (when-let* ((name (bound-and-true-p dsh-emacs--sessions-buffer))
               (buffer (get-buffer name)))
     (with-current-buffer buffer
       (when (derived-mode-p 'dsh-emacs-session-mode)
-        (dsh-emacs-events--host-repaint)))))
+        (dsh-emacs-events--host-repaint nil (and id (list id)))))))
 
 (defun dsh-emacs-subagent--label (entry)
   "Display label for ENTRY."
@@ -612,20 +629,20 @@ Use the current completion frontend with no additional minibuffer keys."
         (unless (assoc choice table) (user-error "No subagent selected"))
         (cons parent (cdr (assoc choice table)))))))
 
+(defun dsh-emacs-subagent--catalog-owner (id)
+  "Return (PARENT . ENTRY) for ID in the cached catalogs, or nil."
+  (cl-loop for parent being the hash-keys of dsh-emacs--subagent-catalogs
+           for entry = (cl-find id (dsh-emacs-subagent--value parent 'catalog)
+                                :test #'equal :key #'dsh-protocol-subagent-entry-id)
+           when entry return (cons parent entry)))
+
 (defun dsh-emacs-subagent-open-parent ()
   "Open the direct parent, recording the actual departure in xref."
   (interactive)
   (let ((id (and dsh-emacs--buffer-subagent
-                 (dsh-protocol-subagent-address-parent dsh-emacs--buffer-subagent)))
-        owner)
+                 (dsh-protocol-subagent-address-parent dsh-emacs--buffer-subagent))))
     (unless id (user-error "No parent conversation"))
-    (maphash
-     (lambda (parent _state)
-       (dolist (entry (dsh-emacs-subagent--value parent 'catalog))
-         (when (equal id (dsh-protocol-subagent-entry-id entry))
-           (setq owner (cons parent entry)))))
-     dsh-emacs--subagent-catalogs)
-    (if owner
+    (if-let* ((owner (dsh-emacs-subagent--catalog-owner id)))
         (dsh-emacs-open-subagent (car owner) (cdr owner))
       (dsh-emacs-open-session id))))
 

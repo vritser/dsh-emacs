@@ -36,7 +36,8 @@
                   (call-id answers-json))
 (declare-function dsh-emacs-render-approval "dsh-emacs-render" (frame))
 (declare-function dsh-emacs-render--forget-approval-audit "dsh-emacs-render" (frame))
-(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" (&optional coalesce))
+(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events"
+                  (&optional coalesce ids))
 (declare-function dsh-emacs-events--host-needed-p "dsh-emacs-events" (&optional except))
 (declare-function dsh-emacs-events--host-retire-stale-peer
                   "dsh-emacs-events" ())
@@ -1213,9 +1214,10 @@ when a new request has the same event ID."
             (dsh-emacs-render--forget-approval-audit frame))
           (setq command (dsh-emacs-render-approval frame))))
       ;; The session marker changes only when a delivery arrives or leaves.
-      (when (and (bound-and-true-p dsh-emacs--sessions-buffer)
-                 (or (eq state 'pending) retired))
-        (dsh-emacs-events--host-repaint))
+      (when-let* (((bound-and-true-p dsh-emacs--sessions-buffer))
+                  ((or (eq state 'pending) retired))
+                  (id (plist-get frame :session-id)))
+        (dsh-emacs-events--host-repaint nil (list id)))
       ;; The last detached delivery can release an implicit connection.
       ;; Explicit connections remain owners until disconnect.
       (when (and resolved (null chat) dsh-emacs-events--host-process

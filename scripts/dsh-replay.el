@@ -60,12 +60,15 @@
             (funcall burst))
           (remhash "s0" dsh-emacs--chat-buffers))
         (cl-assert (equal before (buffer-string))))
-      ;; Skipping all updates to a hidden list would be a false win.
+      ;; A plain buffer switch must reveal changes received while hidden.
       (when hidden
         (dsh-emacs-events--host-item
          nil '((type . "projection") (sessionId . "s0")
                (changes . [((key . "title") (val . "Updated title"))])))
-        (cl-assert (string-match-p "Updated title" (buffer-string))))
+        (save-window-excursion
+          (set-window-buffer (selected-window) (current-buffer))
+          (run-hook-with-args 'pre-redisplay-functions (selected-window))
+          (cl-assert (string-match-p "Updated title" (buffer-string)))))
       (cons (cons 'renders renders) result))))
 
 (defun dsh-bench--frame (index text &optional padding)

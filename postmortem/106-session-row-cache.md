@@ -1,5 +1,7 @@
 # 106 — Reuse session visual rows without retaining command targets
 
+_Superseded by [243](243-live-session-rows.md) for live row updates._
+
 ## Background
 
 The row-local reconciler from [078](078-session-list-row-updates.md) preserves

@@ -538,7 +538,8 @@
          (old-sessions-buffer dsh-emacs--sessions-buffer)
          (list-buf (get-buffer-create " *dsh-host-test-list*")))
     (unwind-protect
-        (progn
+        (save-window-excursion
+          (set-window-buffer (selected-window) list-buf)
           (setq dsh-emacs--sessions
                 (dsh-emacs-test--session-items
                  (list (list (cons 'sessionId "s-live")
@@ -833,7 +834,7 @@
   :tags '(dsh-unit)
   (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
             ((symbol-function 'dsh-emacs-events--host-maybe-disconnect) #'ignore))
-    (with-temp-buffer
+    (dsh-test--with-displayed-buffer
       (let ((dsh-emacs--sessions-buffer (buffer-name))
             (dsh-emacs--sessions
              (dsh-emacs-test--session-items '(((sessionId . "a")))))
@@ -1200,8 +1201,8 @@
           ;; during a session-list refresh records one `:apply-title' frame per
           ;; session (hundreds on a large host); replaying them repainted the
           ;; whole list per frame, which is what made the first open block for
-          ;; seconds before any row appeared.  The list buffer must be live:
-          ;; without one `--host-repaint' is a no-op and this proves nothing.
+          ;; seconds before any row appeared.  Display the list so this
+          ;; tests batching independently of deferred background repaints.
           (setq dsh-emacs--host-refresh-depth 0
                 dsh-emacs--host-refresh-frames nil)
           (dsh-emacs-events--host-refresh-begin)
@@ -1216,7 +1217,8 @@
           (let ((buf (get-buffer-create dsh-emacs--sessions-buffer))
                 (renders 0))
             (unwind-protect
-                (progn
+                (save-window-excursion
+                  (set-window-buffer (selected-window) buf)
                   (with-current-buffer buf (dsh-emacs-session-mode))
                   (cl-letf (((symbol-function 'dsh-emacs-session--render)
                              (lambda (&rest _) (setq renders (1+ renders)))))
@@ -2508,7 +2510,8 @@
          (apply-subagents (symbol-function 'dsh-emacs-subagent-apply))
          batches snapshots)
     (unwind-protect
-        (with-current-buffer buffer
+        (save-window-excursion
+          (switch-to-buffer buffer t)
           (setq major-mode 'dsh-emacs-session-mode)
           (cl-letf (((symbol-function 'dsh-emacs-subagent-apply)
                      (lambda (session cells)

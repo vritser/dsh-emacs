@@ -146,30 +146,134 @@
       (should (= changes 1))
       (should (= 12 (dsh-protocol-token-usage-output
                      (dsh-emacs-subagent--value "child" 'token-usage))))
-      ;; A newer watermark matters even when the value is unchanged.
-      (dsh-emacs-subagent-apply
-       "child" (list (dsh-protocol-subagent-cell--from-alist
-                      '((key . "tokenUsage") (seq . 9)
-                        (value (outputTokens . 12))))))
-      (should (= changes 2))
+      ;; Advance the watermark without repainting a usage-only update.
+      (should (dsh-emacs-subagent-apply
+               "child" (list (dsh-protocol-subagent-cell--from-alist
+                              '((key . "tokenUsage") (seq . 9)
+                                (value (outputTokens . 12)))))))
+      (should (= changes 1))
       (should (= 9 (dsh-protocol-subagent-cell-seq
                     (dsh-emacs-subagent--cell "child" 'token-usage))))
       (dsh-emacs-subagent-apply
        "child" (list (dsh-protocol-subagent-cell--from-alist
                       '((key . "tokenUsage") (seq . 8)
                         (value (outputTokens . 999))))))
-      (should (= changes 2))
+      (should (= changes 1))
       (should (= 12 (dsh-protocol-token-usage-output
                      (dsh-emacs-subagent--value "child" 'token-usage))))
       (puthash "child" (plist-put (gethash "child" dsh-emacs--subagent-catalogs)
                                   :state 'error)
                dsh-emacs--subagent-catalogs)
       (dsh-emacs-subagent-apply "child" nil)
-      (should (= changes 3))
+      (should (= changes 2))
       (should (eq 'ready (plist-get
                           (gethash "child" dsh-emacs--subagent-catalogs) :state)))
       (dsh-emacs-subagent-apply "child" nil)
-      (should (= changes 3)))))
+      (should (= changes 2)))))
+
+(defun dsh-test--with-displayed-subagent (running check)
+  "Run CHECK with a projection sender for one expanded child.
+The child starts with RUNNING.  The sender takes a sequence and changes,
+and returns the session IDs actually rendered during the whole batch."
+  (dsh-test--with-displayed-buffer
+    (setq major-mode 'dsh-emacs-session-mode
+          dsh-emacs-session--expanded-subagents '("parent"))
+    (let ((dsh-emacs--sessions-buffer (buffer-name))
+          (dsh-emacs--sessions
+           (dsh-emacs-test--session-items
+            `(((sessionId . "parent"))
+              ((sessionId . "child") (origin . "subagent")
+               (parentSessionId . "parent") (running . ,running)))))
+          (dsh-emacs--sessions-by-id nil)
+          (dsh-emacs--sessions-by-id-state nil)
+          (dsh-emacs--workspaces nil)
+          (dsh-emacs--archived-sessions nil)
+          (dsh-emacs--pinned-sessions nil)
+          (dsh-emacs-workspaces-collapsed-by-default nil)
+          (dsh-emacs-session-recents-limit 0)
+          (dsh-emacs--subagent-host-live t)
+          (dsh-emacs--subagent-summary-request nil)
+          (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+          (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs-events--defer-host-repaint nil)
+          (dsh-emacs-events--host-repaint-last nil)
+          (dsh-emacs-events--host-repaint-timer nil)
+          (dsh-emacs-events--host-repaint-pending-buffer nil)
+          (dsh-emacs-events--host-repaint-pending-ids nil)
+          (render (symbol-function 'dsh-emacs-session--render-session)))
+      (puthash "parent"
+               (list :cells
+                     (list (cons 'catalog
+                                 (dsh-protocol-subagent-cell--from-alist
+                                  '((key . "subagentCatalog") (seq . 1)
+                                    (value . [((id . "child")
+                                               (mode . "one-shot"))]))))))
+               dsh-emacs--subagent-catalogs)
+      (dsh-emacs-session--render)
+      (cl-flet ((send (seq changes)
+                  (let (visits)
+                    (cl-letf (((symbol-function 'dsh-emacs-session--render-session)
+                               (lambda (session &rest args)
+                                 (push (dsh-protocol-session-session-id session)
+                                       visits)
+                                 (apply render session args))))
+                      (dsh-emacs-events--host-item
+                       nil `((type . "projection") (sessionId . "child")
+                             (seq . ,seq) (changes . ,changes))))
+                    (nreverse visits))))
+        (funcall check #'send)))))
+
+(ert-deftest dsh-emacs-test-subagent-metrics-only-repaint-on-activity-change ()
+  :tags '(dsh-unit)
+  (dsh-test--with-displayed-subagent
+   t
+   (lambda (send)
+     (should (string-match-p "running · one-shot" (buffer-string)))
+     (should-not
+      (funcall send 1 [((key . "tokenUsage") (val (outputTokens . 34)))
+                       ((key . "subagentTiming") (val (settledMs . 100)))]))
+     ;; A running summary has precedence over the last completion.
+     (should-not
+      (funcall send 2 [((key . "subagentTiming")
+                        (val (settledMs . 120) (lastTurnCompleted . t)))]))
+     (should (= 34 (dsh-protocol-token-usage-output
+                    (dsh-emacs-subagent--value "child" 'token-usage))))
+     (should (= 120 (dsh-protocol-subagent-timing-settled-ms
+                     (dsh-emacs-subagent--value "child" 'timing))))
+     (dsh-emacs-events--host-session-status "child" nil)
+     (should (string-match-p "completed · one-shot" (buffer-string)))
+     (should (equal (funcall send 3 [((key . "subagentTiming")
+                                      (val (settledMs . 150)))])
+                    '("child")))
+     (should (string-match-p "idle · one-shot" (buffer-string)))
+     (should (equal (funcall send 4 [((key . "tokenUsage") (val (outputTokens . 40)))
+                                     ((key . "subagentTiming")
+                                      (val (lastTurnCompleted . t)))])
+                    '("child")))
+     (should (string-match-p "completed · one-shot" (buffer-string))))))
+
+(ert-deftest dsh-emacs-test-subagent-identity-notifies-only-affected-child ()
+  :tags '(dsh-unit)
+  (dsh-test--with-displayed-subagent
+   nil
+   (lambda (send)
+     (should (string-match-p "idle · one-shot" (buffer-string)))
+     (should (equal (funcall send 3 [((key . "subagent")
+                                      (val (mode . "continuable")
+                                           (label . "Child")))])
+                    '("child")))
+     ;; Continuable children have no read-only mode suffix.
+     (should (string-match-p "idle$" (buffer-string)))
+     (should-not (funcall send 2 [((key . "subagent")
+                                   (val (mode . "external") (label . "Stale")))]))
+     (should (equal "Child" (dsh-protocol-subagent-identity-label
+                             (dsh-emacs-subagent--value "child" 'identity))))
+     ;; Two display changes in one projection must publish one final row.
+     (should (equal (funcall send 4 [((key . "subagent") (val (mode . "external")))
+                                     ((key . "subagentTiming")
+                                      (val (lastTurnCompleted . t)))])
+                    '("child")))
+     (should (string-match-p "completed · external" (buffer-string))))))
 
 (ert-deftest dsh-emacs-test-subagent-refresh-notifies-read-state-transitions ()
   :tags '(dsh-unit)
@@ -214,6 +318,18 @@
                                                    (tokenUsage (outputTokens . 24)))))
       (should (equal states '(ready loading)))
       (should (= 24 (dsh-protocol-token-usage-output
+                     (dsh-emacs-subagent--value "child" 'token-usage))))
+      ;; Live updates can supersede every display field while the cold
+      ;; read is pending.  Accept its newer metrics and clear loading once.
+      (dsh-emacs-subagent-refresh "child")
+      (dsh-emacs-subagent-apply
+       "child" (mapcar #'dsh-protocol-subagent-cell--from-alist
+                       '(((key . "subagentCatalog") (seq . 12) (value . []))
+                         ((key . "subagent") (seq . 12) (value . nil)))))
+      (setq states nil)
+      (funcall callback t '((asOfSeq . 11) (values (tokenUsage (outputTokens . 27)))))
+      (should (equal states '(ready)))
+      (should (= 27 (dsh-protocol-token-usage-output
                      (dsh-emacs-subagent--value "child" 'token-usage)))))))
 
 (ert-deftest dsh-emacs-test-subagent-migration-hints-never-become-cells ()
@@ -635,7 +751,8 @@
                                          (mode . "continuable"))]))))
          requests callback opened)
     (unwind-protect
-        (with-current-buffer buffer
+        (save-window-excursion
+          (switch-to-buffer buffer)
           (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
                     ((symbol-function 'dsh-emacs--rpc-async)
                      (lambda (method args cb)
@@ -793,14 +910,14 @@
          request callback)
     (unwind-protect
         (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
-                  ((symbol-function 'pop-to-buffer) #'ignore)
+                  ((symbol-function 'xref-push-marker-stack) #'ignore)
                   ((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (method args cb)
                      (setq request (cons method args) callback cb))))
-          (with-temp-buffer
-            (setq-local dsh-emacs--buffer-session "child")
-            (dsh-emacs-list-sessions-display))
-          (with-current-buffer buffer
+          (save-window-excursion
+            (let ((dsh-emacs--buffer-session "child"))
+              (dsh-emacs-list-sessions-display))
+            (should (eq (current-buffer) buffer))
             (ert-info ((format "%s" "session-child-open-fetches-missing-ancestor-catalog"))
               (should (equal request '("session/projections"
                                        (request (sessionId . "root")))))

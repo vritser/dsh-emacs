@@ -1264,7 +1264,8 @@
                        "\"event\":{\"type\":\"session/title\","
                        "\"data\":{\"title\":\"auto summary title\"}}}}")))
     (unwind-protect
-        (progn
+        (save-window-excursion
+          (set-window-buffer (selected-window) list-buf)
           (setq dsh-emacs--sessions
                 (dsh-emacs-test--session-items (list item)))
           (setq dsh-emacs--chat-buffers

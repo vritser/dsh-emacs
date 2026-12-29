@@ -35,7 +35,7 @@ Check the A/A control for machine noise before interpreting small changes.
 
 | Scenario | Timed work | Additional checks |
 |---|---|---|
-| `control`, `hidden` | Ten pressure updates in a 500-session directory, with no list or a hidden list | Check the chat pressure and list text. Count renders in a separate burst. A title change must still update the hidden list |
+| `control`, `hidden` | Ten pressure updates in a 500-session directory, with no list or a hidden list | Check the chat pressure and list text. Count renders in a separate burst. A title received while hidden must appear on return |
 | `snapshot` | One packed record with 5,000 deltas and 10,000 characters | Include final flush and explicitly run pending Markdown work |
 | `split` | One unmasked WebSocket text frame with 512 KiB of JSON padding in nine reads | Count read pauses and require pacing after the complete frame |
 | `stream` | 240 indexed bilingual deltas in 48 five-frame reads | Count pauses and bursts with deferred text. Check timers before forcing queued writes |
@@ -48,6 +48,74 @@ exact reply, draft, revision, next index, durable cursor and pending work.
 The default probe measures synchronous cost. It excludes network waits,
 timer delays, input latency, window layout and animation. A reduction in
 deferred writes alone does not establish a reduction in elapsed time.
+
+### Session list updates during subagent work
+
+A separate local comparison of `dfe1b23` and the
+[deferred repaint change](../postmortem/242-hidden-session-list.md)
+used Emacs 31.1.50 on macOS. Each fresh interpreted process held 1,325
+synthetic sessions, a warm 607-line list and one expanded running child.
+The table shows median elapsed time for 12 successive projection batches
+across four pairs with alternating order. Each batch advanced the sequence.
+The test used `gc-cons-threshold` 800000 and `gc-cons-percentage` 0.1.
+
+| Update | Before (ms) | After (ms) | List renders before → after |
+|---|---:|---:|---:|
+| Hidden, token usage | 1,411 | 0.38 | 12 → 0 |
+| Displayed, token usage | 1,275 | 0.45 | 12 → 0 |
+| Displayed, elapsed time | 1,221 | 0.42 | 12 → 0 |
+| Hidden, title including return | 1,237 | 106 | 12 → 1 |
+| Displayed, title | 1,344 | 1,209 | 12 → 12 |
+
+Hidden usage updates allocated 7,201 cons cells, down from 4,635,498.
+The run checked cached values, unchanged row text and properties for metrics,
+and the latest title after switching back. With GC deferred, displayed title
+updates took 219 ms before and 220 ms after. At that point each displayed
+title change still required a full list render. These batch times exclude
+network and GUI input delays.
+
+### Incremental session rows
+
+The baseline includes [242](../postmortem/242-hidden-session-list.md).
+The candidate adds [row updates](../postmortem/243-live-session-rows.md).
+Both ran under Emacs 31.1.50 on macOS with interpreted sources,
+`gc-cons-threshold` set to 800,000 and `gc-cons-percentage` set to 0.1.
+
+In a fresh graphical Emacs, one window showed the parent chat and another
+showed the 607-line session list with the parent and child in view. Each
+step toggled the child's running status through the host event handler,
+executed the chat's bound movement command and forced redisplay. After
+two warmup steps each run moved down 12 lines and back up 12. Three pairs
+ran in order AB, BA, AB. These are synthetic events with no live service.
+
+| GUI measurement with the default 50 ms coalescing window | Before | After |
+|---|---:|---:|
+| Single step, median | 1.09 ms | 0.98 ms |
+| Single step, P95 | 148.94 ms | 2.84 ms |
+| Sum of 24 steps | 343.14 ms | 36.18 ms |
+| Whole run including a final 150 ms wait and checks | 576.65 ms | 197.93 ms |
+| Full renders including the trailing timer | 3 | 0 |
+| Garbage collections including the trailing timer | 17 | 0 |
+
+Single-step statistics pool 72 samples per version. Other figures are
+medians across three runs. The timed steps exclude the final wait used to
+drain the trailing timer. All runs checked movement, viewport and focus
+at every step, then verified the parent dot, child status, original chat
+position and absence of pending work. The main gain was in the slow steps.
+
+With coalescing disabled for both versions, every step had to publish the
+new state immediately. The 24 steps took 3,025.57 → 69.39 ms, with 24 → 0
+full renders and 133 → 1 garbage collections. This run checked both rows
+after each update. These timings include the event handler and synchronous
+redisplay. They exclude physical keyboard, network and server delays.
+
+A separate batch replay over 1,325 synthetic sessions counted row visits
+for 12 uncoalesced updates. A root title or status change took 7,212 → 12
+visits. Child status took 7,212 → 24 visits, including the parent. A title
+in Recents and its workspace took 7,188 → 24 visits. That fixture used
+fewer roots to keep the list at 607 lines. Hidden usage and elapsed-time
+updates stayed at zero visits. The replay compared text and properties
+against a cold full render and checked command targets and focus.
 
 ### Motion Line GUI replay
 
@@ -561,7 +629,11 @@ Each scenario gets one instrumented work report and five **separate,
 uninstrumented** timing samples. Every sample creates and warms a fresh
 fixture; setup and a forced GC are excluded, subsequent GC is included. The
 540-session fixture has no workspaces or child catalogs and changes only
-`Title A` to `Title B` for one session. Fragment fixtures contain 5,000
+`Title A` to `Title B` for one session. Compare the full `session-title`
+with `session-title-row` for the same change through the incremental path.
+With 15 Recents, a local run visited 555 → 1 rows and issued 3,909 → 7
+property writes. Both built one visual row and made the same 54-character
+replacement. Fragment fixtures contain 5,000
 `body line\n` lines, use minimal styling and are expanded. Hidden buffers use
 the renderer's fixed 80-column fallback (76 body columns). The stream cases
 flush a real pending plain-text `delta` beside the card **before** measuring
@@ -571,7 +643,7 @@ an unchanged card update; they do not time the flush or a Markdown idle job.
 and returns a plist. Its fields have deliberately narrow meanings:
 
 - `:renders`, `:session-rows`, `:stream-flushes` count observed constructors,
-  row visits (including children), and flush calls, respectively. All five
+  row visits (including children), and flush calls, respectively. All six
   built-in scenarios have zero measured flush calls because their setup is
   outside the report. Generated characters/lines count the fragment result or
   the session source once at the reconciliation boundary, not recursive
@@ -641,18 +713,19 @@ time is recomputed on every visit, so an unchanged timestamp can age into a new
 bucket. Child activity and any read-only mode are part of the rendered detail.
 
 This cache saves title width/truncation, padding and styled-string construction.
-It does not cache command targets: every visit attaches the current session,
-workspace and direct-parent/catalog-entry metadata, then traverses descendants
-and renders loading/error notices. Target-buffer edits are still repaired by
-row reconciliation and full property publication. After publication, the new
-cache replaces the old one, pruning folded, removed and filtered rows. Another
-list buffer starts with its own empty cache.
+Each visit attaches the current session, workspace and direct-parent entry.
+A full render walks descendants, emits notices and replaces the cache,
+pruning folded, removed and filtered rows. A live row update preserves
+descendants and merges only the affected entries. Unrelated relative
+timestamps age on their next visit or full render. External edits invalidate
+the row index and trigger full reconciliation on the next update. Each list
+buffer owns its cache.
 
-In the 540-session title-change fixture, row visits remain **540**, while actual
-visual row builds fall from **540 to 1**; a fully unchanged refresh builds none.
-The full source still has 545 lines / 29,241 characters, one 54→54 character
+The original full-render fixture still visited **540** rows. Visual row
+builds fell from **540 to 1** and to zero on a fully unchanged refresh.
+The full source had 545 lines / 29,241 characters, one 54→54 character
 replacement, and 3,246 property requests covering 29,241 summed characters.
-Neither source generation nor publication becomes proportional to changed rows.
+For live updates see [incremental session rows](#incremental-session-rows).
 
 For a separate latency comparison, byte-compile the complete baseline and
 cached session modules into temporary directories, with all other compiled

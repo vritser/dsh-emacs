@@ -73,6 +73,7 @@
 (declare-function dsh-emacs-open-subagent "dsh-emacs"
                   (parent entry &optional other-window))
 (declare-function dsh-emacs-subagent--cell "dsh-emacs-subagent" (id key))
+(declare-function dsh-emacs-subagent--catalog-owner "dsh-emacs-subagent" (id))
 (declare-function dsh-emacs-subagent--value "dsh-emacs-subagent" (id key))
 (declare-function dsh-emacs-subagent--label "dsh-emacs-subagent" (entry))
 (declare-function dsh-emacs-subagent--activity "dsh-emacs-subagent" (id))
@@ -90,6 +91,7 @@
 (declare-function dsh-emacs-events--host-baselines-ready-p "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-maybe-disconnect "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-repaint-cancel "dsh-emacs-events" ())
+(declare-function dsh-emacs-events--host-repaint "dsh-emacs-events" (&optional coalesce ids))
 
 ;; Declare-only forward forms for buffer-local filter state defined further
 ;; down (the header/render uses near the top precede their `defvar-local').
@@ -129,8 +131,14 @@ command in the list cancels pending project and session targets.")
 (defvar-local dsh-emacs-session--row-cache nil
   "Visual rows emitted by the last successful render of this list buffer.
 Each row id maps to (DISPLAY-INPUTS . ROW); shortcuts use scoped ids.
-No session or command metadata is
-retained.  Every render replaces the table, dropping rows no longer visible.")
+No session or command metadata is retained.  Full renders replace the
+table, dropping rows no longer visible.")
+
+(defvar-local dsh-emacs-session--row-positions nil
+  "Row id to start marker, shared by window restoration and live updates.")
+
+(defvar-local dsh-emacs-session--row-state nil
+  "List-wide inputs and buffer tick at the last successful publication.")
 
 (defvar dsh-emacs-session--previous-row-cache nil
   "Previous visual rows, dynamically bound while building a list source.")
@@ -285,7 +293,7 @@ parks on the first session row rather than on the first header."
         (forward-line 1)))))
 
 (defun dsh-emacs-session--row-index ()
-  "Return a hash table mapping rendered row ids to their first position.
+  "Return a hash table mapping rendered row ids to their first marker.
 Scans `dsh-emacs-row-id' property runs once from `point-min'; the first
 occurrence of an id wins, matching `dsh-emacs-session--row-pos'.  Focus
 fallback then resolves each candidate in O(1) instead of rescanning the
@@ -295,7 +303,9 @@ whole buffer per candidate."
     (while (< pos (point-max))
       (let ((id (get-text-property pos 'dsh-emacs-row-id)))
         (when (and id (not (gethash id index)))
-          (puthash id pos index)))
+          ;; A title or child status may change length before the next
+          ;; full render.  Markers let subsequent updates find later rows.
+          (puthash id (copy-marker pos) index)))
       (setq pos (or (next-single-property-change
                      pos 'dsh-emacs-row-id nil (point-max))
                     (point-max))))
@@ -399,26 +409,20 @@ instead move point to the middle of the window."
                               (member (dsh-protocol-session-origin session)
                                       '("subagent" "side"))
                               (dsh-protocol-session-parent-session-id session))
-                         (cl-loop for owner being the hash-keys of
-                                  dsh-emacs--subagent-catalogs
-                                  when (cl-find
-                                        id (dsh-emacs-subagent--value
-                                            owner 'catalog)
-                                        :key #'dsh-protocol-subagent-entry-id
-                                        :test #'equal)
-                                  return owner))))
+                         (car (dsh-emacs-subagent--catalog-owner id)))))
              (not (member parent seen)))
       (push parent parents)
       (push parent seen)
       (setq id parent))
     (nreverse parents)))
 
-(defun dsh-emacs-session--update-rows (source)
+(defun dsh-emacs-session--update-rows (source &optional partial)
   "Install SOURCE's rows in the current buffer, preserving surviving markers.
 Move existing rows by identity before updating their text, then publish
 SOURCE's row properties and visual cache.  Text diffs are limited to one line.
 A whole-buffer diff is prohibitively slow when workspace baselines regroup
-hundreds of multibyte rows."
+hundreds of multibyte rows.  For a PARTIAL update the caller narrows
+to the affected row and publishes the cache after all rows succeed."
   (let ((target (current-buffer))
         (rows (make-hash-table :test #'equal))
         (case-fold-search nil)
@@ -511,8 +515,9 @@ hundreds of multibyte rows."
             (set-text-properties (+ offset pos) (+ offset next)
                                  (text-properties-at pos source))
             (setq pos next))))
-      (setq dsh-emacs-session--row-cache
-            (buffer-local-value 'dsh-emacs-session--row-cache source)))))
+      (unless partial
+        (setq dsh-emacs-session--row-cache
+              (buffer-local-value 'dsh-emacs-session--row-cache source))))))
 
 (defun dsh-emacs-session--build-rows (target groups empty)
   "Build list rows in the current temporary buffer using TARGET's UI state.
@@ -544,8 +549,12 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
       (dolist (group groups)
         (dsh-emacs-session--render-group group)))))
 
-(defun dsh-emacs-session--render ()
-  "Render shortcuts followed by the session list's workspace groups."
+(defun dsh-emacs-session--render (&optional _window)
+  "Render shortcuts followed by the session list's workspace groups.
+Accept the window argument supplied by `pre-redisplay-functions'."
+  ;; An explicit render also consumes any pending update from a hidden list.
+  (remove-hook 'pre-redisplay-functions #'dsh-emacs-session--render t)
+  (remove-hook 'pre-command-hook #'dsh-emacs-session--render t)
   (let* ((sessions dsh-emacs--sessions)
          (workspaces dsh-emacs--workspaces)
          (jump-workspace
@@ -677,13 +686,93 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
           ;; the user has switched away from the list.
           (when (eq (window-buffer (selected-window)) (current-buffer))
             (recenter))))
-      ;; Row edits can stretch both local and global hl-line overlays.
-      ;; Async repaints have no post-command hook to realign them.  Move only
-      ;; existing overlays, preserving their window and visibility policy.
-      (when (and hl-line-mode (overlayp hl-line-overlay))
-        (hl-line-move hl-line-overlay))
-      (when (and global-hl-line-mode (overlayp global-hl-line-overlay))
-        (hl-line-move global-hl-line-overlay)))))
+      (dsh-emacs-session--realign-highlight)
+      (setq dsh-emacs-session--row-positions row-index
+            dsh-emacs-session--row-state (dsh-emacs-session--render-state)))))
+
+(defun dsh-emacs-session--render-state ()
+  "Capture list-wide changes that can happen outside host events.
+Only the current session can expose a blank row."
+  (list (buffer-modified-tick)
+        (when-let* ((id dsh-emacs--current-session)
+                    (item (dsh-emacs--chat-session-item id))
+                    ((dsh-protocol-session-blank item)))
+          id)
+        dsh-emacs--subagent-host-live
+        dsh-emacs-session-pin-display dsh-emacs-session-recents-limit
+        dsh-emacs-session-recents-show-workspace
+        dsh-emacs-workspaces-collapsed-by-default))
+
+(defun dsh-emacs-session--realign-highlight ()
+  "Realign existing hl-line overlays after an asynchronous row edit.
+There is no post-command hook to do this on an event repaint.  Preserve
+each overlay's window and visibility policy."
+  (when (and hl-line-mode (overlayp hl-line-overlay))
+    (hl-line-move hl-line-overlay))
+  (when (and global-hl-line-mode (overlayp global-hl-line-overlay))
+    (hl-line-move global-hl-line-overlay)))
+
+(defun dsh-emacs-session--refresh-rows (ids)
+  "Refresh displayed occurrences of session IDS without regrouping.
+Call only for changes that preserve membership and order.  A pending
+reveal or an invalid index still requires a full render."
+  (if (or (not dsh-emacs-session--row-positions)
+          (not dsh-emacs-session--row-cache)
+          (not (equal dsh-emacs-session--row-state
+                      (dsh-emacs-session--render-state)))
+          dsh-emacs-session--auto-jump-session
+          dsh-emacs-session--auto-jump-project
+          (memq #'dsh-emacs-session--render pre-redisplay-functions))
+      (dsh-emacs-session--render)
+    (let ((target (current-buffer))
+          (expanded dsh-emacs-session--expanded-subagents)
+          (dsh-emacs-session--previous-row-cache dsh-emacs-session--row-cache)
+          (inhibit-read-only t)
+          rows)
+      ;; Folded and filtered rows have no marker.  Their next full render
+      ;; will pick up the latest directory state.
+      (dolist (id ids)
+        (dolist (key (list id (list :recents id) (list :pinned id)))
+          (when-let* ((pos (gethash key dsh-emacs-session--row-positions))
+                      ((equal id (get-text-property pos 'dsh-emacs-session-id))))
+            (push pos rows))))
+      (when rows
+        (let ((updates (make-hash-table :test #'equal)))
+          (save-excursion
+            (with-temp-buffer
+              (setq dsh-emacs-session--expanded-subagents expanded
+                    dsh-emacs-session--row-cache updates)
+              (dolist (pos rows)
+                (dsh-emacs-session--refresh-row target pos))))
+          (maphash (lambda (key entry)
+                     (puthash key entry dsh-emacs-session--row-cache))
+                   updates)
+          (dsh-emacs-session--realign-highlight)
+          (setq dsh-emacs-session--row-state
+                (dsh-emacs-session--render-state)))))))
+
+(defun dsh-emacs-session--refresh-row (target pos)
+  "Rebuild the row at POS in TARGET using the current scratch buffer."
+  (let* ((id (get-text-property pos 'dsh-emacs-session-id target))
+         (key (get-text-property pos 'dsh-emacs-row-id target))
+         (child (get-text-property pos 'dsh-emacs-subagent target))
+         ;; Child visuals are shared across shortcuts and workspaces.
+         ;; Indentation is the first display input of the cached row.
+         (cached (gethash (if child id key) dsh-emacs-session--previous-row-cache))
+         (source (current-buffer)))
+    (erase-buffer)
+    (dsh-emacs-session--render-session
+     (dsh-emacs--chat-session-item id) (caar cached)
+     (get-text-property pos 'dsh-emacs-workspace-id target)
+     (get-text-property pos 'dsh-emacs-workspace-title target)
+     child (unless child (car-safe key)) t)
+    (when (consp key)
+      (put-text-property (point-min) (point-max) 'dsh-emacs-row-id key))
+    (with-current-buffer target
+      (save-restriction
+        (goto-char pos)
+        (narrow-to-region pos (line-beginning-position 2))
+        (dsh-emacs-session--update-rows source t)))))
 
 (defun dsh-emacs-session--visible-p (session &optional current-session-id)
   "Non-nil when SESSION passes dsh web's visible-session rule.
@@ -1072,6 +1161,7 @@ list refreshes and the child buffer opens with the same workspace path."
              (dsh-emacs--normalize-archived
               (dsh-protocol-archived-set-archived-session-ids
                (dsh-protocol-archived-set--from-alist value))))
+       (dsh-emacs-events--host-repaint)
        (dsh-emacs-list-sessions)
        (message "Session %s" (if restore "restored" "archived"))))))
 
@@ -1193,6 +1283,7 @@ repaints)."
          (message "Failed to reorder: %s" (dsh-emacs-rpc-error-text value))
        (when-let* ((ids (dsh-protocol-workspace-order--from-alist value)))
          (dsh-emacs--reorder-workspaces ids)
+         (dsh-emacs-events--host-repaint)
          (dsh-emacs-list-workspaces))
        (message "Workspace reordered")))))
 
@@ -1274,7 +1365,7 @@ is cached by `dsh-emacs-session--pin-image'."
 
 (defun dsh-emacs-session--render-session (session &optional indent workspace-id
                                                   workspace-title child
-                                                  shortcut)
+                                                  shortcut row-only)
   "Render a single SESSION row, optionally indented by INDENT spaces.
 When WORKSPACE-ID is given (rendering inside a workspace group), the row
 carries `dsh-emacs-workspace-id' / `dsh-emacs-workspace-title' text
@@ -1282,7 +1373,8 @@ properties as well, so commands like `c' (new session) started on ANY row
 of that workspace create the session inside it — matching dsh web, where
 the workspace context applies to the whole group.
 CHILD is (DIRECT-PARENT . CATALOG-ENTRY); SESSION may be nil for a cold child.
-SHORTCUT is the Pinned or Recents group id for a shortcut row."
+SHORTCUT is the Pinned or Recents group id for a shortcut row.
+ROW-ONLY preserves the disclosure indicator but omits descendant rows."
   (let* ((session-id (if child (dsh-protocol-subagent-entry-id (cdr child))
                        (or (dsh-protocol-session-session-id session) "")))
          (cache-id (if shortcut (list shortcut session-id) session-id))
@@ -1369,8 +1461,11 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
                   (concat
                    (make-string (or indent 0) ?\s) disclosure
                    (dsh-emacs-session--status-dot status) " "
+                   ;; Reconciliation and live edits address one physical
+                   ;; line per session.  Only normalize the display copy.
                    (dsh-emacs-session--pad-right
-                    title-str dsh-emacs-session--title-width)
+                    (subst-char-in-string ?\n ?\s title-str t)
+                    dsh-emacs-session--title-width)
                    (propertize " " 'display
                                `(space :align-to
                                        ,(+ (or indent 0)
@@ -1396,7 +1491,7 @@ SHORTCUT is the Pinned or Recents group id for a shortcut row."
       (insert "\n"))
     ;; Only the current child's automatic reveal may wait for an unknown
     ;; ancestor catalog.  An empty catalog never adds a placeholder row.
-    (when (and expanded
+    (when (and (not row-only) expanded
                (or catalog (and dsh-emacs-session--auto-jump-session
                                 (member session-id
                                         (dsh-emacs-session--ancestors

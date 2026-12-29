@@ -191,7 +191,7 @@ window's own point behind, which the session list now preserves per window."
 
 (ert-deftest dsh-emacs-test-session-repaint-after-last-removal ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (setq major-mode 'dsh-emacs-session-mode)
     (let ((dsh-emacs--sessions-buffer (buffer-name))
           (dsh-emacs--connection-session-status 'loading)
@@ -214,7 +214,7 @@ window's own point behind, which the session list now preserves per window."
 
 (ert-deftest dsh-emacs-test-session-live-summary-repaints-once ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (let ((dsh-emacs--sessions-buffer (buffer-name))
           (dsh-emacs--sessions nil)
           (dsh-emacs--subagent-summary-request nil)
@@ -875,7 +875,7 @@ window's own point behind, which the session list now preserves per window."
                     collect `((sessionId . ,(format "s%d" n))
                               (updatedAt . ,n)))))
          (snapshot (mapcar #'copy-dsh-protocol-session dsh-emacs--sessions)))
-    (with-temp-buffer
+    (dsh-test--with-displayed-buffer
       (setq major-mode 'dsh-emacs-session-mode)
       (let ((dsh-emacs--sessions-buffer (buffer-name)))
         (dsh-emacs-session--render)
@@ -1757,7 +1757,7 @@ window's own point behind, which the session list now preserves per window."
   (dsh-test--with-host-connection
     (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
               ((symbol-function 'dsh-emacs-events--host-maybe-disconnect) #'ignore))
-      (with-temp-buffer
+      (dsh-test--with-displayed-buffer
         (let ((dsh-emacs--sessions-buffer (buffer-name))
               (dsh-emacs--sessions
                (dsh-emacs-test--session-items '(((sessionId . "a") (running . t)))))
@@ -2554,7 +2554,7 @@ span balanced and failures were reported."
 
 (ert-deftest dsh-emacs-test-session-activity-status-repaint-coalesced ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (setq major-mode 'dsh-emacs-session-mode)
     (let* ((dsh-emacs--sessions-buffer (buffer-name))
            (dsh-emacs--sessions
@@ -2575,15 +2575,23 @@ span balanced and failures were reported."
            (dsh-emacs-events--defer-host-repaint nil)
            (dsh-emacs-events--host-repaint-timer nil)
            (dsh-emacs-events--host-repaint-pending-buffer nil)
+           (dsh-emacs-events--host-repaint-pending-ids nil)
            (dsh-emacs-events--host-repaint-last nil)
+           (dsh-emacs-events--host-repaint-interval 60)
            (dsh-emacs-session-recents-limit 0)
            (dsh-emacs-session-pin-display 'both)
            (renders 0)
+           (refresh (symbol-function 'dsh-emacs-session--refresh-rows))
+           batches
            (render (symbol-function 'dsh-emacs-session--render)))
       (unwind-protect
           (progn
             (dsh-emacs-session--render)
-            (cl-letf (((symbol-function 'dsh-emacs-session--render)
+            (cl-letf (((symbol-function 'dsh-emacs-session--refresh-rows)
+                       (lambda (ids)
+                         (push (sort (copy-sequence ids) #'string<) batches)
+                         (funcall refresh ids)))
+                      ((symbol-function 'dsh-emacs-session--render)
                        (lambda ()
                          (cl-incf renders)
                          (funcall render))))
@@ -2632,21 +2640,50 @@ span balanced and failures were reported."
               (setq renders 0)
               (dsh-emacs-events--host-session-status "c-1" t)
               (ert-info ((format "%s" "status-leading-edge-repaints"))
-                (should (= 1 renders)))
+                (should (zerop renders))
+                (should (equal batches '(("c-1")))))
               (should (dsh-protocol-session-running
                        (dsh-emacs--chat-session-item "c-1")))
               (dsh-emacs-events--host-session-status "c-2" t)
               (ert-info ((format "%s" "second-status-coalesced"))
-                (should (= 1 renders))
+                (should (equal batches '(("c-1"))))
                 (should (timerp dsh-emacs-events--host-repaint-timer)))
               (should (dsh-protocol-session-running
                        (dsh-emacs--chat-session-item "c-2")))
+              (dsh-emacs-events--host-session-status "c-3" t)
+              (dsh-emacs-events--host-session-status "c-2" nil)
+              (dsh-emacs-events--host-repaint-flush)
+              (should (equal batches '(("c-2" "c-3") ("c-1"))))
+              ;; An immediate title inherits pending status changes.
+              (dsh-emacs-events--host-session-status "c-2" t)
+              (dsh-emacs-events--host-session-status "c-3" nil)
+              (dsh-emacs-events--host-item
+               nil '((type . "projection") (sessionId . "c-4")
+                     (changes . [((key . "title") (val . "Renamed"))])))
+              (should (equal (car batches) '("c-2" "c-3" "c-4")))
+              (should-not dsh-emacs-events--host-repaint-timer)
+              (should (zerop renders))
+              ;; A pending reorder takes precedence over a row change.
+              (dsh-emacs-events--host-session-status "c-1" nil)
+              (dsh-emacs-events--host-session-activity "c-2" 80000)
+              (dsh-emacs-events--host-item
+               nil '((type . "projection") (sessionId . "c-5")
+                     (changes . [((key . "title") (val . "Changed"))])))
+              (should (= 1 renders))
+              (should (equal (get-text-property
+                              (dsh-emacs-session--first-row-pos t)
+                              'dsh-emacs-session-id)
+                             "c-2"))
+              (dsh-emacs-events--host-session-status "c-1" t)
+              (dsh-emacs-events--host-session-status "c-2" nil)
+              (should (timerp dsh-emacs-events--host-repaint-timer))
               ;; Disconnect cancels the pending timer instead of firing a
               ;; stale repaint later.
               (dsh-emacs-events-host-disconnect)
               (ert-info ((format "%s" "disconnect-cancels-pending-repaint"))
                 (should-not dsh-emacs-events--host-repaint-timer)
                 (should-not dsh-emacs-events--host-repaint-pending-buffer)
+                (should-not dsh-emacs-events--host-repaint-pending-ids)
                 (should (= 1 renders))))
         (when (fboundp 'dsh-emacs-events--host-repaint-cancel)
           (dsh-emacs-events--host-repaint-cancel)))))))
@@ -2654,7 +2691,7 @@ span balanced and failures were reported."
 
 (ert-deftest dsh-emacs-test-session-slow-repaint-keeps-followup-coalesced ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (setq major-mode 'dsh-emacs-session-mode)
     (let* ((dsh-emacs--sessions-buffer (buffer-name))
            (dsh-emacs--sessions
@@ -2701,7 +2738,7 @@ span balanced and failures were reported."
 
 (ert-deftest dsh-emacs-test-session-coalesced-repaint-timer-fires ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (setq major-mode 'dsh-emacs-session-mode)
     (let* ((dsh-emacs--sessions-buffer (buffer-name))
            (dsh-emacs--sessions
@@ -2752,7 +2789,7 @@ span balanced and failures were reported."
 
 (ert-deftest dsh-emacs-test-session-mode-change-cancels-list-timers ()
   :tags '(dsh-unit)
-  (with-temp-buffer
+  (dsh-test--with-displayed-buffer
     (let ((dsh-emacs-session-auto-refresh-interval 60)
           (dsh-emacs--sessions-buffer (buffer-name))
           (dsh-emacs--sessions nil)
@@ -2849,7 +2886,8 @@ span balanced and failures were reported."
          (dsh-emacs-session-recents-limit 0)
          (dsh-emacs-session-pin-display 'both))
     (unwind-protect
-        (progn
+        (save-window-excursion
+          (set-window-buffer (selected-window) buffer)
           (cl-letf (((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
                     ((symbol-function 'dsh-emacs-events--host-maybe-disconnect)
                      #'ignore))
@@ -2868,6 +2906,323 @@ span balanced and failures were reported."
       (when (fboundp 'dsh-emacs-events--host-repaint-cancel)
         (dsh-emacs-events--host-repaint-cancel)))))
 
+
+(ert-deftest dsh-emacs-test-session-hidden-updates-paint-on-return ()
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (setq major-mode 'dsh-emacs-session-mode)
+      (let* ((dsh-emacs--sessions-buffer (buffer-name))
+             (dsh-emacs--sessions
+              (dsh-emacs-test--session-items
+               '(((sessionId . "s") (projections (values (title . "Before")))))))
+             (dsh-emacs--workspaces nil)
+             (dsh-emacs-session-recents-limit 0)
+             (dsh-emacs-events--host-repaint-last nil)
+             (dsh-emacs-events--host-repaint-timer nil)
+             (dsh-emacs-events--host-repaint-pending-buffer nil)
+             (render (symbol-function 'dsh-emacs-session--render))
+             (paints 0))
+        (dsh-emacs-session--render)
+        (should (string-match-p "Before" (buffer-string)))
+        (cl-letf (((symbol-function 'dsh-emacs-session--render)
+                   (lambda (&rest args)
+                     (cl-incf paints)
+                     (apply render args))))
+          (dolist (title '("Intermediate" "Latest"))
+            (dsh-emacs-events--host-item
+             nil `((type . "projection") (sessionId . "s")
+                   (changes . [((key . "title") (val . ,title))]))))
+          (should (equal "Latest" (dsh-protocol-session-title-value
+                                   (car dsh-emacs--sessions))))
+          (should (zerop paints))
+          (should-not dsh-emacs-events--host-repaint-timer)
+          ;; Returning via a regular buffer switch bypasses the list command.
+          (set-window-buffer (selected-window) (current-buffer))
+          (dotimes (_ 2)
+            (run-hook-with-args 'pre-redisplay-functions (selected-window)))
+          (should (= paints 1))
+          (should (string-match-p "Latest" (buffer-string)))
+          (should-not (string-match-p "Before" (buffer-string))))))))
+
+(ert-deftest dsh-emacs-test-session-hidden-trailing-paint-waits-for-display ()
+  :tags '(dsh-unit)
+  (let ((other (window-buffer)))
+    (dsh-test--with-displayed-buffer
+      (setq major-mode 'dsh-emacs-session-mode)
+      (let ((dsh-emacs--sessions-buffer (buffer-name))
+            (dsh-emacs--sessions
+             (dsh-emacs-test--session-items '(((sessionId . "a")))))
+            (dsh-emacs-events--host-repaint-interval 60)
+            (dsh-emacs-events--host-repaint-last (float-time))
+            (dsh-emacs-events--host-repaint-timer nil)
+            (dsh-emacs-events--host-repaint-pending-buffer nil))
+        (unwind-protect
+            (progn
+              (dsh-emacs-events--host-repaint t)
+              (should (timerp dsh-emacs-events--host-repaint-timer))
+              (set-window-buffer (selected-window) other)
+              (dsh-emacs-events--host-repaint-flush)
+              (should-not dsh-emacs-events--host-repaint-timer)
+              (should (zerop (buffer-size)))
+              (set-window-buffer (selected-window) (current-buffer))
+              ;; A command can arrive before the next redisplay.
+              (run-hooks 'pre-command-hook)
+              (should (dsh-emacs-session--row-pos 'dsh-emacs-session-id "a"))
+              (let ((tick (buffer-modified-tick)))
+                (run-hook-with-args 'pre-redisplay-functions (selected-window))
+                (should (= tick (buffer-modified-tick)))))
+          (dsh-emacs-events--host-repaint-cancel))))))
+
+(ert-deftest dsh-emacs-test-session-incremental-title-occurrences ()
+  :tags '(dsh-unit)
+  (dolist (shortcut '(:recents :pinned))
+    (dsh-test--with-displayed-buffer
+      (setq major-mode 'dsh-emacs-session-mode)
+      (let* ((dsh-emacs--sessions-buffer (buffer-name))
+             (dsh-emacs--sessions
+              (dsh-emacs-test--session-items
+               '(((sessionId . "one") (updatedAt . 200))
+                 ((sessionId . "two") (updatedAt . 100)))))
+             (dsh-emacs--workspaces
+              (list (dsh-protocol-workspace--from-alist
+                     '((workspaceId . "ws") (title . "目录")
+                       (sessionIds . ["one" "two"])))))
+             (dsh-emacs-session-recents-limit 1)
+             (dsh-emacs--pinned-sessions (make-hash-table :test #'equal))
+             (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+             (dsh-emacs-session-pin-display 'both)
+             (visit (symbol-function 'dsh-emacs-session--render-session))
+             (other (split-window-below))
+             visits)
+        (when (eq shortcut :pinned)
+          (puthash "one" 1 dsh-emacs--pinned-sessions))
+        (dsh-emacs-session--render)
+        (goto-char (dsh-emacs-session--row-pos 'dsh-emacs-row-id
+                                               (list shortcut "one")))
+        (set-window-point other (dsh-emacs-session--row-pos 'dsh-emacs-row-id "two"))
+        (let ((departure (copy-marker (window-point other) t))
+              (unchanged (gethash "two" dsh-emacs-session--row-cache)))
+          (cl-letf (((symbol-function 'dsh-emacs-session--render-session)
+                     (lambda (session &rest args)
+                       (push (dsh-protocol-session-session-id session) visits)
+                       (apply visit session args))))
+            (dsh-emacs-events--host-item
+             nil '((type . "projection") (sessionId . "one")
+                   (changes . [((key . "title") (val . "First"))
+                               ((key . "title") (val . "新的标题"))]))))
+          (should (equal visits '("one" "one")))
+          (should (eq unchanged (gethash "two" dsh-emacs-session--row-cache)))
+          (should (equal (get-text-property (point) 'dsh-emacs-row-id)
+                         (list shortcut "one")))
+          (should (equal (get-text-property departure 'dsh-emacs-session-id) "two"))
+          (should (= departure (window-point other)))
+          (should (= 2 (how-many "新的标题" (point-min) (point-max))))
+          (let ((actual (buffer-string)))
+            (setq dsh-emacs-session--row-cache nil)
+            (dsh-emacs-session--render)
+            (should (dsh-test-equal-text-p actual (buffer-string)))))))))
+
+(ert-deftest dsh-emacs-test-session-incremental-child-status ()
+  :tags '(dsh-unit)
+  (dsh-test--with-displayed-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
+    (let* ((dsh-emacs--sessions-buffer (buffer-name))
+           (dsh-emacs--sessions
+            (dsh-emacs-test--session-items
+             '(((sessionId . "root") (updatedAt . 200))
+               ((sessionId . "kid") (origin . "subagent"))
+               ((sessionId . "other") (updatedAt . 100)))))
+           (dsh-emacs--workspaces nil)
+           (dsh-emacs-session-recents-limit 1)
+           (dsh-emacs--subagent-catalogs (make-hash-table :test #'equal))
+           (dsh-emacs--subagent-host-live t)
+           (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+           (dsh-emacs-events--host-repaint-interval 0)
+           (dsh-emacs-events--host-repaint-last nil)
+           (visit (symbol-function 'dsh-emacs-session--render-session)))
+      (puthash "root" (list :cells
+                            (list (cons 'catalog
+                                        (dsh-protocol-subagent-cell--from-alist
+                                         '((key . "subagentCatalog") (seq . 1)
+                                           (value . [((id . "kid"))]))))))
+               dsh-emacs--subagent-catalogs)
+      (dolist (expanded '(nil ("root")))
+        (setq dsh-emacs-session--expanded-subagents expanded)
+        (dsh-emacs-session--render)
+        ;; Activity timestamps never change child order or detail.
+        (let ((tick (buffer-modified-tick))
+              (time (if expanded 300 200)))
+          (dsh-emacs-events--host-session-activity "kid" time)
+          (should (= (dsh-protocol-session-updated-at
+                      (dsh-emacs--chat-session-item "kid")) time))
+          (should (= tick (buffer-modified-tick))))
+        (let (visits)
+          (cl-letf (((symbol-function 'dsh-emacs-session--render-session)
+                     (lambda (session &rest args)
+                       (push (dsh-protocol-session-session-id session) visits)
+                       (apply visit session args))))
+            (dsh-emacs-events--host-session-status "kid" (null expanded)))
+          (should (= 2 (cl-count "root" visits :test #'equal)))
+          (should (= (if expanded 2 0) (cl-count "kid" visits :test #'equal)))
+          (should-not (member "other" visits)))
+        (let ((actual (buffer-string)))
+          (setq dsh-emacs-session--row-cache nil)
+          (dsh-emacs-session--render)
+          (should (dsh-test-equal-text-p actual (buffer-string)))))
+      ;; A normal root has no origin.  Do not search every child catalog
+      ;; to process its own status, or rebuild its expanded descendants.
+      (let (visits)
+        (cl-letf (((symbol-function 'dsh-emacs-subagent--catalog-owner)
+                   (lambda (_) (ert-fail "Unnecessary catalog search")))
+                  ((symbol-function 'dsh-emacs-session--render-session)
+                   (lambda (session &rest args)
+                     (push (dsh-protocol-session-session-id session) visits)
+                     (apply visit session args))))
+          (dsh-emacs-events--host-session-status "root" t))
+        (should (equal visits '("root" "root")))))))
+
+(ert-deftest dsh-emacs-test-session-incremental-membership-and-repair ()
+  :tags '(dsh-unit)
+  (dsh-test--with-displayed-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
+    (let ((dsh-emacs--sessions-buffer (buffer-name))
+          (dsh-emacs--sessions
+           (dsh-emacs-test--session-items
+            '(((sessionId . "draft") (blank . t) (updatedAt . 200))
+              ((sessionId . "chat") (updatedAt . 100)))))
+          (dsh-emacs--current-session "chat")
+          (dsh-emacs--workspaces nil)
+          (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs-session-recents-limit 1))
+      (dsh-emacs-session--render)
+      (should-not (dsh-emacs-session--row-pos 'dsh-emacs-session-id "draft"))
+      ;; Changing chats can expose or hide a blank session between paints.
+      (setq dsh-emacs--current-session "draft")
+      (dsh-emacs-events--host-repaint nil '("chat"))
+      (should (dsh-emacs-session--row-pos 'dsh-emacs-row-id '(:recents "draft")))
+      (setq dsh-emacs--current-session "chat")
+      (dsh-emacs-events--host-repaint nil '("chat"))
+      (should-not (dsh-emacs-session--row-pos 'dsh-emacs-session-id "draft"))
+      ;; A first title also changes membership.
+      (dsh-emacs-events--host-item
+       nil '((type . "projection") (sessionId . "draft")
+             (changes . [((key . "title") (val . "First\nTitle"))])))
+      (should (= 2 (how-many "First Title" (point-min) (point-max))))
+      (dsh-emacs-events--host-item
+       nil '((type . "projection") (sessionId . "draft")
+             (changes . [((key . "title") (val . "Published"))])))
+      (should (= 2 (how-many "Published" (point-min) (point-max))))
+      (should (zerop (how-many "Title" (point-min) (point-max))))
+      ;; A stale property outside the requested row forces repair.
+      (let ((pos (dsh-emacs-session--row-pos 'dsh-emacs-row-id "draft")))
+        (put-text-property pos (1+ pos) 'dsh-emacs-session-id "stale")
+        (dsh-emacs-events--host-repaint nil '("chat"))
+        (should (equal "draft" (get-text-property pos 'dsh-emacs-session-id)))))))
+
+(ert-deftest dsh-emacs-test-session-local-archive-invalidates-rows ()
+  :tags '(dsh-unit)
+  (dsh-test--with-displayed-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
+    (let ((dsh-emacs--sessions-buffer (buffer-name))
+          (dsh-emacs--sessions
+           (dsh-emacs-test--session-items
+            '(((sessionId . "arch") (updatedAt . 200))
+              ((sessionId . "other") (updatedAt . 100)))))
+          (dsh-emacs--sessions-by-id nil)
+          (dsh-emacs--sessions-by-id-state nil)
+          (dsh-emacs--host-refresh-depth 0)
+          (dsh-emacs-workspaces-collapsed-by-default nil)
+          (dsh-emacs--workspaces nil)
+          (dsh-emacs--archived-sessions nil)
+          (dsh-emacs--current-session nil)
+          (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs--pinned-sessions (make-hash-table :test #'equal))
+          (dsh-emacs-session-recents-limit 0)
+          (dsh-emacs-events--host-repaint-last nil)
+          (dsh-emacs-events--host-repaint-timer nil)
+          (dsh-emacs-events--host-repaint-pending-buffer nil)
+          (dsh-emacs-events--host-repaint-pending-ids nil)
+          reply)
+      (dsh-emacs-session--render)
+      (should (dsh-emacs-session--row-pos 'dsh-emacs-session-id "arch"))
+      (cl-letf (((symbol-function 'dsh-emacs-subagent-require) #'ignore)
+                ((symbol-function 'dsh-emacs-server-ensure) #'ignore)
+                ((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method _args callback)
+                   (should (equal method "workspace/archiveSession"))
+                   (setq reply callback)))
+                ((symbol-function 'dsh-emacs-list-sessions) #'ignore))
+        (dsh-emacs-archive-session "arch")
+        (should reply)
+        (funcall reply t '((archivedSessionIds . ["arch"]))))
+      (should-not (dsh-emacs-session--row-pos 'dsh-emacs-session-id "arch"))
+      ;; A later targeted update must not preserve the locally hidden row.
+      (dsh-emacs-events--host-item
+       nil '((type . "projection") (sessionId . "other")
+             (changes . [((key . "title") (val . "Other renamed"))])))
+      (should-not (dsh-emacs-session--row-pos 'dsh-emacs-session-id "arch"))
+      (should (dsh-emacs-session--row-pos 'dsh-emacs-session-id "other"))
+      (should (string-match-p "Other renamed" (buffer-string))))))
+
+(ert-deftest dsh-emacs-test-session-local-workspace-order-invalidates-rows ()
+  :tags '(dsh-unit)
+  (dsh-test--with-displayed-buffer
+    (setq major-mode 'dsh-emacs-session-mode)
+    (let ((dsh-emacs--sessions-buffer (buffer-name))
+          (dsh-emacs--sessions
+           (dsh-emacs-test--session-items
+            '(((sessionId . "a") (updatedAt . 200))
+              ((sessionId . "b") (updatedAt . 100)))))
+          (dsh-emacs--workspaces
+           (list (dsh-protocol-workspace--from-alist
+                  '((workspaceId . "w-a") (title . "WS A")
+                    (path . "/tmp/dsh-a") (sessionIds . ["a"])))
+                 (dsh-protocol-workspace--from-alist
+                  '((workspaceId . "w-b") (title . "WS B")
+                    (path . "/tmp/dsh-b") (sessionIds . ["b"])))))
+          (dsh-emacs--sessions-by-id nil)
+          (dsh-emacs--sessions-by-id-state nil)
+          (dsh-emacs--host-refresh-depth 0)
+          (dsh-emacs-workspaces-collapsed-by-default nil)
+          (dsh-emacs--archived-sessions nil)
+          (dsh-emacs--current-session nil)
+          (dsh-emacs--chat-buffers (make-hash-table :test #'equal))
+          (dsh-emacs--pinned-sessions (make-hash-table :test #'equal))
+          (dsh-emacs-session--filter-ws-id nil)
+          (dsh-emacs-session--filter-ws-title nil)
+          (dsh-emacs-session-recents-limit 0)
+          (dsh-emacs-events--host-repaint-last nil)
+          (dsh-emacs-events--host-repaint-timer nil)
+          (dsh-emacs-events--host-repaint-pending-buffer nil)
+          (dsh-emacs-events--host-repaint-pending-ids nil)
+          reply)
+      (dsh-emacs-session--render)
+      (let ((text (buffer-string)))
+        (should (and (string-match-p "WS A" text)
+                     (string-match-p "WS B" text)
+                     (< (string-match-p "WS A" text)
+                        (string-match-p "WS B" text)))))
+      (cl-letf (((symbol-function 'dsh-emacs-server-ensure) #'ignore)
+                ((symbol-function 'dsh-emacs--rpc-async)
+                 (lambda (method _args callback)
+                   (should (equal method "workspace/insertBefore"))
+                   (setq reply callback)))
+                ((symbol-function 'dsh-emacs-list-workspaces) #'ignore))
+        (dsh-emacs-move-workspace "w-b" "w-a")
+        (should reply)
+        (funcall reply t '((workspaceIds . ["w-b" "w-a"]))))
+      (let ((text (buffer-string)))
+        (should (< (string-match-p "WS B" text)
+                   (string-match-p "WS A" text))))
+      ;; The local order must survive an unrelated targeted row refresh.
+      (dsh-emacs-events--host-item
+       nil '((type . "projection") (sessionId . "b")
+             (changes . [((key . "title") (val . "Beta renamed"))])))
+      (let ((text (buffer-string)))
+        (should (string-match-p "Beta renamed" text))
+        (should (< (string-match-p "WS B" text)
+                   (string-match-p "WS A" text)))))))
 
 (provide 'dsh-test-session)
 ;;; dsh-test-session.el ends here
