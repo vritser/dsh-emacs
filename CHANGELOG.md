@@ -10,6 +10,11 @@ minor) and stay undated until the release is cut.
 
 ### Changed
 
+- **Find ↻ Continue beside This turn failed.** The button uses the chat
+  accent color and stays visible when you fold the error. In narrow
+  windows it moves below the details so the whole label fits.
+  (rationale: [postmortem/246](postmortem/246-inline-continuation.md))
+
 - **Remove Context injection rows from chat and history.** Background
   context updates and compaction checkpoints no longer add lines below
   tool results. You can still expand `Context recall` to read material

@@ -65,7 +65,7 @@ Pinned and Recents groups are configurable in
 | `C-u C-c C-c` | Steer the running turn |
 | `C-c C-b` | Interrupt the running turn |
 | `C-c y` / `C-c n` | Allow a pending tool call once / reject it |
-| `RET` on `Continue` | [Continue a failed generation](docs/customization.md#continuing-a-failed-generation) |
+| `RET` on `↻ Continue` | [Continue a failed generation](docs/customization.md#continuing-a-failed-generation) |
 | `C-c C-q` / `C-c C-j` | [Manage pending messages / background jobs](docs/customization.md#queue-and-job-menus) |
 | `C-c C-m` / `C-c C-e` | Select model / reasoning effort ([model picker](docs/model-picker.md)) |
 | `C-c C-a` / `C-c C-v` / `C-c C-d` | Stage file / paste clipboard image / discard attachments |

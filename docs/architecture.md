@@ -234,8 +234,9 @@ key table and actions.
 
 The renderer supplies a complete alist snapshot with identity, labels, body,
 border style, optional header/body faces, and the non-foldable flag. An
-optional `:footer` keeps its own styling and stays visible below the
-content even when the body is folded. Optional
+optional `:footer` stays visible even when the body is folded. With
+`:inline-footer`, a minimal row places the footer beside the labels if
+it fits. Otherwise it stays below the content. Optional
 `padding` adds a blank line above and below the fragment; standalone
 diagnostics use it to retain their spacing when folded or replaced. Padding
 belongs to the fragment bounds but carries neither header nor body faces.
@@ -1434,8 +1435,9 @@ retires the previous choice. A live turn start also advances the watermark
 so late control frames cannot restore an earlier error.
 
 The renderer keys the error row by sequence. Either the row or the
-projection can arrive first. The button occupies the footer, leaving the
-header width for the title and error code. Updating the footer preserves
+projection can arrive first. The
+[inline footer](../postmortem/246-inline-continuation.md) places the
+button after the title and error code when space permits. Updates preserve
 the fold state. Selecting the button rechecks the exact failure, both
 connections, busy state, pending submissions and inbox. The command shares
 prompt tracking and confirmation with ordinary sends, leaving the composer

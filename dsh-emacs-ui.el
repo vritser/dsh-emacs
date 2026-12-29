@@ -316,14 +316,17 @@ two-space gap."
 
 (cl-defun dsh-emacs-ui-make-fragment (&key (namespace-id "global") (block-id "1")
                                            label-left label-right body footer
+                                           inline-footer
                                            (style 'rounded) status
                                            header-face body-face non-foldable padding
                                            padding-above)
   "Create a complete fragment snapshot as an alist.
 NAMESPACE-ID and BLOCK-ID identify the block.  LABEL-LEFT, LABEL-RIGHT,
 BODY and FOOTER may be nil to clear their content on update.  FOOTER
-is a single styled line that stays visible when folded.  STYLE is rounded,
-sharp or minimal.  STATUS is opaque caller metadata, not a face.
+is a single styled line that stays visible when folded.  INLINE-FOOTER
+lets a minimal header append that line when it fits, including any
+leading space.  STYLE is rounded, sharp or minimal.  STATUS is opaque
+caller metadata, not a face.
 HEADER-FACE styles the header row only (icon, title, summary, fold
 indicator); BODY-FACE styles the expanded body only.  There is no
 whole-block face.  Both merge after embedded text faces, preserving icon
@@ -344,6 +347,7 @@ that would copy the function and defeat the identity the cache relies on."
         (cons :body (if (functionp body) body
                       (dsh-emacs-ui--string-or-nil body)))
         (cons :footer (dsh-emacs-ui--string-or-nil footer))
+        (cons :inline-footer inline-footer)
         (cons :style style)
         (cons :status status)
         (cons :header-face header-face)
@@ -627,10 +631,13 @@ WIDTH, when supplied, is the body width already measured by the caller."
                                 (copy-sequence text))))
                   (setf (alist-get :body-cache state) cache))
                 (nth 2 cache)))))
-         (header (concat (dsh-emacs-ui--top-border
-                          (map-elt model :label-left) (map-elt model :label-right)
-                          collapsed style non-foldable width)
-                         "\n"))
+         (labels (dsh-emacs-ui--top-border
+                  (map-elt model :label-left) (map-elt model :label-right)
+                  collapsed style non-foldable width))
+         (footer (map-elt model :footer))
+         (inline (and footer (eq style 'minimal) (map-elt model :inline-footer)
+                      (<= (+ (string-width labels) (string-width footer)) width)))
+         (header (concat labels (when inline footer) "\n"))
          (lines (cond
                  ((and collapsed body)
                   (unless (eq style 'minimal)
@@ -639,14 +646,13 @@ WIDTH, when supplied, is the body width already measured by the caller."
                  ((or body (not (eq style 'minimal)))
                   (dsh-emacs-ui--body-region body width style))))
          (body-text (when lines (concat (mapconcat #'identity lines "\n") "\n")))
-         (footer (map-elt model :footer))
          (padding-above (if (or (map-elt model :padding)
                                 (map-elt model :padding-above))
                             "\n" ""))
          (padding-below (if (map-elt model :padding) "\n" ""))
          (offset (length padding-above))
          (text (concat padding-above header body-text
-                       (when footer
+                       (when (and footer (not inline))
                          (concat (dsh-emacs-ui--body-line footer width style) "\n"))
                        (unless (eq style 'minimal)
                          (concat (dsh-emacs-ui--bottom-border style width) "\n"))

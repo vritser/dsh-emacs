@@ -4943,20 +4943,22 @@ Never recreate missing history.  Updates retain the row's fold state."
                (show (and block (equal id seq)))
                (icon (and show (eq dsh-emacs-render-style 'full)
                           (dsh-emacs-composer--action-image
-                           dsh-emacs-render--continuation-svg 'link)))
+                           dsh-emacs-render--continuation-svg 'dsh-emacs-accent-face)))
                (model (and block (copy-alist (get-text-property
                                               (car block) 'dsh-emacs-ui-state)))))
           (when model
-            (setf (map-elt model :footer)
+            (setf (map-elt model :inline-footer) show
+                  (map-elt model :footer)
                   (when show
-                    (make-text-button
-                     (concat (when icon
-                               (concat (propertize " " 'display icon) " "))
-                             (propertize "Continue" 'face 'link))
-                     nil 'follow-link t 'mouse-face 'highlight
-                     'help-echo "Continue this failed generation"
-                     'action #'dsh-emacs-render--continue-action
-                     'dsh-emacs-failure-seq seq)))
+                    (concat
+                     "  "
+                     (make-text-button
+                      (concat (propertize "↻" 'display icon) " Continue")
+                      nil 'face 'dsh-emacs-accent-face
+                      'follow-link t 'mouse-face 'highlight
+                      'help-echo "Continue this failed generation"
+                      'action #'dsh-emacs-render--continue-action
+                      'dsh-emacs-failure-seq seq))))
             (dsh-emacs-ui-update-fragment model))
           (setq dsh-emacs-render--shown-continuation (and show seq)))))))
 

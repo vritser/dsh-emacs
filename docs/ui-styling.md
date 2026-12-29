@@ -40,10 +40,11 @@ pi-mono):
   and compaction error rows render the title in bold red
   (`dsh-emacs-tool-error-face` in `full`, muted bold in `simple`) and expand
   the readable message below; a model failure's muted error code rides on the
-  turn's `Failed` activity header. For recoverable errors, the `Continue` link
-  stays on its own line even when the explanation is folded. In `full`,
-  graphical frames with SVG support show a clockwise retry arrow in the link
-  color before the label. In `simple`, the link is text only.
+  turn's `Failed` activity header. For recoverable errors, `↻ Continue`
+  follows the title and any error code. The button uses `dsh-emacs-accent-face`,
+  moves below the details when space is tight and stays visible when folded.
+  The arrow is an SVG in `full` on supported graphical frames and a text
+  glyph elsewhere.
   Normal automatic compaction summaries retain their terminal-style icon in
   `full` style.
 - **Mode-line stats**: a compact status section spliced into the mode line (model, effort, preset,

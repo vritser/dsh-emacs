@@ -766,7 +766,7 @@ input-area draft (which carries no such property) is not counted."
        '((type . "turn/end") (seq . 10)
          (data (reason (kind . "error") (error . "Latest")))))
       (dsh-emacs-events--apply-snapshot-projections "recover" '((asOfSeq . 11)))
-      (should (string-match-p "Latest\n.*Continue" (buffer-string)))
+      (should (string-match-p "This turn failed .*Continue\nLatest" (buffer-string)))
       (dsh-emacs-events--host-session-status "recover" t)
       (should-not (string-match-p "Continue" (buffer-string)))
       (should-error (dsh-emacs-continue-generation) :type 'user-error)
