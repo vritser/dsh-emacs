@@ -1356,17 +1356,6 @@ PROVIDER is recorded on the source for webhook titles."
                             (vector (list (cons 'type "text")
                                           (cons 'text text)))))))))
 
-(defun dsh-emacs-test--context-injection-message
-    (seq kind text &optional source-extra)
-  "Return a user/message at SEQ with context source KIND and body TEXT.
-SOURCE-EXTRA entries extend the source alist, for example instruction paths."
-  (let* ((event (dsh-emacs-test--render-trigger-message
-                 seq (format "context-%s" seq) kind text))
-         (source (assoc 'source (cdr (assoc 'data (cdr event))))))
-    (when source-extra
-      (setcdr source (append (cdr source) source-extra)))
-    event))
-
 (defun dsh-emacs-test--turn-trigger-events
     (seq turn time kind &optional provider process)
   "Return events from SEQ for TURN woken by a claimed KIND notice.
@@ -1498,7 +1487,7 @@ so the turn owns a foldable activity."
 (ert-deftest dsh-emacs-test-render-turn-trigger-opening-batch ()
   :tags '(dsh-unit)
   ;; The opening batch is the non-canceled claims between turn/start and the
-  ;; first step/start.  A hidden injection spends a slot, not the attribution.
+  ;; first step/start.  Only appended messages spend a slot.
   (with-temp-buffer
     (dsh-emacs-mode)
     (let ((base 1793007494000))
@@ -1513,8 +1502,11 @@ so the turn owns a foldable activity."
                       (cons 'data (list (cons 'turn 1) (cons 'step 1))))
                 (dsh-emacs-test--render-trigger-message
                  5 "ctx-1" "agent-instructions" "hidden context body")
+                (cons '(surfaceOp . ((op . "replace") (startSeq . 5) (endSeq . 5)))
+                      (dsh-emacs-test--render-trigger-message
+                       6 "checkpoint" "spine-checkpoint" "compressed history"))
                 (dsh-emacs-test--render-trigger-message
-                 6 "wake-1" "agent-message" "wake body")))
+                 7 "wake-1" "agent-message" "wake body")))
         (dsh-emacs-render-event event))
       (should (= (how-many "Task message received" (point-min) (point-max))
                  1))
@@ -1549,107 +1541,76 @@ so the turn owns a foldable activity."
                                     (buffer-string)))
         (should-not (string-match-p "steer body" (buffer-string)))))))
 
-(ert-deftest dsh-emacs-test-render-context-injection-rows ()
+(ert-deftest dsh-emacs-test-render-context-injections-stay-hidden-after-tool ()
   :tags '(dsh-unit)
-  (with-temp-buffer
-    (dsh-emacs-mode)
-    (let ((events
-           (list
-            (dsh-emacs-test--context-injection-message
-             1 "agent-instructions" "instruction body"
-             '((changes . [((path . "AGENTS.md"))
-                            ((path . "packages/AGENTS.md"))
-                            ((path . "AGENTS.md"))])))
-            (dsh-emacs-test--context-injection-message
-             2 "runtime-context" "runtime body")
-            (dsh-emacs-test--context-injection-message
-             3 "skill-catalog" "catalog body")
-            (dsh-emacs-test--context-injection-message
-             4 "time-context" "time body")
-            (dsh-emacs-test--context-injection-message
-             5 "custom-context" "custom body"))))
-      (dolist (event events) (dsh-emacs-render-event event))
-      (dolist (label '("Context injection · AGENTS.md, packages/AGENTS.md"
-                       "Context injection · runtime-context"
-                       "Context injection · skill-catalog"
-                       "Context injection · time-context"
-                       "Context injection · custom-context"))
-        (ert-info ((format "context-injection-label=%s" label))
-          (should (string-match-p (regexp-quote label) (buffer-string)))))
-      (should (= (how-many "Context injection ·" (point-min) (point-max)) 5))
-      ;; Consecutive injections are one compact group, like Web's rows.
-      (goto-char (point-min))
-      (search-forward "Context injection · AGENTS.md, packages/AGENTS.md")
-      (let ((end (point)))
-        (search-forward "Context injection · runtime-context")
-        (should-not (string-match-p
-                     "\n[ \t]*\n"
-                     (buffer-substring-no-properties end (match-beginning 0)))))
-      (dolist (body '("instruction body" "runtime body" "catalog body"
-                      "time body" "custom body"))
-        (ert-info ((format "context-injection-folded=%s" body))
-          (should-not (string-match-p body (buffer-string)))))
-      ;; The context row is a normal folded fragment: its label expands
-      ;; locally, exactly like the trigger and goal notices above it.
-      (goto-char (point-min))
-      (search-forward "Context injection · runtime-context")
-      (goto-char (match-beginning 0))
-      (dsh-emacs-ui-toggle-fragment)
-      (should (string-match-p "runtime body" (buffer-string))))))
+  (dolist (delivery '(live history))
+    (with-temp-buffer
+      (dsh-emacs-mode)
+      (dsh-emacs-render-event
+       (dsh-emacs-test--tool-call-event 1 "c" "bash" "{\"command\":\"pwd\"}"))
+      (dsh-emacs-render-event
+       (dsh-emacs-test--tool-result-event 2 "c" nil 0 "/tmp"))
+      (let* ((before (buffer-string))
+             (events
+              (cl-loop for kind in '("agent-instructions" "runtime-context"
+                                     "skill-catalog" "time-context" "custom-context")
+                       for seq from 3
+                       collect (cons '(surfaceOp . "append")
+                                     (dsh-emacs-test--render-trigger-message
+                                      seq kind kind "hidden context")))))
+        (if (eq delivery 'live)
+            (dolist (event events)
+              (dsh-emacs-events--dispatch-event (current-buffer) event)
+              (should (equal (buffer-string) before)))
+          (let ((entries (mapcar (lambda (event) (list (cons 'event event)))
+                                 events)))
+            (should (= (dsh-emacs-render-history-events entries) 5))
+            (should (= (dsh-emacs-render-history-events entries) 0))
+            (should (equal (buffer-string) before))))
+        (should (= dsh-emacs--anchor-seq 7))))))
 
-(ert-deftest dsh-emacs-test-render-context-injection-recall ()
+(ert-deftest dsh-emacs-test-render-context-recall ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-emacs-mode)
     (dsh-emacs-render-event
-     (dsh-emacs-test--context-injection-message
-      1 "session-reference" "recall body"
-      '((references . [((sessionId . "sess-a") (label . "Session A"))
-                        ((sessionId . "sess-b") (label . "Session B"))]))))
-    (should (string-match-p
-             (regexp-quote "Context recall · Session A, Session B")
-             (buffer-string)))
-    (should-not (string-match-p "recall body" (buffer-string)))))
+     '((type . "user/message") (seq . 1)
+       (data (source (kind . "session-reference")
+                     (references . [((sessionId . "sess-a") (label . "Session A"))
+                                    ((sessionId . "sess-b") (label . "Session B"))]))
+             (content . [((type . "text") (text . "recall body"))]))))
+    (should-not (string-match-p "recall body" (buffer-string)))
+    (goto-char (point-min))
+    (search-forward "Context recall · Session A, Session B")
+    (goto-char (match-beginning 0))
+    (dsh-emacs-ui-toggle-fragment)
+    (should (string-match-p "recall body" (buffer-string)))))
 
-(ert-deftest dsh-emacs-test-render-context-injection-history-replay ()
-  :tags '(dsh-unit)
-  (with-temp-buffer
-    (dsh-emacs-mode)
-    (let ((entry (list (cons 'event
-                             (dsh-emacs-test--context-injection-message
-                              1 "runtime-context" "runtime body")))))
-      ;; The snapshot anchor gates an identical reconnect catch-up.
-      (dsh-emacs-render-history-events (list entry))
-      (dsh-emacs-render-history-events (list entry))
-      (should (= (how-many "Context injection · runtime-context"
-                           (point-min) (point-max))
-                 1))
-      (should-not (string-match-p "runtime body" (buffer-string))))))
-
-(ert-deftest dsh-emacs-test-render-context-injection-work-details ()
+(ert-deftest dsh-emacs-test-render-context-recall-work-details ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-emacs-mode)
     (let* ((dsh-emacs-fold-work-details t)
-           (base 1793007494000)
-           (human (dsh-emacs-test--human-turn-events 1 1 base))
-           (context (dsh-emacs-test--context-injection-message
-                     3 "runtime-context" "runtime body"))
-           (events (append (cl-subseq human 0 2) (list context)
-                           (cl-subseq human 2))))
-      (dsh-emacs-render-history-events
-       (mapcar (lambda (event) (list (cons 'event event))) events))
-      ;; Context is process activity: a settled turn includes it in the same
-      ;; Completed-in disclosure as thinking and tool cards.
+           (human (dsh-emacs-test--human-turn-events 1 1 1793007494000))
+           (recall (dsh-emacs-test--render-trigger-message
+                    4 "r" "session-reference" "recall body")))
+      (dolist (event (nthcdr 3 human))
+        (cl-incf (alist-get 'seq event)))
+      (let ((entries (mapcar (lambda (event) (list (cons 'event event)))
+                             (append (cl-subseq human 0 3) (list recall)
+                                     (nthcdr 3 human)))))
+        (dsh-emacs-render-history-events entries)
+        (dsh-emacs-render-history-events entries))
+      (should (= (how-many "Context recall" (point-min) (point-max)) 1))
       (goto-char (point-min))
-      (search-forward "Context injection")
+      (search-forward "Context recall · session-reference")
       (should (invisible-p (match-beginning 0)))
       (goto-char (point-min))
       (search-forward "Completed")
       (goto-char (match-beginning 0))
       (dsh-emacs-ui-toggle-fragment)
       (goto-char (point-min))
-      (search-forward "Context injection")
+      (search-forward "Context recall")
       (should-not (invisible-p (match-beginning 0))))))
 
 (ert-deftest dsh-emacs-test-render-turn-trigger-prepend-keeps-tail-state ()
@@ -2876,13 +2837,8 @@ so the turn owns a foldable activity."
 
 ;; --- Test 121: model-only surface replacement copies do not enter the human
 ;; record ---
-;; A surface event is either `append' (entered the transcript at its own log
-;; position) or `{op:"replace"}' (shadows an existing range so the MODEL sees
-;; the newer copy). Replacements are the wrong source for a human transcript:
-;; dsh compaction checkpoints are `user/message' copies already skipped by the
-;; source-kind filter, but a pruned `tool/result' shares its `callId' with the
-;; record it shadows and has no source filter, so without this check the same
-;; tool card is painted twice.
+;; A pruned `tool/result' shares the original card's call ID.  Only the
+;; append record supplies the output the reader can inspect.
 (ert-deftest dsh-emacs-test-render-render-replacement-predicate ()
   :tags '(dsh-unit)
   (ert-info ((format "%s" "render-replacement-predicate"))

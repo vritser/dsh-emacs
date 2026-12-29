@@ -98,7 +98,8 @@ Pinned and Recents groups are configurable in
   [Folding rules](docs/web-folding.md).
 - **`@` references, `/` commands & skills**: `TAB`-complete server-side files,
   sessions, and plugins with `@`, or slash commands (`/plan`, `/plan off`) and
-  skills with `/`. See [@ references](docs/reference.md),
+  skills with `/`. Expand `Context recall` to read the text from referenced
+  sessions. See [@ references](docs/reference.md),
   [Slash commands](docs/slash-commands.md), and [Skills](docs/skills.md).
 - **Attachments & local shell**: Stage files (`C-c C-a`), paste clipboard images
   (`C-c C-v`), or drag-and-drop. Prefix commands with `!` (e.g. `!git status`)

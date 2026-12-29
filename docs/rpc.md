@@ -2321,14 +2321,12 @@ The event envelope used for persistence/transport (the wire shape
   (`user/message` 61 = compaction summaries, `system/message` 5 = system prompt
   rewrites, `tool/result` 8 = tool result pruning), and there are instances falling
   inside the default 50-message window (`tail_distance=4`).
-  **Renderer discipline**: `system/message` is not rendered; `user/message` source
-  filtering (skip when `kind` is not `nil`/`user`) already covers compaction
-  checkpoint bodies (whose `source.kind` is `compact-checkpoint`); the separate
-  `compaction/summary` event supplies the visible summary row. `tool/result`
-  must itself check `surfaceOp.op == "replace"` and skip — it **shares the
-  `callId`** with the replaced record, and `data` has **no** source field to
-  rely on. dsh-emacs does
-  this via `dsh-emacs-render--replacement-p` + the dispatcher.
+  **Transcript rendering.** `dsh-emacs-render-event` uses
+  `dsh-protocol-replacement--from-alist` to consume replacement sequences
+  without drawing them. This keeps `user/message` checkpoints from counting
+  as new input and preserves the output when a pruned `tool/result` reuses
+  its call ID. The separate `compaction/summary` event supplies the visible
+  summary row.
 - **Measured evidence (a `session/follow` snapshot from the 0.1.5-rc.1 live
   service)**: header =
   `{"version":3,"id":"…","createdAt":…,"cwd":"…","isSeeded":false,
@@ -2447,9 +2445,8 @@ attempt), `tool/call`, `tool/result`, `turn/start`, `turn/end`, `request/header`
 event, so streaming text is either taken whole from
 `assistant/message.data.stream` or consumed from the §3.2.1 `assistant-stream`
 frames; `system/message` is a surface event and needs separate handling if the
-system prompt is rendered (most clients just skip it). A `replace` surfaceOp on
-`assistant/message`/`tool/result`/`system/message` means compaction shadowing — the
-rendering layer must replace old nodes per `sourceEventSeqs` rather than append.
+system prompt is rendered (most clients just skip it). A `replace` surfaceOp
+updates the model context. The transcript keeps the original rows (§7.1).
 State such as title and goal/todo is taken from projection keys
 (`title`/`goal`/`todos`/`plan`/…, §9) rather than directly from events. **At
 0.1.7 the queue is the `inbox` projection cell** and background jobs are the

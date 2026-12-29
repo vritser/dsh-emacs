@@ -135,7 +135,7 @@ nil for a leaner transcript."
   "Leading icon style for transcript event rows.
 `full' draws each row's own dsh-web icon: the per-tool SVG, the Think
 sparkle, the plan checklist, the goal and turn-trigger glyphs, and the
-context-injection outline.  Displays without SVG use their text or dot
+context-recall outline.  Displays without SVG use their text or dot
 fallbacks.  `simple' replaces every event
 icon with one compact dot in the row's accent color, like pi or Claude Code;
 tool dots follow their pending/success/error/stopped state, while row labels
@@ -646,15 +646,13 @@ glyph carrying that face."
    "caling-stroke\" d=\"M5.5 5L8 7.5L10.5 5\" stroke=\"__C__\"></"
    "path><path vector-effect=\"non-scaling-stroke\" d=\"M5.5 11"
    "H10.5\" stroke=\"__C__\"></path></svg>")
-  "dsh web's ContextInjection outline icon with a \"__C__\" stroke
-placeholder.")
+  "Session recall outline icon with a \"__C__\" stroke placeholder.")
 
-(defun dsh-emacs-render--context-injection-icon ()
-  "Return the context-injection leading glyph as a display string.
+(defun dsh-emacs-render--context-recall-icon ()
+  "Return the context recall glyph as a display string.
 With `dsh-emacs-render-style' `simple' this is one muted dot.
-Otherwise it is dsh web's ContextInjection icon tinted from
-`dsh-emacs-meta-face'; terminal Emacs without SVG falls back to the
-`⤓' glyph carrying that face."
+Otherwise use the outline icon tinted with `dsh-emacs-meta-face'
+or the `⤓' glyph on displays without SVG."
   (if (eq dsh-emacs-render-style 'simple)
       (dsh-emacs-render--simple-icon 'dsh-emacs-meta-face)
     (let ((glyph (propertize "⤓" 'face 'dsh-emacs-meta-face)))
@@ -666,7 +664,7 @@ Otherwise it is dsh web's ContextInjection icon tinted from
                             (face-foreground 'dsh-emacs-meta-face nil t)
                             "#8b949e")))
                 (dsh-emacs-render--cached-icon
-                 (list 'context-injection color)
+                 (list 'context-recall color)
                  (lambda ()
                    (propertize glyph
                                'display
@@ -2611,18 +2609,12 @@ style.  Adjacent text blocks form a single model-facing notice."
      :create-new t :expanded nil
      :insert-before (dsh-emacs-render--input-insert-point))))
 
-(defun dsh-emacs-render--context-injection-block (event message)
-  "Insert a folded row for the context injection MESSAGE from EVENT.
-A non-human user message can carry workspace instructions, runtime
-snapshots, skill catalogs or time context.  Naming that producer and
-leaving the body behind a disclosure matches the Web Context injection
-row.  A session reference is named Context recall; a skill invocation
-keeps decorating the preceding user message instead of adding a row."
-  (let* ((kind (dsh-protocol-message-source-kind message))
-         (title (if (equal kind "session-reference")
-                    "Context recall"
-                  "Context injection"))
-         (producer (dsh-protocol-message-source-label message))
+(defun dsh-emacs-render--context-recall-block (event message)
+  "Insert a folded row for the session references in MESSAGE from EVENT."
+  (let* ((refs (dsh-protocol-message-references message))
+         (label (concat "Context recall · "
+                        (if refs (mapconcat #'car refs ", ")
+                          (dsh-protocol-message-source-kind message))))
          (time (dsh-emacs-render--event-time event))
          (text (dsh-emacs-render--text-from-content
                 (dsh-protocol-message-content message)))
@@ -2632,18 +2624,15 @@ keeps decorating the preceding user message instead of adding a row."
       :namespace-id (dsh-emacs-render--make-namespace)
       :block-id (format "context-%s"
                         (dsh-emacs-render--make-block-id event))
-      :label-left (concat (dsh-emacs-render--context-injection-icon) " "
-                          (propertize
-                           (if producer
-                               (format "%s · %s" title producer)
-                             title)
-                           'face (dsh-emacs-render--row-label-face
-                                  'dsh-emacs-meta-face)))
+      :label-left (concat (dsh-emacs-render--context-recall-icon) " "
+                          (propertize label
+                                      'face (dsh-emacs-render--row-label-face
+                                             'dsh-emacs-meta-face)))
       :label-right (and time
                         (propertize time 'face 'dsh-emacs-timestamp-face))
       :body body
       :style 'minimal
-      :status 'context-injection
+      :status 'context-recall
       :non-foldable (null body))
      :create-new t :expanded nil
      :insert-before (dsh-emacs-render--input-insert-point))))
@@ -2652,9 +2641,8 @@ keeps decorating the preceding user message instead of adding a row."
   "Apply one canonical user message from EVENT, returning its sequence.
 Confirm the existing echo by request ID or insert the author's block with
 any session REFERENCES.  A goal or waking notice opens a visible turn.
-Other context injections become collapsed rows named by their durable
-producer; a skill invocation decorates the preceding message even when
-the skill catalog has not loaded."
+Session references have a folded recall row.  A skill invocation decorates
+the preceding message.  Other context records consume no transcript space."
   (let* ((message (dsh-protocol-message--from-alist event))
          (kind (dsh-protocol-message-source-kind message))
          (id (dsh-protocol-message-request-id message))
@@ -2689,8 +2677,8 @@ the skill catalog has not loaded."
      ((equal kind "skill-invocation")
       (when-let* ((name (dsh-protocol-message-source-name message)))
         (dsh-emacs-render--decorate-last-user-gesture name)))
-     (t
-      (dsh-emacs-render--context-injection-block event message)))
+     ((equal kind "session-reference")
+      (dsh-emacs-render--context-recall-block event message)))
     ;; Even a hidden injection or a confirmed echo spends its claim slot.
     (when (and turn-start (> (plist-get dsh-emacs-render--turn :slots) 0))
       (cl-decf (plist-get dsh-emacs-render--turn :slots))))
@@ -6116,6 +6104,10 @@ REFERENCES supplies session links for a replayed user message."
     (unwind-protect
         (progn
           (pcase type
+            ;; Checkpoints and pruned results replace model context only.
+            ;; Consume their sequence without adding rows or confirming input.
+            ((guard replacement)
+             (setq seq (dsh-protocol-event-sequence--from-alist event)))
             ((or "llm/retry" "llm/retry-started" "compaction/start")
              (setq seq (dsh-protocol-event-sequence--from-alist event)))
             ("compaction/summary"
@@ -6151,12 +6143,7 @@ REFERENCES supplies session links for a replayed user message."
             ((or "approval/asked" "approval/decided")
              (dsh-emacs-render--approval-audit event)
              (setq seq (dsh-protocol-event-sequence--from-alist event)))
-            ;; A replacement `tool/result' rewrites what the model sees; the human
-            ;; card keeps the append-origin record.  Skipping the copy still counts
-            ;; the event as consumed (seq returned), so the dedup anchor advances.
-            ("tool/result" (if replacement
-                               (setq seq (dsh-protocol-event-sequence--from-alist event))
-                             (setq seq (dsh-emacs-render-tool-result event))))
+            ("tool/result" (setq seq (dsh-emacs-render-tool-result event)))
             ("command/run" (setq seq (dsh-emacs-render-command event)))
             ("command/done" (setq seq (dsh-emacs-render-command event)))
             ("turn/start" (setq seq (dsh-emacs-render-turn-start event)))

@@ -1,5 +1,7 @@
 # 225 — Show context-injection rows
 
+_Superseded by [245](245-context-recall-only.md) for ordinary injections._
+
 ## Background
 
 A `user/message` record can carry host context as well as authored text.

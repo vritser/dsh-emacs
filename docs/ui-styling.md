@@ -61,11 +61,11 @@ tool dots follow state — purple (`dsh-emacs-tool-icon-face`) pending, green
 error, and `dsh-emacs-tool-stopped-face` stopped. The live Think dot uses
 `dsh-emacs-thinking-face` and settles to the same muted grey when complete;
 todo dots use `dsh-emacs-tool-icon-face`, goal dots use
-`dsh-emacs-composer-goal-face`, and turn-trigger and context-injection
+`dsh-emacs-composer-goal-face`, and turn-trigger and context recall
 dots use `dsh-emacs-meta-face`. On non-graphical frames and in Emacs builds
 without SVG support there is no emoji fallback: `full` draws ordinary tool
 rows as one dot in the tool accent, while goal tools (the `◎` glyph) and
-the `✶` Think, `▤` todo, `➤` turn-trigger and `⤓` context-injection rows
+the `✶` Think, `▤` todo, `➤` turn-trigger and `⤓` context recall rows
 keep their text glyphs. The option restyles newly rendered rows only.
 
 ## User/Assistant messages
@@ -88,18 +88,12 @@ Historical user messages contain only their authored text; `❯` belongs to
 the editable input. Copying and yanking a user message preserves its text
 without carrying the rail, spacing or transcript identity into the destination.
 
-### Context injection rows
+### Context recall
 
-Non-human `user/message` records — workspace instructions, runtime context,
-skill catalogs, time context and recall records — are shown as collapsed
-`Context injection · <producer>` fragments in the turn's work details; a
-`session-reference` uses `Context recall · <labels>` instead. The producer
-comes from the durable source: instruction paths, recall labels, the skill
-name, or the source kind. `RET` or click expands the model-facing text.
-Unknown source kinds stay visible by that name, and skill-invocation
-evidence continues to decorate the preceding user message rather than adding
-a second row. Consecutive injection rows stack without blank lines between
-them.
+A `session-reference` adds a collapsed `Context recall · <labels>` row to
+the turn's work details. Press `RET` or click to read the recalled text.
+Workspace instructions, runtime snapshots, skill catalogs and time updates
+add no rows. Skill invocations still mark the preceding user message.
 
 ### Slash gestures in user messages
 

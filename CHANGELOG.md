@@ -8,6 +8,14 @@ minor) and stay undated until the release is cut.
 
 ## 0.9.2 - Unreleased
 
+### Changed
+
+- **Remove Context injection rows from chat and history.** Background
+  context updates and compaction checkpoints no longer add lines below
+  tool results. You can still expand `Context recall` to read material
+  from referenced sessions.
+  (rationale: [postmortem/245](postmortem/245-context-recall-only.md))
+
 ### Fixed
 
 - **Reduce pauses when navigating a chat while subagents run.** Usage-only

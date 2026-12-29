@@ -2839,10 +2839,9 @@ replacements are the wrong source for a human transcript, because painting
 one would show conversation the user already saw a second time.  The record
 still belongs in the log — it is the state the next request is built from.
 
-Compaction checkpoints are already skipped by the `user/message' source
-filter (their source kind is `plugin'), but a pruned `tool/result'
-replacement shares its `callId' with the record it shadows and has no
-source filter, so without this check the same tool card is painted twice."
+The renderer checks this before dispatch so a compaction checkpoint
+cannot count as new input and a pruned tool result cannot overwrite
+the original card."
   (equal "replace"
          (dsh-protocol--field
           'op (dsh-protocol--field 'surfaceOp event))))
@@ -2928,48 +2927,13 @@ Otherwise extract the chunk, key and sequence from the durable event."
                                         for label = (dsh-protocol--field 'label ref)
                                         when (and (stringp id) (not (equal id ""))
                                                   (stringp label))
-                                        collect (cons label id))))
-                                    (source-label
-                                     (unless (dsh-protocol-user-source-p
-                                              source-kind)
-                                       (let (paths)
-                                         (when (equal source-kind
-                                                      "agent-instructions")
-                                           (dolist (change
-                                                    (dsh-protocol--objects
-                                                     (dsh-protocol--field
-                                                      'changes source)))
-                                             (let ((path
-                                                    (dsh-protocol--field
-                                                     'path change)))
-                                               (when (and (stringp path)
-                                                          (not (string-empty-p
-                                                                path)))
-                                                 (unless (member path paths)
-                                                   (push path paths)))))
-                                           (setq paths (nreverse paths)))
-                                         (pcase source-kind
-                                           ("agent-instructions"
-                                            (if paths
-                                                (mapconcat #'identity paths
-                                                           ", ")
-                                              source-kind))
-                                           ("session-reference"
-                                            (or (and references
-                                                     (mapconcat #'car references
-                                                                ", "))
-                                                source-kind))
-                                           ("skill-invocation"
-                                            (or source-name source-kind))
-                                           (_ source-kind))))))))
+                                        collect (cons label id)))))))
   "Content and source evidence of a user or assistant message.
 ID identifies the durable message.  REQUEST-ID is the optional ID of the
 prompt that created it.  SOURCE-PROVIDER identifies webhook providers.
-SOURCE-STOP-REASON records how a waking subagent run ended.  SOURCE-LABEL
-is the producer label for context rows: instruction paths, recall labels,
-the skill name, or the source kind."
+SOURCE-STOP-REASON records how a waking subagent run ended."
   id content source-kind source-name source-provider source-stop-reason
-  references request-id source-label)
+  references request-id)
 
 (defun dsh-protocol-attachment-data--from-alist (value)
   "Return the encoded bytes in a session/attachment response VALUE."
