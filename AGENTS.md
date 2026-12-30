@@ -29,19 +29,44 @@ ownership map in `docs/architecture.md`.
 - **Reduce code by improving the model**: simpler state and control flow, not
   dedup-for-its-own-sake or file extraction to look tidy.
 
-## Verification (run after every change — never skip)
+## Verification cadence
 
-**One-shot gate: `scripts/verify.sh`** — the aggregated "definition of done"
+**Definition-of-done gate: `scripts/verify.sh`** — the aggregated gate
 (check-lisp over `dsh-check:files`, checker and runner self-tests, production
-byte-compile with free-variable warnings as failures, full unit suite, clean
-load silent, `git diff --check`, tree junk scan). Exit 0 only when everything
+byte-compile with free-variable warnings as failures, full unit suite, the
+tagged Motion Line tests when that optional library is available, clean load
+silent, `git diff --check`, tree junk scan). Exit 0 only when everything
 passes; any FAIL is a blocker (see rule 6 below).
+
+- **Once per completed code change set.** Run the full gate after the final
+  production, test, script or configuration edit, before review, push or
+  reporting done. Every completed change to executable Elisp, tests, build or
+  verification tooling needs a passing full gate on its exact final tree.
+- **Documentation-only edits do not need the full gate.** When the change set
+  touches only Markdown prose or Elisp comments/docstrings, run
+  `git diff --check` and the relevant link or rendering checks; if Elisp files
+  changed, still run `scripts/check-lisp.el` on them. Any executable Elisp,
+  test, script or configuration change restores the full-gate requirement.
+  When in doubt, run the full gate.
+- **During iteration, run targeted checks.** After each structural or logical
+  Elisp edit, run `scripts/check-lisp.el` on the changed files (step 1 below),
+  and run the affected subsystem tests or byte-compile as needed. Do not run
+  the full gate after every small edit.
+- **Reuse a passing gate while the verified tree is unchanged.** `git add`,
+  `git commit` and writing the commit message do not invalidate it. A later
+  edit to any tracked content, conflict resolution or hook that rewrites files
+  does; re-run the gate after such a change.
+- **Do not run a baseline gate by habit at task start.** A clean worktree with
+  green CI on HEAD already has a baseline. Run one at the start only when the
+  worktree is already dirty, when investigating an existing failure, or for
+  release and high-risk infrastructure work. A failing dirty baseline is
+  diagnostic, not acceptance of those failures in the completed change.
 
 **CI runs the same gate** on every push and pull request
 (`.github/workflows/ci.yml`) on Emacs 28.1 and a current stable release. A red
 run is a blocker even when the local gate passed; fix it before merging.
 
-The manual loop, in order:
+For a full gate run, or when diagnosing a failure, the checks in order:
 
 1. **Syntax check with `scripts/check-lisp.el` — MANDATORY, always first.**
    The only sanctioned judge of elisp syntax; every change must pass it.
@@ -358,8 +383,10 @@ refactors and renames.
 
 ## Definition of done (before finishing any change)
 
-- `scripts/verify.sh` exits 0 — one-shot gate for every machine-checkable
-  step
+- Code/test/script/config changes: `scripts/verify.sh` exits 0 on the final
+  change set — reuse the prior passing result if the verified tree has not
+  changed since. Documentation-only changes: `git diff --check` (plus
+  `scripts/check-lisp.el` for touched Elisp) and relevant doc checks pass.
 - `git diff` reviewed line-by-line for unintended changes (substantive
   review — not machine-checkable)
 - CHANGELOG / affected docs updated in the same change when user-visible
@@ -370,7 +397,7 @@ refactors and renames.
 
 What actually works when verifying front-end behaviour (`ask` prompts, completion
 front-ends, posframes) on this machine.  Editor-only lessons: batch tests and
-the repo gate are covered by §Verification above.
+the repo gate are covered by §Verification cadence above.
 
 ### Launch a real GUI Emacs from the shell
 

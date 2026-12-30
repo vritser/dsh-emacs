@@ -1053,7 +1053,7 @@
 ;; stub there cannot reach compiled code.  dsh's own elapsed clock still reads
 ;; `float-time', which is our interpreted code.
 (ert-deftest dsh-emacs-test-modeline-busy-case-shares-text-redraw ()
-  :tags '(dsh-unit)
+  :tags '(dsh-unit motion-line)
   (skip-unless (featurep 'motion-line))
   (progn
     (unless (boundp 'motion-line-current-time-function)
@@ -1149,7 +1149,7 @@
               (should (equal (dsh-emacs-modeline--doom-segment) "")))))))))
 
 (ert-deftest dsh-emacs-test-modeline-native-text-with-combined-activity ()
-  :tags '(dsh-unit)
+  :tags '(dsh-unit motion-line)
   (skip-unless (featurep 'motion-line))
   (with-temp-buffer
     (dsh-emacs-mode)
@@ -1388,7 +1388,7 @@
                              (unibyte-string 0 0 0))))))))))
 
 (ert-deftest dsh-emacs-test-modeline-whale-running-snapshot-keeps-playback-position ()
-  :tags '(dsh-unit)
+  :tags '(dsh-unit motion-line)
   (skip-unless (featurep 'motion-line))
   (with-temp-buffer
     (let ((now 100.0)
@@ -1429,7 +1429,7 @@
 
 ;; The running caption counts local busy time independently of its visual loop.
 (ert-deftest dsh-emacs-test-modeline-running-caption-starts-at-zero ()
-  :tags '(dsh-unit)
+  :tags '(dsh-unit motion-line)
   (skip-unless (featurep 'motion-line))
   (with-temp-buffer
     (let ((now 100.0)
@@ -1467,7 +1467,7 @@
 
 ;; Compaction takes over one activity slot without replacing the turn clock.
 (ert-deftest dsh-emacs-test-modeline-compaction-caption-replaces-running-status ()
-  :tags '(dsh-unit)
+  :tags '(dsh-unit motion-line)
   (skip-unless (featurep 'motion-line))
   (with-temp-buffer
     (dsh-emacs-mode)
@@ -1756,7 +1756,7 @@
           (should (equal (dsh-emacs--ml-busy-indicator) "")))))))
 
 (ert-deftest dsh-emacs-test-modeline-releases-paused-running-slot ()
-  :tags '(dsh-unit)
+  :tags '(dsh-unit motion-line)
   (skip-unless (featurep 'motion-line))
   (with-temp-buffer
     (let ((motion-line--timer nil)
