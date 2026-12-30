@@ -749,9 +749,18 @@
         (goto-char dsh-emacs--input-marker)
         (call-interactively (key-binding (kbd "TAB")))
         (should (= 1 completed))
+        (dsh-emacs-render-info "This turn failed" "Timed out" "failure-7")
+        (dsh-emacs-render-continuation 7)
         (dsh-emacs--approval-requested
          (current-buffer) "id" "s"
          '((toolName . "tool")))
+        (goto-char dsh-emacs--input-marker)
+        (call-interactively (key-binding (kbd "<backtab>")))
+        (should (equal (button-label (button-at (point))) "[Reject]"))
+        (call-interactively (key-binding (kbd "<backtab>")))
+        (should (equal (button-label (button-at (point))) "[Allow once]"))
+        (call-interactively (key-binding (kbd "<backtab>")))
+        (should (= (point) dsh-emacs--input-marker))
         (call-interactively (key-binding (kbd "TAB")))
         (should (equal (button-label (button-at (point))) "[Allow once]"))
         (call-interactively (key-binding (kbd "TAB")))

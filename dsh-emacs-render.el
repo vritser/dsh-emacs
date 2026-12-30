@@ -2991,15 +2991,7 @@ transcript; they are removed with the buffer on a session reset/replay."
 (defvar dsh-emacs--approval-queue)
 (declare-function dsh-emacs--approval-answer "dsh-emacs-interaction" (frame allow))
 (declare-function dsh-emacs--chat-has-approvals-p "dsh-emacs-interaction" ())
-(declare-function dsh-emacs-chat-tab "dsh-emacs" ())
 (declare-function dsh-emacs--composer-boundary "dsh-emacs-input" ())
-
-(defvar dsh-emacs-render--approval-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map button-map)
-    (define-key map (kbd "TAB") #'dsh-emacs-chat-tab)
-    map)
-  "Keep standard button activation while cycling between approval actions.")
 
 (defun dsh-emacs-render--approval-action (button)
   "Submit the decision attached to BUTTON in its original chat."
@@ -3067,7 +3059,7 @@ The HTTP acknowledgement can arrive before the durable decision."
             (if allow "[Allow once]" "[Reject]")
             'face (if allow 'dsh-emacs-tool-success-face
                     'dsh-emacs-tool-error-face)
-            'keymap dsh-emacs-render--approval-map 'follow-link t
+            'follow-link t
             'action #'dsh-emacs-render--approval-action
             'dsh-emacs-approval-frame frame 'dsh-emacs-allow allow))
          (buffer-string))))))
@@ -4344,7 +4336,17 @@ unfold preserve the styling."
   (pcase (button-get button 'dsh-emacs-reply-action)
     ('copy
      (kill-new (button-get button 'dsh-emacs-reply-text))
-     (message "Reply copied"))
+     (let* ((start (button-start button))
+            (end (button-end button))
+            (notice (make-overlay start end nil t)))
+       ;; A repeated copy gets its own lifetime.  An earlier timer can
+       ;; only remove the overlay it created.
+       (remove-overlays start end 'dsh-emacs-copy-notice t)
+       (overlay-put notice 'dsh-emacs-copy-notice t)
+       (overlay-put notice 'window (selected-window))
+       (overlay-put notice 'evaporate t)
+       (overlay-put notice 'display (propertize "Copied" 'face 'success))
+       (run-at-time 1 nil #'delete-overlay notice)))
     ('fork
      (unless dsh-emacs--buffer-session
        (user-error "No chat session in this buffer"))

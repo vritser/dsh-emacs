@@ -1576,22 +1576,117 @@ preset, context snapshot, title and workspace in one round trip."
 ;;;  Chat mode
 ;;; ---------------------------------------------------------------------------
 
+(defun dsh-emacs--chat-button (end backward)
+  "Find the next action in this window, moving in reverse if BACKWARD.
+Include draft END only when visible.  Visible approvals have their own
+cycle.  Otherwise put Continue first, followed by buttons in text order."
+  (let* ((window (get-buffer-window (current-buffer)))
+         (top (if window (window-start window) (point-min)))
+         (bottom (if window (window-end window t) (point-max)))
+         (limit (min bottom dsh-emacs--input-marker))
+         (pos top)
+         approvals continuation actions)
+    (while (and (< pos limit)
+                (setq pos (text-property-not-all pos limit 'button nil)))
+      (let ((button (button-at pos)))
+        (unless (or (< (button-start button) top) (invisible-p pos)
+                    (button-get button 'skip)
+                    (button-get button 'dsh-emacs-work-details))
+          (cond ((button-get button 'dsh-emacs-approval-frame)
+                 (push pos approvals))
+                ((button-get button 'dsh-emacs-failure-seq)
+                 (setq continuation pos))
+                (t (push pos actions))))
+        (setq pos (button-end button))))
+    (let* ((buttons (nreverse (or approvals actions)))
+           (order (if (and continuation (not approvals))
+                      (cons continuation buttons)
+                    buttons))
+           (stops (if backward (nreverse order) order))
+           (current (button-at (point)))
+           (tail (and current (memq (button-start current) stops))))
+      (if (>= (point) dsh-emacs--input-marker)
+          (car stops)
+        (or (if tail (cadr tail)
+              (cl-find-if (lambda (pos)
+                            (if backward (< pos (point)) (> pos (point))))
+                          stops))
+            (and (<= top end)
+                 (or (< end bottom) (= end bottom (point-max)))
+                 end)
+            (car stops))))))
+
+(defvar-local dsh-emacs--chat-focus nil
+  "Window-specific highlight carrying the origin of button navigation.")
+
+(defun dsh-emacs--chat-focus-key (command)
+  "Enable COMMAND only at the button selected in this window."
+  (when (and dsh-emacs--chat-focus
+             (eq (overlay-get dsh-emacs--chat-focus 'window) (selected-window))
+             (eql (overlay-start dsh-emacs--chat-focus) (point)))
+    command))
+
+(defun dsh-emacs--clear-chat-focus ()
+  "End button navigation without moving point."
+  (when dsh-emacs--chat-focus
+    (delete-overlay dsh-emacs--chat-focus)
+    (setq dsh-emacs--chat-focus nil)
+    (remove-hook 'pre-command-hook #'dsh-emacs--chat-focus-before-command t)
+    (remove-hook 'change-major-mode-hook #'dsh-emacs--clear-chat-focus t)))
+
+(defun dsh-emacs--chat-focus-before-command ()
+  "Keep focus across button navigation and copying the selected reply."
+  (unless (and (dsh-emacs--chat-focus-key t)
+               (or (memq this-command '(dsh-emacs-chat-tab dsh-emacs-chat-backtab
+                                        dsh-emacs-chat-cancel-navigation))
+                   (and (eq this-command 'push-button)
+                        (eq (get-text-property (point) 'dsh-emacs-reply-action)
+                            'copy))))
+    (dsh-emacs--clear-chat-focus)))
+
+(defun dsh-emacs--focus-chat-button (target)
+  "Move to TARGET and highlight its button, or finish at the draft."
+  (let ((button (button-at target)))
+    (cond
+     ((not button) (dsh-emacs--clear-chat-focus))
+     ((dsh-emacs--chat-focus-key t)
+      (move-overlay dsh-emacs--chat-focus target (button-end button)))
+     (t
+      (dsh-emacs--clear-chat-focus)
+      (setq dsh-emacs--chat-focus (make-overlay target (button-end button) nil t))
+      (overlay-put dsh-emacs--chat-focus 'window (selected-window))
+      (overlay-put dsh-emacs--chat-focus 'face 'highlight)
+      (overlay-put dsh-emacs--chat-focus 'evaporate t)
+      (overlay-put dsh-emacs--chat-focus 'origin (copy-marker (point) t))
+      (add-hook 'pre-command-hook #'dsh-emacs--chat-focus-before-command nil t)
+      (add-hook 'change-major-mode-hook #'dsh-emacs--clear-chat-focus nil t))))
+  (goto-char target))
+
+(defun dsh-emacs-chat-cancel-navigation ()
+  "Leave chat button navigation and restore point before the first TAB."
+  (interactive)
+  (when (dsh-emacs--chat-focus-key t)
+    (goto-char (overlay-get dsh-emacs--chat-focus 'origin))
+    (dsh-emacs--clear-chat-focus)))
+
 (defun dsh-emacs-chat-tab ()
-  "Visit the next approval action or complete the current draft.
-From an empty composer start at the first action.  From the last
-action return to the draft.  Text in the composer keeps its completion."
+  "Complete draft text or visit the next chat action.
+From an empty composer visit visible approvals, Continue or the first
+action in this window.  Press RET to activate a selected button."
   (interactive)
   (let* ((end (dsh-emacs--composer-boundary))
-         (in-input (and end (>= (point) dsh-emacs--input-marker)))
-         (start (cond (in-input (point-min))
-                      ((get-text-property (point) 'dsh-emacs-approval-frame)
-                       (button-end (button-at (point))))
-                      (t (point)))))
-    (if (and end (or (not in-input) (= end dsh-emacs--input-marker))
-             (dsh-emacs--chat-has-actionable-approvals-p))
-        (goto-char (or (text-property-not-all start end 'dsh-emacs-approval-frame nil)
-                       end))
-      (call-interactively #'completion-at-point))))
+         (draft (and end (>= (point) dsh-emacs--input-marker)))
+         (target (and end (or (not draft) (= end dsh-emacs--input-marker))
+                      (dsh-emacs--chat-button end nil))))
+    (cond (target (dsh-emacs--focus-chat-button target))
+          ((or draft (not end)) (call-interactively #'completion-at-point)))))
+
+(defun dsh-emacs-chat-backtab ()
+  "Visit the previous action in this chat window."
+  (interactive)
+  (when-let* ((end (dsh-emacs--composer-boundary))
+              (target (dsh-emacs--chat-button end t)))
+    (dsh-emacs--focus-chat-button target)))
 
 (defun dsh-emacs--approval-key (command)
   "Expose COMMAND only while this chat has an actionable approval card."
@@ -1631,6 +1726,13 @@ action return to the draft.  Text in the composer keeps its completion."
     (define-key map (kbd "M-p") #'dsh-emacs-input-history-back)
     (define-key map (kbd "M-n") #'dsh-emacs-input-history-forward)
     (define-key map (kbd "TAB") #'dsh-emacs-chat-tab)
+    (define-key map (kbd "<backtab>") #'dsh-emacs-chat-backtab)
+    (define-key map (kbd "C-g")
+                '(menu-item "" dsh-emacs-chat-cancel-navigation
+                            :filter dsh-emacs--chat-focus-key))
+    ;; Text buttons bind both keys in their own keymap.
+    (define-key map [remap forward-button] #'dsh-emacs-chat-tab)
+    (define-key map [remap backward-button] #'dsh-emacs-chat-backtab)
     ;; Up/Down, C-p and C-n land at the start of the target line in the
     ;; transcript; the commands keep stock editing motion in the composer.
     (define-key map [remap next-line] #'dsh-emacs-next-line)

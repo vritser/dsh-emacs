@@ -30,6 +30,113 @@ the position where the editable input starts."
   (redisplay t)
   (marker-position dsh-emacs--input-marker))
 
+(ert-deftest dsh-emacs-test-navigation-chat-buttons ()
+  "Skip disclosures and hidden actions, then return to the draft."
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (dsh-emacs-test--line-move-chat
+       (concat (propertize "Question" 'dsh-emacs-user-message t) "\n"
+               (make-text-button "Completed" nil 'dsh-emacs-work-details t) "\n"
+               (make-text-button "View changes" nil) "\n"
+               (make-text-button "Hidden" nil 'invisible t) "\n"
+               (make-text-button "Copy" nil) "  "
+               (make-text-button "Fork" nil) "\n")
+       "" t)
+      (goto-char dsh-emacs--input-marker)
+      (execute-kbd-macro (kbd "TAB"))
+      (should (looking-at "View changes"))
+      (execute-kbd-macro (kbd "TAB"))
+      (should (looking-at "Copy"))
+      (execute-kbd-macro (kbd "<backtab>"))
+      (should (looking-at "View changes"))
+      (execute-kbd-macro (kbd "TAB TAB"))
+      (should (looking-at "Fork"))
+      (execute-kbd-macro (kbd "TAB"))
+      (should (= (point) dsh-emacs--input-marker))
+      (execute-kbd-macro "draft")
+      (execute-kbd-macro (kbd "<backtab>"))
+      (should (looking-at "Fork"))
+      (execute-kbd-macro (kbd "TAB"))
+      (should (= (point) (dsh-emacs--input-end)))
+      (should (equal "draft" (dsh-emacs--get-input))))))
+
+(ert-deftest dsh-emacs-test-navigation-chat-focus-and-cancel ()
+  "Highlight the full button and return to the original draft offset."
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (dsh-emacs-test--line-move-chat
+       (concat (make-text-button "Copy" nil) "  "
+               (make-text-button "Fork" nil) "\n")
+       "abc def" t)
+      (goto-char (+ dsh-emacs--input-marker 3))
+      (should (eq (key-binding (kbd "C-g")) #'keyboard-quit))
+      (execute-kbd-macro (kbd "<backtab>"))
+      (should (looking-at "Fork"))
+      (let ((fork (point)))
+        (should (eq (get-char-property fork 'face) 'highlight))
+        (should (eq (get-char-property (+ fork 3) 'face) 'highlight))
+        (should-not (eq (get-char-property (+ fork 4) 'face) 'highlight))
+        (execute-kbd-macro (kbd "<backtab>"))
+        (should (looking-at "Copy"))
+        (should-not (eq (get-char-property fork 'face) 'highlight)))
+      ;; Incoming transcript text moves the origin, including a draft offset.
+      (dsh-emacs-render-info "Status" "New text")
+      (execute-kbd-macro (kbd "C-g"))
+      (should (= (point) (+ dsh-emacs--input-marker 3)))
+      (should (equal (dsh-emacs--get-input) "abc def"))
+      (should (eq (key-binding (kbd "C-g")) #'keyboard-quit))
+      (execute-kbd-macro (kbd "<backtab>"))
+      (let ((start (point)))
+        (execute-kbd-macro (kbd "C-f"))
+        (should-not (eq (get-char-property start 'face) 'highlight))
+        (should (eq (key-binding (kbd "C-g")) #'keyboard-quit))))))
+
+(ert-deftest dsh-emacs-test-navigation-chat-tab-window ()
+  "Both directions wrap within the selected view of an older round."
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (dsh-emacs-test--line-move-chat
+       (concat (make-text-button "Above" nil) "\n"
+               (make-text-button "Copy" nil) "  "
+               (make-text-button "Fork" nil) "\n"
+               (make-text-button "Below" nil 'dsh-emacs-approval-frame t) "\n")
+       "")
+      (goto-char (point-min))
+      (forward-line 1)
+      (set-window-start nil (point))
+      ;; Batch redisplay reports point-max even for a short window.
+      (cl-letf* ((limit (line-beginning-position 2))
+                 ((symbol-function 'window-end) (lambda (&rest _) limit)))
+        (execute-kbd-macro (kbd "<backtab>"))
+        (should (looking-at "Fork"))
+        (execute-kbd-macro (kbd "TAB"))
+        (should (looking-at "Copy"))
+        (should (= (point) (window-start)))
+        (execute-kbd-macro (kbd "TAB"))
+        (should (looking-at "Fork"))))))
+
+(ert-deftest dsh-emacs-test-navigation-chat-tab-prefers-continue ()
+  :tags '(dsh-unit)
+  (save-window-excursion
+    (with-temp-buffer
+      (dsh-emacs-test--line-move-chat
+       (concat (make-text-button "View changes" nil) "\n") "")
+      (dsh-emacs-render-info "This turn failed" "Timed out" "failure-7")
+      (dsh-emacs-render-continuation 7)
+      (goto-char dsh-emacs--input-marker)
+      (execute-kbd-macro (kbd "TAB"))
+      (should (equal 7 (button-get (button-at (point)) 'dsh-emacs-failure-seq)))
+      (should (eq (key-binding (kbd "RET")) #'push-button))
+      (execute-kbd-macro (kbd "TAB"))
+      (should (looking-at "View changes"))
+      (execute-kbd-macro (kbd "<backtab>"))
+      (should (equal 7 (button-get (button-at (point)) 'dsh-emacs-failure-seq)))
+      (execute-kbd-macro (kbd "<backtab>"))
+      (should (= (point) dsh-emacs--input-marker)))))
+
 (ert-deftest dsh-emacs-test-navigation-transcript-lands-on-line-start ()
   "Up/down in the transcript land at each line's start, not at its end."
   :tags '(dsh-unit)

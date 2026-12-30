@@ -207,6 +207,29 @@ glyphs.
   leading mark as a stopped-face dot instead of `◐`. Expanded card bodies keep
   their own content colors (for example an error footer or a todo checkbox).
 
+## Chat button navigation
+
+Press `TAB` in an empty composer to visit buttons in the current window.
+Press `Shift-TAB` to go backward and `RET` to activate the highlighted
+button. Moving between buttons never submits a request.
+
+While a button is highlighted, `C-g` returns to where you started, even
+in the middle of a draft. This also works immediately after copying a
+reply. Moving the cursor normally ends button navigation and restores
+the usual `C-g` binding.
+
+- While approval buttons are visible, the cycle includes only those
+  decisions and the composer.
+- Otherwise, **↻ Continue** comes first when available. Other buttons follow
+  in reading order, including **View changes**, **Copy** and **Fork**.
+  Folded content and disclosure titles are skipped.
+- After the last button, `TAB` returns to the end of the draft if it is
+  visible. When reading older messages, navigation wraps within the window.
+  Use `C-c >` to jump back to the draft from anywhere.
+
+In a nonempty draft, `TAB` keeps completing text. Use `Shift-TAB` to reach
+the last visible button without clearing the draft.
+
 ## Reading history
 
 | Key | Command | Behavior |
@@ -423,8 +446,8 @@ stream but does not replay already consumed events.
 ```
 
 - `copy`: copy that last reply's original Markdown, without tool cards or
-  footer text. Click or press `RET` on the button; `TAB`/`S-TAB` from a button
-  navigate buttons. Existing copy keybindings retain their behavior.
+  footer text. Click or press `RET` on **Copy**. The button shows **Copied**
+  for one second. Existing copy keybindings retain their behavior.
 - `fork`: create and open a child through that reply's durable event sequence.
   Hidden in subagent conversations; the existing command also enforces that
   restriction. The current session is unaffected.
@@ -949,12 +972,10 @@ are preserved. The shortcuts take precedence over global bindings such
 as a `C-c n` prefix only while this chat has an actionable approval
 (pending or awaiting retry), not while a decision is sending.
 
-You can also click **Allow once** or **Reject**. From an empty composer, press `TAB`
-to visit the first action, then `TAB` to advance and `RET` to submit.
-After the last action, `TAB` returns to the composer. In a nonempty draft
-`TAB` still completes text. Move point onto the card to reach its buttons
-without clearing the draft. Typing `y`, `n` or `C-g` elsewhere leaves
-requests pending.
+You can also click **Allow once** or **Reject**. From an empty composer,
+press `TAB` to visit the first visible approval button. Use
+[`TAB` or `Shift-TAB`](#chat-button-navigation) to move between decisions
+and `RET` to submit. Typing `y`, `n` or `C-g` elsewhere leaves requests pending.
 
 Each card waits for the server to acknowledge the decision before showing
 **Approved** or **Rejected**. On failure the buttons become available again.

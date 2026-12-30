@@ -76,7 +76,9 @@ Pinned and Recents groups are configurable in
 | `C-c C-l` / `C-c C-r` | Locate session in the list / refresh chat |
 | `C-p` / `C-n` (`Up` / `Down`) | Step through transcript lines; normal editing in composer |
 | `M-p` / `M-n` | Recall previous / next input |
-| `TAB` | Visit pending approvals, or complete `/`, `@`, paths, and words |
+| `TAB` / `Shift-TAB` | [Visit visible chat buttons](docs/customization.md#chat-button-navigation) forward / backward. Press `RET` to activate the highlighted button |
+| `C-g` while navigating buttons | Return to the position where you started |
+| `TAB` in a nonempty draft | Complete `/`, `@`, paths, and words |
 
 ### Workflow highlights
 

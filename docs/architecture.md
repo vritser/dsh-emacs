@@ -661,6 +661,22 @@ avoids rewriting unchanged rows; resize reflows Next Message even without a
 goal. The input prompt remains a plain `❯ ` run, with no queue-prefix scanning
 or text matching needed to remove stale previews.
 
+## Chat button navigation (`dsh-emacs.el`)
+
+The chat keymap binds `TAB` and `<backtab>` and remaps `forward-button`
+and `backward-button` so the same commands apply on text buttons.
+`dsh-emacs--chat-button` reads button properties within the selected
+window's bounds on each move. It skips invisible text and work disclosures.
+Visible approval decisions take priority, followed in their absence by
+Continue and the remaining actions. The draft end joins the cycle only
+when visible.
+
+The highlight overlay belongs to the selected window and carries a
+marker for the original position. A keymap filter enables `C-g` only at
+the highlighted button. Copying keeps the highlight and briefly replaces
+the button label with a separate display overlay. Each timer removes
+only its own overlay. See [decision 247](../postmortem/247-visible-chat-actions.md).
+
 ## Chat line movement (`dsh-emacs-input.el`)
 
 `dsh-emacs-mode-map` remaps `next-line` and `previous-line` to

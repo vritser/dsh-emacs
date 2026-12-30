@@ -6,7 +6,20 @@ All notable changes to this project are documented here. Format follows
 sections carry the planned next version (pre-1.0: `fix` → patch, features →
 minor) and stay undated until the release is cut.
 
-## 0.9.2 - Unreleased
+## 0.10.0 - Unreleased
+
+### Added
+
+- **Navigate visible chat actions with TAB and Shift-TAB.** From an empty
+  draft, jump to a pending approval or **Continue** first. Press `RET` to
+  activate the highlighted button or `C-g` to return to your starting
+  position. Navigation stays in the current window. `TAB` still completes
+  a nonempty draft.
+  (rationale: [postmortem/247](postmortem/247-visible-chat-actions.md))
+
+- **Confirm a copied reply in place.** The **Copy** button reads
+  **Copied** for one second after copying the original Markdown.
+  (rationale: [postmortem/247](postmortem/247-visible-chat-actions.md))
 
 ### Changed
 

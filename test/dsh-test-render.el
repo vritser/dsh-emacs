@@ -2016,6 +2016,32 @@ so the turn owns a foldable activity."
     (should-not (dsh-emacs-render--reply-footer-label 7 state '(fork) t))
     (should-not (dsh-emacs-render--reply-footer-label 7 state nil nil))))
 
+(ert-deftest dsh-emacs-test-render-footer-copy-feedback ()
+  "A short confirmation leaves the original button and reply intact."
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (insert (dsh-emacs-render--reply-footer-label
+             1 '(:reply-seq 2 :text "**answer**") '(copy fork) nil))
+    (goto-char (point-min))
+    (let ((original (buffer-string))
+          (kill-ring nil)
+          (interprogram-cut-function nil)
+          timers)
+      (cl-letf (((symbol-function 'run-at-time)
+                 (lambda (delay repeat fn &rest args)
+                   (should (and (> delay 0) (<= delay 2)))
+                   (should-not repeat)
+                   (push (lambda () (apply fn args)) timers))))
+        (button-activate (button-at (point)))
+        (should (equal (car kill-ring) "**answer**"))
+        (should (equal (get-char-property (point) 'display) "Copied"))
+        (button-activate (button-at (point)))
+        (funcall (cadr timers))
+        (should (equal (get-char-property (point) 'display) "Copied"))
+        (funcall (car timers))
+        (should-not (get-char-property (point) 'display))
+        (should (equal-including-properties original (buffer-string)))))))
+
 ;; Reply footers summarize a turn, not the session or just its last step.
 (ert-deftest dsh-emacs-test-render-footer-option-can-disable-row ()
   :tags '(dsh-unit)
