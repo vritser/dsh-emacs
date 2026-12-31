@@ -1068,6 +1068,8 @@
               "{\"request\":{\"sessionId\":\"s\",\"title\":\"Title\"}}")
              (dsh-protocol-session-cancel-request ("s")
                                                   "{\"request\":{\"sessionId\":\"s\"}}")
+             (dsh-protocol-session-resume-queue-request ("s")
+              "{\"request\":{\"sessionId\":\"s\"}}")
              (dsh-protocol-session-attachment-request
               ("s" ((attachmentId . "image-2") (mediaType . "image/png")
                     (bytes . 70) (width . 1) (height . 1)))

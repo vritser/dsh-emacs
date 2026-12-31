@@ -567,14 +567,10 @@ folded preview in the muted `dsh-emacs-composer-next-body-face`, or `≡ …` as
 text fallback when Emacs lacks SVG. Like the Goal Row and editable `❯` line,
 it uses the buffer background. The action cells share the queue manager's
 commands. The up arrow calls `dsh-emacs-queue--send-now`, which steers a
-running turn or submits text literally while idle. The edit cell calls
+running turn or resumes the entire idle queue in order. The edit cell calls
 `dsh-emacs-queue--edit-item` to read the replacement. It appears only for
 text-only items because editing replaces the whole content. The trash
-cell passes `delete` to `dsh-emacs-queue--update`. The queue owner
-rejects idle send-now for non-text items before any removal RPC. For text,
-it records input history before removal and tracks the queue update through
-`dsh-emacs--submit-track`. Only the originating session can continue with
-the literal prompt after the server confirms removal. Composer
+cell passes `delete` to `dsh-emacs-queue--update`. Composer
 withholds actions until the host supplies a queue item ID. Placement
 is part of the render signature so a change between queued and steering refreshes the buttons.
 So the read-only
@@ -820,10 +816,12 @@ gates each run behind `y-or-n-p` (see docs/shell-commands.md).
 
 ## Protocol layer (`dsh-emacs-protocol.el`)
 
-The implementation targets [dsh 0.3.0-rc.5](rpc.md#13-client-adoption-for-030).
+The client and default CLI installer target
+[dsh 0.4.0-rc.2](rpc.md#14-client-adoption-for-040).
+
 A control `projection` frame contains a batch of `{key, val}` changes.
-Its sequence is the watermark shared by the values. At 0.3.0-rc.4
-one frame can cover a whole log append batch. The protocol
+Its sequence is the watermark shared by the values. A single frame
+can cover a whole log append batch. The protocol
 decoder produces typed cells. Events repaints a displayed session list at
 most once per batch, only when a consumer requests it. Chat-only updates
 preserve pending activity repaints. When no window on any frame shows the
@@ -1303,6 +1301,7 @@ is the `client-request` envelope with `payload = {args: {...}}`:
 | `session/prompt` | Send a message (`mode: "queue"` = next turn, `"steer"` = wake the running agent; text and/or inline base64 image attachments; `requestId` dedups resends) |
 | `session/events` | Read one message-aligned history page before a cursor (feeds `C-c C-o`) |
 | `session/updateQueue` | Manage pending inbox items (`edit` text / `remove` / `steer` by itemId) |
+| `session/resumeQueue` | Wake an idle or cold session to consume its pending inbox in order (dsh 0.4.0) |
 | `session/cancel` | Interrupt the running turn (partial reply is kept, inbox preserved) |
 | `session/fork` | Branch through the latest completed turn, or the reply at point (`C-c C-y`, inclusive `atSeq`) |
 | `models/catalog` | Read the deployment catalog for both pickers. Disconnect can cancel this read. |
@@ -1519,8 +1518,21 @@ only its own mark. A delete mark expires when the item disappears from
 the inbox. A steer mark expires as soon as the item leaves the queued
 list, so a later claim of the steering item produces normal feedback.
 
-The manager uses RET or `C-c s` to send now,
-`C-c e` to edit, `C-c d` to delete, and `C-c x` to delete all after confirmation.
+The manager's `RET` and `C-c s` share the Next Message arrow's action.
+During a turn, `session/updateQueue` steers the selected queued item by ID.
+While idle, Emacs calls `session/resumeQueue` with just the chat's session ID,
+even for next-step input. The host claims pending next-step items in order,
+then one queued message per turn. It preserves message IDs and content.
+The RPC reply confirms acceptance. The `inbox` projection updates the mirror
+and triggers the usual feedback, even if it arrives before that reply.
+The client tracks the request with `dsh-emacs--submit-track`
+without recording input history, creating a prompt echo or marking a removal.
+On acceptance, `dsh-emacs-events-ensure-follow` starts the watchdog and
+recovers a missing chat stream. Only turn events change the busy indicator
+for a resume, since the server may accept an empty queue.
+See [decision 248](../postmortem/248-resume-pending-queue.md).
+
+`C-c e` edits, `C-c d` deletes, and `C-c x` deletes all after confirmation.
 
 ### Empty-queue feedback
 
@@ -2400,7 +2412,7 @@ See [decision 200](../postmortem/200-session-summary-refresh.md).
 ## Subagent conversations
 
 [Child controls](subagents.md#protocol-contracts) and history have different
-addressing rules in 0.3.0-rc.4. Only `subagent` origins get delegated
+addressing rules. Only `subagent` origins get delegated
 command restrictions. The list, workspace switcher and session mentions
 exclude side conversations and subagents from top-level candidates.
 Existing Rewind replacements use the ordinary visibility rules.

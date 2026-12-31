@@ -1,24 +1,25 @@
-# dsh RPC protocol reference for 0.3.0
+# dsh RPC protocol reference for 0.4.0
 
 This source audit compares
-[`dsh-v0.2.2-rc.1`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.1)
-(`66491b05e3`) with
-[`dsh-v0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.4)
-(`22a53e17f6`). It includes the intervening 0.2.3, 0.3.0 alpha and 0.3.0
-release-candidate changes.
+[`dsh-v0.3.0-rc.5`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.3.0-rc.5)
+(`42235f1263`) with
+[`dsh-v0.4.0-rc.2`](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.4.0-rc.2)
+(`29eacede0b`). It includes the intervening 0.4.0 alpha and release-candidate
+changes. §§1–10 describe the Host contract at 0.4.0-rc.2; earlier migration
+notes and adoption records remain historical.
 
-**Client compatibility.** dsh-emacs 0.9.1
-targets [0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5).
-See the [migration table](#08-030-migration)
-for the changed requests and the [adoption notes](#13-client-adoption-for-030)
-for verification scope.
+**Client compatibility.** The unreleased client and its default CLI installer
+target [dsh 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2).
+See the [0.4 migration table](#09-040-migration-source-audited-at-040-rc2)
+and [0.4 adoption notes](#14-client-adoption-for-040). For dsh-emacs 0.9.x
+and dsh 0.3.0-rc.5, see the [0.3 adoption notes](#13-client-adoption-for-030).
 
 - §§1–10 describe the Host contract. A profile's mounted plugins and the
   caller's access determine which operations are available.
-- §0 records successive migrations. §§11–12 retain earlier adoption notes
-  for 0.2.0 and 0.2.1. Use the current endpoint names in §4 for new code.
+- §0 records successive migrations. §§11–13 retain earlier adoption notes
+  for 0.2.0, 0.2.1 and 0.3.0. Use the current endpoint names in §4 for new code.
 - Unary calls use HTTP POST. Logical streams share the `/api/remote.mux`
-  WebSocket carrier. Session format remains V4, with 65 known event types.
+  WebSocket carrier. Session format remains V4, with 66 known event types.
 - Examples use wire names. In Emacs, encode requests and decode responses
   in `dsh-emacs-protocol.el`. Business code consumes decoded values.
 
@@ -339,6 +340,57 @@ and [projection publication](https://github.com/deepseek-ai/deepseek-harness/blo
 The guide directories identify earlier releases. This comparison uses the
 actual handlers at the two tags.
 
+### 0.9 0.4.0 migration (source-audited at 0.4.0-rc.2)
+
+The source comparison found **no mandatory wire migration for the RPCs and raw
+routes dsh-emacs calls today**. No used method, mux envelope, authentication
+route, upload route or changes-diff response was removed or renamed. The
+additions are optional; the important 0.4 changes are semantic. `rc.2` itself
+does not change any wire contract.
+
+| Area | Host contract at 0.4.0-rc.2 | Impact on dsh-emacs |
+|---|---|---|
+| Workspace identity and environments | Workspaces are identified by `workspaceId`; titles need not be unique, and `workspace/updateEnvironment` can give several Workspaces the same main directory. `workspace/create` resolves an existing directory to its existing Workspace (`created:false`); `workspace/rename` accepts duplicate titles and `workspace/name-conflict` is removed. `WorkspaceView` adds `defaultEnvironmentId`. `workspace/follow` adds `environments` to the baseline and `environment` / `environmentRemoved` increments. New `workspace/updateEnvironment` and `workspace/checkResources` (§4.4). | Existing calls and decoders remain compatible: extra keys are ignored and unknown increments are no-ops. Resolving a workspace by first path match can select the wrong duplicate; prefer `workspaceId`. Multi-folder display and editing are optional new UI. |
+| Workspace files | `workspaceFiles/read`, `readBytes`, `stat`, `list`, `changes`, `search` replace `path` with `WorkspaceLocation {path, hostId?}`. New `workspace-file/host-unavailable` and `host-not-authorized` (§4.16). | dsh-emacs never calls this namespace. Raw `/api/changes.summary`, `/api/changes.diff` and `/api/session/uploadFileBinary` are unchanged and must not be migrated to these RPCs. |
+| Session search | Unary `session/search` is removed. Streamed `session/searchStream` returns ranked snippets and UTF-16 highlight spans through the mux (§4.1). | No current Emacs caller. Search is an optional new feature; archived filtering, paging and missing-index states are new. |
+| Queue resume | New `session/resumeQueue {sessionId}` wakes an idle or cold Agent to claim pending items in inbox order: `nextStep` FIFO first, then one queued `nextTurn` prompt (§4.1, §8). | **Implemented.** The queue menu and Next Message arrow resume the idle queue with attachments intact. During a turn, they still steer by item ID. |
+| Fork rules | `session/fork` drops `origin:'side'`; `sidechat/fork` owns side-conversation creation. Cuts resolve only over stored events: cold-read synthetic interrupted-turn closers are not fork points, and an explicit `atSeq` must name a stored event (§4.1). | The request Emacs sends is unchanged. Fork of a cold interrupted session may now return `session/fork-unavailable`; surface that error instead of assuming every visible turn is forkable. |
+| Session events and compaction | Session format stays V4. `environment/change {id}` is the only added event type; `environment` is host-only, not a wire projection. `assistant/attempt` can now carry a successful reply discarded by a `max-tokens` retry. `compaction/summary` adds optional omission metadata (§7.2–7.3). | Unknown-event tolerance is now exercised by default; verify snapshot/history cursors. Review "Incomplete reply" wording for successful attempts. New optional fields can be ignored. |
+| Runtime retry lifecycle | Host `agent/request-error` is replaced by `agent/request-finish`; a successful `max-tokens` attempt may be committed as `assistant/attempt` and resent once after compaction. `agent/paused` / `agent/resumed` stay inside the Agent runtime. | Not on the `$events` allowlist. The observable effect is the `assistant/attempt` sequence above; no listener or decoder lives in Emacs. |
+| Host events | `$events` allowlist adds payloadless `auxiliary-model/changed`; existing forwarded events keep their shapes (§6.2). | Ignorable. There is no new projection or event Emacs must render for auxiliary models. |
+| Models and auxiliary preferences | `models/catalog` adds optional `auxiliarySlots` and `auxiliaryAutomatic`. Preferences use existing `settings/describe` / `settings/mutate` namespaces, not a new RPC namespace (§4.7, §4.29). | Existing primary model picker is compatible. Optional per-task model/effort UI needs settings CAS and conflict handling. |
+| Jobs | `JobView` adds optional `description` and `attached`. `job/list` omits attached foreground jobs until they detach; `job/follow` still follows an explicitly addressed attached job. | Emacs already ignores the fields. Foreground commands no longer appear in the background roster; optional display of `description`. |
+| Subagents and workflows | Structured output (`outputSchema` / `structured`) is removed; local forks inherit through the delegating step's start boundary. Workflow packages are removed, while `tool-workflow/*` event names remain readable and retired. | No used RPC removed. Richer inherited child history renders generically. Workflow events have no producer; old logs remain unknown records. |
+
+**Removed RPC names (none used by Emacs):** `session/search`, `session/page`,
+`execHostOption/state`, `execHostOption/setSelection`,
+`execHostOption/clearSelection`, and `forgePanel/{cancelWorktree,
+continueInProject,retryWorktree,stopCreation,worktreeBases,worktreeCleanup}`.
+**Added RPC names:** `session/searchStream`, `session/resumeQueue`,
+`workspace/updateEnvironment`, `workspace/checkResources`,
+`agentPresets/label`, experimental `execHostOption/{watchHosts,connect,
+createWorkspace}`, and experimental `worktreeUi/{follow,revisit,
+requestWorktree,cancelWorktree,stopCreation,retryWorktree,restoreWorktree,
+continueInProject,worktreeBases,worktreeCleanup}`. Experimental
+`execHostOption/*` and `worktreeUi/*` are not a current Emacs integration target.
+
+**rc.2 delta only.** `0.4.0-rc.2` adds no wire change over rc.1. On POSIX,
+new text files created by `write`, `apply_patch` Add File or
+`ctx.fs.writeText` request mode `0644` masked by the Host umask instead of
+`0600`; bytes writes stay `0600`, replacements preserve existing permission
+bits, and temporary files stay private until publication. This is Host
+filesystem behavior and needs no Emacs code. The other rc.2 changes are the
+Web-only turn-tail Fork button gate, layout/CSS fixes, benchmarks and CI.
+Node.js remains `^24.22.3 || >=26.13.1`; `pi-ai` remains `^1.11.0`.
+
+Upstream guides for the main transitions:
+[workspace identity by id](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/docs/upgrade-guide/v0.4.0-alpha.1/workspace-identity-by-id/guide.md),
+[explicit host workspace files](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/docs/upgrade-guide/v0.4.0-alpha.2/explicit-hostid-workspace-files/guide.md),
+[streamed session search](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/docs/upgrade-guide/v0.4.0-alpha.2/session-search-remote-stream/guide.md),
+[job detach](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/docs/upgrade-guide/v0.4.0-alpha.1/job-registry-detach/guide.md),
+[subagent fork inheritance](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/docs/upgrade-guide/v0.4.0-alpha.2/subagent-fork-step/guide.md),
+and [rc.2 new-file permissions](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.2/docs/upgrade-guide/v0.4.0-rc.2/new-text-file-permissions/guide.md).
+
 ## 1. Transport Layer
 
 | Channel | Path | Direction | Purpose |
@@ -630,7 +682,8 @@ client, for reference in later changes):
 |---|---|---|
 | `session/follow` | `{args:{request:{address, maxMessages?, turnWindow?, activate?, assistantStream?}}}` | Opening snapshot frame `snapshot` (header/cursor/records/hasMore/projections[/assistantStream]), followed by gapless `event` frames and optional `assistant-stream` frames (§7.1). **The client sends `activate: true` and `assistantStream: true`**; assistant deltas require the latter flag |
 | `session/control` | `{args:{}}` | Exactly one `baseline` per generation, then `projection` delta frames (§6.1). **0.1.7**: the `queue`/`jobs` frames are gone; the queue rides the `inbox` projection |
-| `workspace/follow` | `{args:{}}` | One `baseline` per generation, then `replace`/`upsert`/`remove`/`order`/`archived`/`pinned` (§4.4) |
+| `session/searchStream` | `{args:{request:{query, archived?, expanded?, seen?, continuation?}}}` | **0.4.0 stream**: zero or more `matches` frames followed by one `done`; ranked snippets and highlights (§4.1) |
+| `workspace/follow` | `{args:{}}` | One `baseline` per generation, then `replace`/`upsert`/`remove`/`order`/`archived`/`pinned`, plus **0.4.0** `environment`/`environmentRemoved` (§4.4) |
 | `workspaceFiles/changes` | `{args:{<scope>}}` | Workspace file change stream: `WorkspaceFileWatchFrame` (§4.16) |
 | `sessionStatus/follow` | `{args:{}}` | Reading reminders, baseline then replacement records (§4.30) |
 | `terminal/watch` | `{args:{sessionId}}` | Complete terminal roster snapshots (§4.20) |
@@ -852,16 +905,45 @@ The directory includes accessible children. The Web workspace tree
 The list spells the parent field `parentSessionId`. A follow header spells it
 `parentSession`. Only `origin: 'subagent'` establishes subagent ownership.
 
-#### session/search
+#### session/searchStream (stream; new in 0.4.0, replaces unary session/search)
 ```
-args     { request: { query: string } }
-value    { items: { sessionId, snippet }[], hasMore: boolean }
+open args { request: { query: string,
+                      archived?: 'exclude' | 'include' | 'only', // default exclude
+                      expanded?: boolean,
+                      seen?: SessionId[],
+                      continuation?: boolean } }
+items     { type:'matches', items: SessionSearchItem[] }  // zero or more batches
+          { type:'done', hasMore: boolean, available: boolean,
+            complete: boolean,
+            progress?: { state: 'indexing'|'settled'|'failed' } }  // exactly once
 ```
-query must be non-empty, ≤500 UTF-16 units, and contain no NUL (otherwise
-`gateway/bad-request`). It searches only the currently visible (unshadowed)
-user/assistant message surface. Candidates require a recorded cwd and exclude
-subagent and side origins. At most 20 hits, snippet ≤240 code points;
-`hasMore` hints that the client should refine the query.
+`SessionSearchItem = {sessionId, title?, field, snippet, highlights}`.
+`field` is `'title'|'prompt'|'response'|'thinking'|'tool-call'|'tool-result'`.
+`highlights` are ascending, non-overlapping UTF-16 `[start,end)` offsets into
+the plain-text `snippet`; convert them before adding Emacs text properties.
+The query is trimmed, must be non-empty, at most 500 UTF-16 code units and
+contain no NUL, otherwise `gateway/bad-request`. Hits come only from visible
+history with a recorded cwd: subagent and side origins are excluded and rewind
+children remain eligible. Each `matches` batch is best-first within that
+batch, but batches follow provider discovery order and are **not guaranteed to
+be globally sorted**; a caller that needs global ranking must sort the hits.
+Opening the stream does not activate a hit. The initial page is bounded (20
+hits by default); `expanded: true` requests the Host's larger bounded window.
+Pass already delivered Session IDs in `seen` for another page;
+`continuation: true` follows the existing query. `done.hasMore` reports
+matches beyond the bounded result window or provider scan budget. It can
+count hits later filtered as ineligible, and can be false without proving all
+stored history was searched; it is not an exhaustive result guarantee.
+`done.available: false` means the full-text search service is absent or
+disabled: no matches are sent and this is **not** an error. `done.complete:
+false` means coverage of stored history is partial (for example during an
+index build or while archived history is restored), with optional
+`progress.state` from `'indexing'|'settled'|'failed'`. A `failed` index state
+still arrives as a normal `done` frame, not `gateway/internal`. Cancellation
+closes the mux stream and maps to `gateway/cancelled`; an unexpected internal
+provider failure maps to `gateway/internal`. The old unary `session/search`
+and its result shape are removed in 0.4.0. dsh-emacs does not call either form
+yet.
 
 #### session/create
 ```
@@ -923,25 +1005,31 @@ overwrites). Subagent rejected.
 
 #### session.fork
 ```
-args     { request: { sessionId, atSeq?, allowMigration?, origin?: 'side' } }
+args     { request: { sessionId, atSeq?, allowMigration? } }
 value    { sessionId }                            // child session id
 ```
 Cold-reads the source log and forks an **exact inclusive event prefix**.
 **0.2.1:** `allowMigration:false` preflights a cold stored source and returns
 `session/migration-required {sessionId}` when it needs migration. Omission
 (default true) preserves the existing migration-capable read path.
-**0.1.7** semantics: `atSeq` is the exact inclusive source event seq the child
-inherits through (it must exist; `atSeq: 0` is valid), and an omitted `atSeq`
-selects the **latest completed-turn prefix** boundary. When the cut leaves a turn
-(or step) open, the seed's tail is closed with synthetic `forked` results plus
-step/turn endings (`turn/end` reason `{kind:'forked'}`, §7.2), followed by the
-tagged `session/end-seed` `{inherited:true}` marker; closed turns are preserved
-unchanged. A boundary that does not exist, or an omitted `atSeq` with no
-completed turn, is `session/fork-unavailable`. An ordinary fork inherits the
+`atSeq` is the exact inclusive source event seq the child inherits through
+(`atSeq: 0` is valid); an omitted `atSeq` selects the **latest completed-turn
+prefix** boundary.
+**0.4.0 stored-cut rule:** cuts resolve only over stored events. Synthetic
+interrupted-turn closers appended by a cold read are not fork points. An
+explicit `atSeq` must name a stored event and can cut inside a stored
+interrupted turn. Only the omitted-`atSeq` default (latest completed turn)
+yields `session/fork-unavailable` when the cold source has no stored completed
+boundary. A valid fork
+first inherits the inclusive prefix, then appends the tagged
+`session/end-seed {inherited:true}` marker at the next sequence. If the cut
+leaves a stored turn (or step) open, synthetic `forked` results plus
+step/turn endings (`turn/end` reason `{kind:'forked'}`, §7.2) follow that
+marker; closed turns are preserved unchanged. An ordinary fork inherits the
 prefix and cwd without recording a parent.
-Supplying `origin: 'side'` records the source as parent. The Host rejects
-a side or subagent source for a side fork and rejects other explicit origins.
-The optional `sidechat/fork` has additional behavior (§4.31).
+**0.4.0 removes `origin?: 'side'`** and its validation; the ordinary fork no
+longer records a parent. Side conversations use the optional `sidechat/fork`
+(§4.31).
 
 **Emacs entry points**: session-list `f` and `M-x dsh-emacs-fork-session`
 omit `atSeq`. In a chat buffer, `C-c C-y`
@@ -1027,6 +1115,22 @@ an item no longer queued → `session/queue-item-not-found`; `steer` is availabl
 only for a **next-turn item while the agent is running**, otherwise
 `session/steer-unavailable`. See §8 for details.
 
+#### session.resumeQueue (new in 0.4.0)
+```
+args     { request: { sessionId } }
+value    { accepted: true }
+```
+Wakes an idle Agent, restoring an ordinary cold Session when necessary, so
+the next claim consumes the pending inbox. Claim precedence is all pending
+`nextStep` items in FIFO order, then one queued `nextTurn` prompt; each queue
+keeps its own order. It adds no prompt and retires each item only when durable
+user work claims it. The same ownership fence as `session.updateQueue` admits
+ordinary Sessions and live own-suffix continuable children; other delegated or
+non-continuable subagent Sessions reject with `session/agent-busy` even when
+running or empty. A missing Session yields `session/not-found`. For an admitted
+Agent, waking is idempotent: an already running Agent or empty inbox also
+returns `{accepted:true}`. It does not edit or replace pending items.
+
 #### session.cancel
 ```
 args     { request: { sessionId } }
@@ -1039,7 +1143,8 @@ keeps the pending queue (resumed FIFO after settling). Subagent →
 #### session.events
 
 Emacs uses `session/events` for earlier history in both ordinary and child
-chats. The Host retains `session/page` as a deprecated alias.
+chats. The deprecated unary alias `session/page` was removed in 0.4.0; the
+canonical `session/events` request and response are unchanged.
 
 ```
 args     { request: { address: SessionAddress, throughSeq?: number,
@@ -1176,17 +1281,30 @@ their candidates come from `pluginManager/listBundles` (§4.23).
 
 ### 4.4 workspace.*
 
-`WorkspaceView = { workspaceId, path, title, sessionIds: SessionId[], createdAt,
-updatedAt }` (createdAt/updatedAt are ISO-8601 strings; sessionIds are in manual
-order). **There is no workspace/list unary method** — the list state comes from
-the `workspace/follow` stream baseline.
+At **0.4.0**, a Workspace is identified solely by `workspaceId`. Several
+Workspaces may share a main directory and a title, and a directory that is only
+a secondary environment resource is not a Workspace main directory. Never use
+`path` or title as a unique key.
+
+`WorkspaceView = { workspaceId, defaultEnvironmentId, path, title, sessionIds:
+SessionId[], createdAt, updatedAt }` (timestamps are ISO-8601 strings;
+sessionIds are in manual order). `path` is the physical main directory of the
+default environment and can change after `workspace/updateEnvironment`.
+`EnvironmentView = { environmentId, resources: EnvironmentResource[], createdAt,
+updatedAt }`; the only resource kind is `{kind:'dir', path}`, at least one is
+required, the first is the main directory for new Sessions, and stored paths
+are physical realpaths. A Workspace owns exactly one default environment,
+created and deleted with it. **There is no workspace/list unary method** — the
+list state comes from the `workspace/follow` stream baseline.
 
 | Endpoint | args | value | Errors |
 |---|---|---|---|
 | `workspace/create` | `{ request: { path } }` | `{ workspace, created }` | `workspace/invalid-path` (not an existing directory / not a directory) |
-| `workspace/rename` | `{ request: { workspaceId, title } }` | `{ workspace }` | empty after trim → `gateway/bad-request`; `workspace/name-conflict`; unknown → `workspace/not-found` |
-| `workspace/delete` | `{ request: { workspaceId } }` | `{ deleted: true }` | removes the registration only (directory/files/session logs untouched) |
+| `workspace/rename` | `{ request: { workspaceId, title } }` | `{ workspace }` | empty after trim → `gateway/bad-request`; unknown → `workspace/not-found`. **0.4.0** allows duplicate titles and removes `workspace/name-conflict` |
+| `workspace/delete` | `{ request: { workspaceId } }` | `{ deleted: true }` | removes the registration and its environment records only (directory/files/session logs untouched) |
 | `workspace/insertBefore` | `{ request: { workspaceId, beforeWorkspaceId? } }` | `{ workspaceIds }` (full order) | `workspace/not-found` |
+| `workspace/updateEnvironment` (**0.4.0**) | `{ request: { environmentId, resources: EnvironmentResource[] } }` | `{ environment: EnvironmentView }` | Complete replacement, not a patch. At least one entry, main directory first, no repeated directory; empty/invalid/new non-directory → `workspace/environment-resources-invalid`; unknown ID → `workspace/environment-not-found`. Only the environment changes: affected Workspace `path`/`updatedAt` arrive through `workspace/follow` upserts, not in this return value |
+| `workspace/checkResources` (**0.4.0**) | `{ request: { resources: EnvironmentResource[] } }` | `{ unavailable: EnvironmentResource[] }` | Snapshot at call time; input order is preserved. Resources need not be stored. |
 | `workspace/insertSessionBefore` | `{ request: { workspaceId, sessionId, beforeSessionId? } }` | `{ workspace }` | session/anchor not in that workspace → `workspace/move-invalid`; same position is idempotent |
 | `workspace/archiveSession` | `{ request: { sessionId, stopActivity? } }` | `{ archivedSessionIds }` | neither live nor persisted → `session/not-found`; **0.1.7**: the Session still has running work (its own turn, a subagent descendant, an owned background job, an active schedule) → `workspace/session-active` **unless** `stopActivity: true`, which durably archives first and then requests those stops |
 | `workspace/archiveAllSessions` | `{request:{workspaceId}}` | `{archivedSessionIds, newlyArchivedSessionIds}` | Any active member prevents the entire write. `workspace/sessions-active` lists each blocker. There is no bulk stop flag. |
@@ -1199,12 +1317,15 @@ the `workspace/follow` stream baseline.
 ```
 open     { args: {} }
 frames   first = { type:'baseline', value: { items: WorkspaceView[],
+                                              environments: EnvironmentView[],
                                               archivedSessionIds: SessionId[],
                                               pinnedSessionIds: SessionId[] } }
          then = upsert { workspace } | remove { workspaceId }
               | order { workspaceIds } | archived { archivedSessionIds }
               | pinned { pinnedSessionIds }
               | replace { value: WorkspaceBaseline }  // new in 0.2.1
+              | environment { environment: EnvironmentView }
+              | environmentRemoved { environmentId } // both new in 0.4.0
 ```
 The archive set shares its source with the `workspace/archiveSession` return
 value; the pin set shares its source with `pinSession`/`unpinSession`. **0.1.7**
@@ -1213,10 +1334,19 @@ first) and the `pinned` whole-set increment, so a reconnect baseline and a live
 frame carry the same field name. The reconnect baseline is the baseline frame.
 **0.2.1:** `replace` is a complete filtered state replacement inside the same
 stream generation, used when previously visible workspaces lose access. Replace
-items, archive ids and pin ids together; it is not a new opening baseline or a
-series of deletion tombstones. Non-owner baselines and increments filter both
-workspaces and contained session ids. Emacs replaces workspaces, archives
-and ordered pins together and replays changes in order during a list refresh.
+items, archive ids, pin ids and **0.4.0** environments together; it is not a new
+opening baseline or a series of deletion tombstones. Non-owner baselines and
+increments filter both workspaces and contained session ids. Emacs replaces
+workspaces, archives and ordered pins together and replays changes in order
+during a list refresh.
+**0.4.0:** the opening/replace baseline `environments` holds the default
+environment of each Workspace in `items`, in the same order. `environment`
+inserts or replaces an `EnvironmentView` by `environmentId`; an environment
+frame may arrive before the first Workspace upsert that uses it. A change to an
+environment's resources is also followed by affected Workspace upserts because
+`path`/`updatedAt` may change. `environmentRemoved` deletes it. Current Emacs
+ignores these two unknown increments and only reads the fields it knows; it has
+no environment cache or multi-folder UI yet.
 Session-list `p` calls `workspace/pinSession` or `workspace/unpinSession`.
 Only the stream updates pin ranks so a late RPC reply cannot undo a newer
 pin change from Web.
@@ -1256,6 +1386,7 @@ A missing choice can fail with `agent-preset/no-default`. The removed
 | Endpoint | args | value | Notes |
 |---|---|---|---|
 | `agentPresets/list` | `{}` | `AgentPresetRoster` | full roster incl. activation failures |
+| `agentPresets/label` (**0.4.0**) | `{ agentPreset }` | `PresetDisplaySource {id, name?, description?} \| null` | display convenience for a single preset ID; `null` when unknown. No change to `agentPresets/list` |
 | `agentPresets/read` | `{ agentPreset }` | `AgentPresetDocument {agentPreset, content, name?, description?}` | reads the declared child-plugin list as entry-list YAML (`!!js` conditions included); unknown → `agent-preset/not-found`. **0.1.7 dropped `trust`** and renamed the declaring package |
 | `agentPresets/composed` | `{agentId}` | `string \| null` | Preset actually composing this Agent |
 | `agentPresets/select` | `{agentId, agentPreset}` | `string` | Records a selection. A running turn or a turn already started under the recorded preset can lock selection. |
@@ -1293,6 +1424,17 @@ Write errors (write paths map uniformly): schema/storage rejection →
 `SettingsPathOpView = {op:'set', path, value} | {op:'unset', path}`; an empty path
 = the section root; `mutate` resolves relative to the **section as stored** (not
 the caller's last read).
+
+**0.4.0 auxiliary-model preferences** also use these RPCs; there is no
+`auxiliary/*` Remote namespace. The shared default namespace is
+`auxiliary-model`, and each task has its own namespace from
+`descriptor.settingsNs`. In the shared namespace set `['model']` to
+`{provider, model}` or `'automatic'`; in a task namespace it may be
+`'auxiliary'`, `'primary'`, or an exact `{provider, model}` pin, alongside
+optional `['reasoningEffort']` (`unset` removes an explicit effort). Read the
+current revision with
+`settings/describe` and handle `settings/conflict`, `settings/rejected` and
+unconfirmed transport outcomes before retrying.
 
 ### 4.8 credentials.*
 
@@ -1454,11 +1596,16 @@ never offer them history/follow/page or `subagents/prompt`. `external` is a
 catalog mode, **not** a new `SessionAddress` mode. Legacy one-shot histories
 remain readable. Subagents are no longer Jobs controlled through `job/*`.
 
-For child history, `session/events`, `session/page` and `session/follow` still
-use `{kind:'subagent', parentSessionId, childSessionId, mode}` with the direct
-parent. `session/projections` uses `{request:{sessionId}}`. See §5.2 for
-identity and delivery errors and [the client notes](subagents.md) for
-the Emacs command guards.
+For child history, `session/events` and `session/follow` still use
+`{kind:'subagent', parentSessionId, childSessionId, mode}` with the direct
+parent. `session/projections` uses `{request:{sessionId}}`. At 0.4.0 the
+structured-output capability (`outputSchema` / `structured`) is removed from
+the Subagent RPCs and tool results; delegated results use the final assistant
+output and stop reason, while legacy recorded sessions remain readable. Local
+fork history now inherits parent events before the delegating step's
+`step/start`, so a child can contain a partially progressed parent turn; the
+three control RPCs above keep their shapes. See §5.2 for identity and delivery
+errors and [the client notes](subagents.md) for the Emacs command guards.
 
 ### 4.15 pluginInventory.list
 
@@ -1492,36 +1639,46 @@ locked inside the workspace root.
 
 | Endpoint | args | value |
 |---|---|---|
-| `workspaceFiles/read` | `{ workspaceFileScopeId, path, range: {offset?, limit?} }` | `WorkspaceFileText` (line window; `offset` is 1-based, default 1, limit `maxLines`=5000) |
-| `workspaceFiles/readBytes` | `{ workspaceFileScopeId, path, options: { range?: {offset?, length?}, baseFile? } }` | `WorkspaceFileBytes` (one byte window, or the whole file under `maxFileBytes`=32 MiB when `range` is omitted; default range limit `maxBytes`=2 MiB) |
-| `workspaceFiles/stat` | `{ workspaceFileScopeId, path }` | `WorkspaceFileStat` |
-| `workspaceFiles/list` | `{ workspaceFileScopeId, path }` | `WorkspaceDirectoryListing` (`path` is a workspace-relative path; **listing the root requires an explicit `""`**; a missing field → `gateway/bad-request` `"path is required"`; limit `maxEntries`=2000) |
-| `workspaceFiles/search` | `{workspaceFileScopeId, request:{query, excludedPaths, includeHidden, respectGitignore}}` | `{matches:[{path,type}], truncated, incomplete}` |
-| `workspaceFiles/changes` (stream) | `{ workspaceFileScopeId, path }` | `{kind:'ready'}` → `{kind:'change', change}` (`{absolutePath, version}` or `{absolutePath, absent:true}`) |
+| `workspaceFiles/read` | `{ workspaceFileScopeId, location: WorkspaceLocation, range: {offset?, limit?} }` | `WorkspaceFileText` (line window; `offset` is 1-based, default 1, limit `maxLines`=5000) |
+| `workspaceFiles/readBytes` | `{ workspaceFileScopeId, location: WorkspaceLocation, options: { range?: {offset?, length?}, baseFile? } }` | `WorkspaceFileBytes` (one byte window, or the whole file under `maxFileBytes`=32 MiB when `range` is omitted; default range limit `maxBytes`=2 MiB) |
+| `workspaceFiles/stat` | `{ workspaceFileScopeId, location: WorkspaceLocation }` | `WorkspaceFileStat` |
+| `workspaceFiles/list` | `{ workspaceFileScopeId, location: WorkspaceLocation }` | `WorkspaceDirectoryListing` (limit `maxEntries`=2000) |
+| `workspaceFiles/search` | `{ workspaceFileScopeId, location: WorkspaceLocation, request: {query, excludedPaths, includeHidden, respectGitignore} }` | `{matches:[{path,type}], truncated, incomplete}` |
+| `workspaceFiles/changes` (stream) | `{ workspaceFileScopeId, location: WorkspaceLocation }` | `{kind:'ready'}` → `{kind:'change', change}` (`{absolutePath, version}` or `{absolutePath, absent:true}`) |
 
-- Search matches names case-insensitively, or relative paths when the
-  query contains `/`. The query must be nonblank. Exclusions are literal.
-  `truncated` reports the result cap. `incomplete` reports partial discovery
-  such as reaching the file scan limit. This operation searches paths only.
+- Search matches names case-insensitively, or slash-separated relative paths
+  when the query contains `/`. At **0.4.0** returned search paths and matches
+  are relative to `location.path`, not to the Workspace root. The query must
+  be nonblank. Exclusions are literal. `truncated` reports the result cap.
+  `incomplete` reports partial discovery such as reaching the file scan limit.
+  This operation searches paths only.
 - **0.2.0 final-link listing**: `list` accepts a final symlink or Windows
   junction and lists through the directory it resolves to (the entry is
   `stat`ed and must resolve to a directory, otherwise it stays
   `workspace-file/not-directory`). `read` keeps its own no-follow gate on the
   final component, so a symlinked **file** is not silently followed.
 - **0.1.7 collapses the byte methods**: `readAll` (whole file) and `readRelated`
-  (resolve relative to a sibling) are **deleted**. `readBytes` now takes a single
+  (resolve relative to a sibling) are **deleted**. `readBytes` takes a single
   `options` object: omit `range` for the whole-file read (the old `readAll`), and
-  set `baseFile` to resolve a relative `path` from that file's directory (the old
-  `readRelated`). A `path` that is absolute or carries a URL scheme while
-  `baseFile` is set is `gateway/bad-request`.
+  set `baseFile` to resolve a relative path from that file's directory (the old
+  `readRelated`). At **0.4.0** `baseFile` is an absolute path and the target
+  moved into `location.path`. When `baseFile` is supplied, `location.path`
+  **must be relative**; an absolute path is rejected with `gateway/bad-request`.
+  When `baseFile` is omitted, `location.path` must be absolute.
 - **Lookup parameter note**: the method's first parameter `workspaceFileScope` is
   called `workspaceFileScopeId` on the wire, and its value is the **sessionId
   string** (the Host resolves `{sessionId, workspaceRoot}` itself from the live
   header / persistent header; cold sessions resolve too). The client never
   supplies the root itself.
-- Two path vocabularies: `read`/`readBytes`/`stat`/`changes` use **absolute paths
-  or paths relative to the workspace root** in the execution world; `list` uses
-  **workspace-relative paths**.
+- **0.4.0 explicit-host locations:** every method takes
+  `WorkspaceLocation = {path, hostId?}`. Omit `hostId` for the local filesystem;
+  otherwise it names an execution host authorized for the addressed Session.
+  `read`, `stat`, `list`, `changes` and `search` require an **absolute**
+  `location.path`. `readBytes` requires an absolute `location.path` unless
+  `options.baseFile` is supplied, in which case `location.path` must be
+  relative to that absolute base file. The old `path` argument and
+  relative-to-workspace-root shorthand are gone. Watch stays unsupported on a
+  remote execution host.
 - `WorkspaceFileStat = {absolutePath, version, bytes?}` — `version` is an opaque
   freshness token (do not parse it); together with `changes` it answers "is the
   copy of this file I hold stale?".
@@ -1550,13 +1707,16 @@ locked inside the workspace root.
 - Error codes: `workspace-file/not-found`, `workspace-file/outside-workspace`,
   `workspace-file/too-large`, `workspace-file/not-text`,
   `workspace-file/not-regular-file`, `workspace-file/not-directory` (each with
-  `path` in details), plus `workspace-file/watch-unsupported` (0.1.7).
+  `path` in details), plus `workspace-file/watch-unsupported` (0.1.7). **0.4.0**
+  adds `workspace-file/host-unavailable` and
+  `workspace-file/host-not-authorized`, each optionally carrying `host`.
 - **Value for dsh-emacs**: previewing files produced by a session (including
   large-file pagination, binaries, images) no longer requires a local
   same-machine path, and is not subject to `/api/file`'s "absolute path +
   locally readable" restriction. dsh-emacs does not call this namespace today, so
-  the 0.1.7 byte-encoding change does not affect it; a future binary preview must
-  handle the multipart form above.
+  the 0.1.7 byte-encoding change does not affect it, and the 0.4.0 location/error
+  change does not either; a future binary preview must handle the multipart form
+  above and explicit host locations.
 - Measured (0.1.5-rc.1 live service): `workspaceFiles/stat` works directly with a
   workspace-relative path (such as `"README.md"`) and returns `absolutePath` +
   `version` + `bytes`; `list` must carry `path` (`""` = root).
@@ -1739,7 +1899,14 @@ and `k` sends `job/kill` (armed by a second press).
   and the delivered chunks were already evicted.
 - `JobView` / `JobChunk` are the projection and chunk types from
   `@deepseek-ai/dsh-jobs/view` (`opened`/`status` carry the job projection,
-  including its `output.earliest` / `output.total`).
+  including its `output.earliest` / `output.total`). **0.4.0** adds optional
+  `description` (a one-line human heading) and `attached?: true` (a foreground
+  caller still awaits this job). `job/list` excludes attached jobs until they
+  detach or are promoted, and attached lifecycle changes do not wake roster
+  subscribers. `job/follow` still observes an explicitly addressed attached
+  job's output and terminal projection. Existing Emacs decoders ignore both
+  fields and automatically benefit from the cleaner roster; `description` is
+  optional display polish.
 - Error: `job/not-found` (`{ sessionId, jobId }`) from `kill` when the session's
   list no longer carries a killable row — an unknown job and another session's
   job get the same code. `kill` records `cancelled by the user` as the reason, so
@@ -2003,7 +2170,7 @@ names when migrating from the old Session endpoints.
 
 | Endpoint | args | value |
 |---|---|---|
-| `models/catalog` | `{}` | `{default, routableProviders, groups, failures}` |
+| `models/catalog` | `{}` | `{default, routableProviders, groups, failures, auxiliarySlots?, auxiliaryAutomatic?}` (last two **0.4.0**) |
 | `models/initializeDefaultModel` | `{}` | void |
 | `desktopFiles/canOpen` | `{}` | boolean |
 | `desktopFiles/open` | `{request:{path, action?:'reveal', application?}}` | `{opened:true}` |
@@ -2015,6 +2182,16 @@ Read `modelSelection` for the current Session. Each group has `id`, `name` and
 `reasoning:{efforts:[{id,name,description?}], defaultEffort?}`.
 `routableProviders` contains providers with available models. Each failure
 is `{id, name, message}`. Ordinary selection still uses `session/selectModel`.
+
+**0.4.0 auxiliary model metadata** is optional and present only when the
+auxiliary-model service is mounted. `auxiliarySlots` is a list of descriptors:
+`{id, settingsNs, label: LocalizedText, rowId?, notice?: 'history'|'fullAccess'|'sessionLog', defaultModel: 'primary'|'auxiliary', defaultEffort: 'lowest'|'inherit'}`.
+`auxiliaryAutomatic` previews the shared automatic route: a
+`{provider, model, reasoningEffort?}` selection, `'primary'` for the primary
+fallback, or `null` when discovery failed. It is not a per-Session live
+selection. Read and mutate preferences through the namespaces described in
+§4.7. Existing decoders that read only default/groups/failures remain
+compatible.
 
 After account login, initialization returns early if a provider API key
 is configured. It retains a listed
@@ -2061,8 +2238,9 @@ is absent.
 A side conversation forks at the latest event, including a running turn.
 It cancels inherited queued input in the child, clears inherited tasks and
 goals and exits Plan mode. It requires a started turn and rejects side
-conversations and subagents as sources. A plain `session/fork`
-with `origin:'side'` alone does not provide those guarantees.
+conversations and subagents as sources. At 0.4.0 a plain `session/fork` no
+longer accepts `origin:'side'` and never provides those side-conversation
+guarantees.
 
 ## 5. Error Model
 
@@ -2133,7 +2311,8 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 |---|---|
 | `workspace/not-found` | `{ workspaceId }` |
 | `workspace/invalid-path` | `{ path }` (create target is not an existing directory) |
-| `workspace/name-conflict` | `{ name }` |
+| `workspace/environment-not-found` | `{ environmentId }` (**0.4.0**, §4.4) |
+| `workspace/environment-resources-invalid` | `{ resources }` (**0.4.0**: empty list, repeated directory, or a new resource that is not an existing directory) |
 | `workspace/move-invalid` | `{ workspaceId, sessionId, beforeSessionId? }` |
 | `workspace/sessions-active` | `{workspaceId, sessions:[{sessionId, activity}]}` from bulk archival |
 | `agent-preset/no-default` | `{available:string[]}` when a required choice is missing |
@@ -2161,6 +2340,13 @@ not a missing endpoint or a request to reauthenticate (§1.4).
 | `terminal/unavailable` | `{}` (identity missing or already cleaning up; **new in 0.1.7**, §4.20) |
 | `job/not-found` | `{ sessionId, jobId }` (the session's job list no longer carries a killable row; **new in 0.1.7**, §4.21) |
 | `workspace-file/watch-unsupported` | `{ path }` (the filesystem provider cannot watch that target; **new in 0.1.7**, §4.16) |
+| `workspace-file/host-unavailable` | `{ host? }` (**0.4.0**: requested execution host is unavailable) |
+| `workspace-file/host-not-authorized` | `{ host? }` (**0.4.0**: execution host is not authorized for the addressed Session) |
+
+`workspace/name-conflict` was removed in 0.4.0: Workspace titles need not be
+unique. Removed experimental domains (`forgePanel/*`, old `execHostOption/*`
+selection methods, `cua/ptcConfiguration.writable` and its related write
+errors) are outside the Emacs call set.
 
 > Note that a messageFeedback/* business failure is a **`{ok:false,error}` in the
 > return value** (§4.12), not an envelope error; its internal codes are the legacy
@@ -2228,6 +2414,7 @@ names pass through, arguments as-is):
 | `api-session/error` | `(sessionId, message)` | Agent failed (including a failed turn) or background activation failed. Emacs displays only out-of-turn failures live in the matching open chat; a failed turn keeps its transcript row. |
 | `api-session/removed` | `(sessionId)` | session left the host registry |
 | `api-session/status` | `(sessionId, running: boolean)` | running-state change |
+| `auxiliary-model/changed` | `()` | **new in 0.4.0**: active auxiliary-model task declarations or availability changed; re-read `models/catalog` (`auxiliarySlots` / `auxiliaryAutomatic`, §4.29). Payload-free and ignorable |
 | `commands/change` | `()` | command registration/deregistration |
 | `credentials/record-updated` | `(ref)` | a credential record changed; **new in 0.2.0** (§4.22's account routes also consume it) |
 | `credentials/reference-updated` | `(ref)` | credential reference change |
@@ -2246,11 +2433,18 @@ names pass through, arguments as-is):
 | `settings/document-updated` | `(ns, revision)` | settings document change |
 | `user-questions/request` | waterfall | question request (§3.3) |
 
-At the audited tag, `API_REMOTE_FORWARDED_EVENTS` in
-`packages/api/remotes/src/remote-events.ts` has **31 entries**. Of these,
-29 use emit and two use waterfall (`approval/request` and
+At the audited 0.4.0-rc.2 tag, `API_REMOTE_FORWARDED_EVENTS` in
+`packages/api/remotes/src/remote-events.ts` has **32 entries**. Of these,
+30 use emit and two use waterfall (`approval/request` and
 `user-questions/request`). Resource access filters non-owner emits.
 Waterfalls require owner access and interaction participation (§1.4).
+
+The 0.4.0 runtime events `agent/paused`, `agent/resumed` (around approval and
+question waits) and `agent/request-finish` (replacing host
+`agent/request-error`) are **not** on this allowlist. Clients do not subscribe
+to them. Their observable effect is in approval timing and the durable
+`assistant/attempt` lifecycle described in §7.2; waterfall request/answer
+payloads are unchanged.
 
 > Suggested dsh-emacs subscription strategy: `session/control` (baseline +
 > `projection` deltas) provides the projections — including `inbox`, which *is*
@@ -2347,7 +2541,7 @@ The event envelope used for persistence/transport (the wire shape
 | `developer/message` | `{ turn, step, message: DeveloperMessage, headerSeq? }` | **new in V4/0.1.7**: an incremental agent-session change (tool additions/removals) admitted at that turn/step; `headerSeq` names the earlier `request/header` defining every tool addition and is required exactly when additions are present. A surface event (carries `surfaceOp`) |
 | `system/message` | `{ turn, step, message: SystemMessage }` | **new in V3**: the rendered system prompt = surface node 0; when the prompt changes, replace the nearest system node or (in-history route) append a new node |
 | `assistant/message` | `{ turn, step, message, stream: AssistantStreamRecord[], usage?, interrupted?: true }` | assembled assistant message; `stream` is the exact stream record of that attempt; usage hangs off this event too |
-| `assistant/attempt` | `{ turn, step, stream: AssistantStreamRecord[] }` | **new in V3**: a failed/retried/cancelled attempt that committed no surface message |
+| `assistant/attempt` | `{ turn, step, stream: AssistantStreamRecord[] }` | **new in V3**: an attempt that committed no surface message. At **0.4.0** this also includes a normally generated reply discarded after a compaction retry (for example a runtime-lowered `max-tokens` cap): the attempt itself has no failure reason, and the loop later emits the replacement `assistant/message` on the same turn/step |
 | `tool/call` | `{ turn, step, callId, name, arguments: string }` | the model's raw JSON string |
 | `tool/result` | `{ turn, step, message, error?: { name, code, reason? }, meta? }` | model-surface result; `meta` is tool-owned (must be JSON-safe). `error.reason` — a raw user-facing explanation kept **outside** the model-facing `message` — is **new in 0.1.6** and optional |
 | `request/header` | `{ header: EpochHeader, reason, startsSeries? }` | complete header for the next request; log-only. V3 requires the header to **not** carry a `system` field (the system prompt has moved to `system/message`). **0.2.0** redefines `startsSeries` as "this request begins a distinct message series", set independently of `reason` (it is no longer reserved for `reason:'change'`); still optional and log-only |
@@ -2362,6 +2556,13 @@ it, §4.1). The aborted `reason` (AgentCancelCause):
 `{kind:'user'|'parent'|'disposed'} | {kind:'hook', reason} | {kind:'legacy'}`.
 With `kind:'error'`, `error` may additionally carry `offloadImages?: number`
 (0.1.6, image-offload accounting) — an optional field a renderer can ignore.
+At **0.4.0** the `max-tokens` reason may carry `maxTokens?: number` when the
+runtime lowered the output cap to fit the context. The default compaction
+plugin may then retry the request once in the same turn/step: streamed chunks
+are followed by a committed `assistant/attempt`, optional compaction events
+and a replacement `assistant/message` with the next revision. `llm-retry`
+itself continues to retry only error/aborted failures. Clients should not
+assume every `assistant/attempt` represents a failure.
 
 On dsh 0.2.0 a tool result's `message` carries `role: 'tool'`,
 `source: {kind: 'tool', callId}`, `toolCallId`, `isError`, and direct
@@ -2386,6 +2587,7 @@ additions on existing events; the only new event type is `image/offload`
 | type | data summary | Source package |
 |---|---|---|
 | `model/selection` | `{provider, model, reasoningEffort?}` | dsh-api-session-controller |
+| `environment/change` | `{id: string}` — the saved environment the Session follows from this record on; log-only and never enters the model transcript. **New in 0.4.0**, written on the first pre-step of a turn. Its host-only `environment` projection is not sent on the wire | dsh-session-environment |
 | `agent-preset/selected` | `{agentPreset}` | dsh-agent-preset-registry |
 | `working-directory/change` | Historical `{cwd}` record, retained in the registry | dsh-working-directory |
 | `workspace-root/change` | `{cwd, host?:{id,cwd}}`. Omitted host selects local execution. The original header stays fixed. | dsh-working-directory |
@@ -2406,7 +2608,7 @@ additions on existing events; the only new event type is `image/offload`
 | `command/run` | `{commandId, name, args?, source:{kind:'user'}}` | dsh-commands |
 | `command/done` | `{commandId, kind:'success'\|'error', text?, sourceEventSeq?}` | dsh-commands |
 | `compaction/start` | `{compactionId, sourceCommandId?, turn: number\|null}` (`null` for standalone compaction between turns) | dsh-compaction |
-| `compaction/summary` | `{compactionId, sourceCommandId?, summary, shadowedRange, shadowedSeqs, shadowedTokenCount, provider, model, maxTokens?, usage?, rawOutput?}` | dsh-compaction |
+| `compaction/summary` | `{compactionId, sourceCommandId?, summary, shadowedRange, shadowedSeqs, shadowedTokenCount, provider, model, maxTokens?, usage?, rawOutput?, omittedSeqs?, toolResultLimits?}` — **0.4.0** adds optional `omittedSeqs: SessionSeq[]` and `toolResultLimits: {thresholdChars, headChars, tailChars}` describing omitted/truncated history; existing fields are unchanged | dsh-compaction |
 | `compaction/end` | `{compactionId, sourceCommandId?, turn: number\|null, error?: string}` | dsh-compaction |
 | `compaction/prune` | `{shadowedRange, shadowedSeqs, shadowedTokenCount}` | dsh-compaction-tool-result-pruner |
 | `session/title` | `{title, messageSeqs, source:{kind:'fallback'}\|{kind:'provider',provider,model?}\|{kind:'user'}}` | dsh-session-title |
@@ -2424,7 +2626,7 @@ additions on existing events; the only new event type is `image/offload`
 | `image/offload` | `{ targets: [{ seq, imageIndexes: number[] }] }` — records which image occurrences of which message nodes were offloaded; **new in 0.1.6**, and a *message-projection* event: its owning interpreter (`dsh-compaction-image-offload`) derives the `offloaded` marks on those message image blocks (also replayed into `assistant/message`/`user/message`/`system/message`/`compaction/summary`/`tool/ptc-dispatch` content) | dsh-compaction-image-offload |
 | `agent/inbox/spliced` | `{target:'next-turn'\|'next-step', start, removedCount?, inserted, outcome?}` | dsh-agent |
 | `tool/ptc-dispatch-start` / `tool/ptc-dispatch` | PTC (`run_code` bridge) subcall dispatch pair: `start` opens a subcall, `dispatch` closes it out with the same `subCallId`; `dispatch` may carry `error?: { name, code, reason? }` (**new in 0.1.6**) | dsh-tools |
-| `tool-workflow/run-start` / `tool-workflow/agent-start` / `tool-workflow/agent-end` / `tool-workflow/run-end` | workflow lifecycle | dsh-tool-workflow |
+| `tool-workflow/run-start` / `tool-workflow/agent-start` / `tool-workflow/agent-end` / `tool-workflow/run-end` | Retained read-only **deprecated** event names. The 0.4.0 release removed the workflow packages and produces no new records; historical logs remain in the known vocabulary | dsh-tool-workflow (removed) |
 | `team/member`, `team/task`, `team/message/queued`, `team/message/delivered` | team state (experimental) | dsh-agent-team |
 | `session-log-deepseek/delivery-accepted` | `{sessionId, throughSeq}` | dsh-session-log-deepseek |
 | `web/deepseek-search-llm-request` | search request records | dsh-web-search-deepseek |
@@ -2572,6 +2774,16 @@ source are unchanged from 0.1.7, so no migration is required (§0.5).
   at the tail of the conversation), `context` (injected next-step content such as
   an approval; invisible until claimed). Once an item becomes a persistent user
   message it retires from the projection, and therefore from the mirror.
+- **`session.resumeQueue` (0.4.0)**: wakes an idle/cold Agent so the next
+  claim consumes all pending `nextStep` items FIFO, then one queued
+  `nextTurn` prompt, without adding a prompt or reordering either queue. It
+  uses the same ownership fence as `session.updateQueue`: ordinary Sessions
+  and live own-suffix continuable children are admitted; other delegated or
+  non-continuable subagents reject with `session/agent-busy`, even when
+  running or empty. For an admitted Agent it returns `{accepted:true}` even
+  when already running or the inbox is empty. Emacs uses this call for idle
+  send-now on both queued and steering items; the selected item stays in
+  place. The `inbox` projection reports each claim.
 - **`session.updateQueue`**: does `edit` (text only) / `remove` / `steer` on a
   pending item.
   - `steer` takes effect only for a next-turn item while the agent is `running`;
@@ -2588,8 +2800,9 @@ source are unchanged from 0.1.7, so no migration is required (§0.5).
   `Cmd/Ctrl+Enter` = steer; an empty draft with `Cmd/Ctrl+Enter` = interject all.
   Setting: the `ui-conversation` namespace's `busyEnter: 'queue'|'steer'` (default
   `queue`).
-- Subagent sessions have no queue operations (all ordinary endpoints reject; use
-  `subagents/prompt`).
+- Emacs keeps subagent queues read-only and uses `subagents/prompt` for
+  supported follow-ups. The 0.4.0 Host allows queue mutations for a live
+  continuable child whose identity comes from its own post-fork events.
 - Behavior tightened in 0.1.5: an empty prompt to `session/prompt` is rejected (at
   the `session-controller` layer), and an empty-content `session.updateQueue` edit
   is rejected too — the client no longer needs its own fallback filtering of empty
@@ -2827,6 +3040,12 @@ returns a whole-file replacement. A 404 means that the comparison is
 unavailable, for example after Session disposal. Emacs delegates source
 visits to `diff-mode`. The Web client can also use `/api/changes.open` to
 open a file on the Host desktop.
+
+**0.4.0:** these raw routes, their query names and these summary/diff fields are
+unchanged. They are served by the deliverables UI plugin rather than
+`workspaceFiles/*`; do not rewrite them to the changed workspace-file RPC
+signatures. `changes.open` is the separate unwrapped handler that gained host
+location handling upstream.
 
 ---
 
@@ -3263,4 +3482,73 @@ the next selection. Passive reads confirmed the model and then the effort.
 | Side conversation | Chat buffers, regions and other windows | Open a child in another window and quote selected text into its draft when the plugin is installed (§4.31). |
 | Workspace archive | Individual archive commands | Confirm the scope and report every active blocker from a single bulk request (§4.4). |
 | Execution environment | Mode line and local shell commands | Show `workingDirectoryHost` alongside the local project. Keep local shell execution independent (§9). |
-| Conversation search | Session selection | `session/search` returns snippets without exact event positions. There is no production caller yet (§4.1). |
+| Conversation search | Session selection | **Superseded in 0.4.0:** unary `session/search` is removed; use the streamed `session/searchStream` described in §4.1 and §14. |
+
+
+## 14. Client adoption for 0.4.0
+
+The original audit compared `dsh-v0.3.0-rc.5` and `dsh-v0.4.0-rc.2`
+against dsh-emacs 0.9.x. The installer now offers 0.4.0-rc.2 when the CLI
+is missing. For an existing installation, [upgrade and restart the
+server](../README.md#upgrading-dsh).
+
+### Idle queue resumption
+
+The [queue manager](../dsh-emacs-queue.el) and Next Message arrow now use
+`session/resumeQueue` while idle. A rejection leaves the inbox intact and
+reports the error. Emacs never retries by removing and resubmitting a
+message. During a turn, it uses `session/updateQueue` for the selected item.
+See [decision 248](../postmortem/248-resume-pending-queue.md).
+
+### Compatibility and required work
+
+No used RPC, mux frame, authentication exchange, raw upload or changes-diff
+route was removed or changed in a breaking way. The 46 unary RPCs and nine
+logical streams called by dsh-emacs 0.9.x remain available; the 0.4 queue
+migration adds `session/resumeQueue` as the 47th. The client never called
+removed `session/search` or sent `session/fork.origin`. All new
+projection/event fields are optional or additive and current decoders either
+ignore them explicitly or fall through unknown handlers.
+
+These 0.4.0 behaviors need separate checks beyond the default E2E suite.
+
+| Area | Client-side check or adaptation |
+|---|---|
+| Unknown default events | Fixture `environment/change` in snapshot, live and paged history paths; verify cursor advancement, later rendering and history pagination. `auxiliary-model/changed` emit must be a silent no-op. |
+| Successful `assistant/attempt` | Exercise a runtime-lowered `max-tokens` reply retried by compaction; verify the discarded stream becomes one attempt row, compaction renders, the replacement message replaces the new live body, and reconnect snapshots agree. Review "Incomplete reply" wording for a non-failure attempt. |
+| Workspace identity | Several Workspaces may share one main directory/title. Stop treating first path match as unique when resolving targets; carry `workspaceId` explicitly. Keep existing single-folder flows while ignoring new environment increments. |
+| Fork of interrupted cold Sessions | Cutting only at stored events can return `session/fork-unavailable` where synthetic read-time closers previously allowed a cut. Surface the failure clearly and update fork expectations/tests. |
+| Background jobs | Attached foreground jobs no longer appear in the `job/list` roster; `job/follow` still observes an explicitly addressed attached job. Confirm the Emacs job roster intentionally shows only detached/background work. |
+| Subagent history | A local fork may inherit parent events before the delegating `step/start`, including earlier steps of an active turn. Verify continuable child snapshots/history contain no assumption that only completed turns are inherited. |
+
+### Optional integrations, by return on effort
+
+| Priority | Candidate | Existing Emacs surface and integration boundary |
+|---|---|---|
+| P1, medium | `session/searchStream` | Session selection currently filters only the loaded list. Add a stream result surface with query, archived choice, `expanded`/`seen` paging, snippets and converted highlights. There is no event cursor, so opening a hit goes to the session rather than the matched message. Handle `available:false` and `complete:false` distinctly. |
+| P1, medium | Workspace environments | First harden `workspaceId` resolution and duplicate-path behavior. Then cache `environments`/`defaultEnvironmentId`, show all folders, subscribe to environment increments and use `checkResources` before `updateEnvironment`. Directory editing is local-UI work; no Host picker RPC is required for local resources. |
+| P2, medium | Auxiliary models | Extend the primary model picker with per-task model/effort preferences from `models/catalog` descriptors through `settings/describe` / `settings/mutate` CAS. Benefits cost/latency control; otherwise automatic selection keeps working unchanged. |
+| P2, small | Job description | Use optional `JobView.description` as the roster/output heading when nonblank, retaining `label` as fallback. `attached` jobs should remain hidden. |
+
+### Deferred or no client work
+
+- Experimental `worktreeUi/*` and `execHostOption/*`: skip until stabilized.
+  Mounting the `worktreeUi` Remote service installs Host turn-holding behavior
+  for messages entering the next-turn queue while it is mounted;
+  `worktreeUi/follow` itself only reads state. Do not mount the service merely
+  for display. Emacs has no existing worktree/remote-host workflow that needs
+  these APIs yet.
+- Removed Subagent structured-output fields, changed Subagent fork inheritance
+  and retired workflow producers: no Emacs protocol change required. Old
+  workflow log records remain readable unknown/retired events.
+- rc.2 POSIX new-text-file `0644 & ~umask` permissions: Host filesystem
+  behavior only. Emacs sends no mode and changes-diff has no mode field.
+- rc.2 Web turn-tail Fork button gate, sidebar/layout fixes, benchmarks and CI
+  artifacts: no server or protocol delta.
+
+**Validation scope.** Emacs installed dsh 0.4.0-rc.2 in an isolated npm
+prefix with Node.js 26.15.0, started the managed server and authenticated.
+All 42 [default E2E checks](../test/dsh-e2e.el) passed. Separate queue
+tests covered live and cold sessions and a file upload.
+Full migration coverage still needs approvals and questions, changes
+summary/diff and the optional `session/searchStream` when adopted.

@@ -1231,7 +1231,7 @@
             (should (equal " " (substring-no-properties row (1- (car arrow)) (car arrow))))
             (should (equal "a" (substring-no-properties row (- (car arrow) 2)
                                                         (1- (car arrow)))))
-            (should (equal (list "Send the next message now · steers into the running turn"
+            (should (equal (list "Resume the queue in order or steer the running turn"
                                  "Edit queued message · C-c C-q e"
                                  "Delete queued message · C-c C-q d")
                            (mapcar (lambda (cell) (get-text-property (car cell) 'help-echo row))
@@ -1284,7 +1284,7 @@
                                collect h)))
           (ert-info ((format "%s" "composer-next-cluster-drops-from-the-tail"))
             (should (equal '("Edit queued message · C-c C-q e") (delete-dups helps)))
-            (should (equal "Send the next message now · steers into the running turn"
+            (should (equal "Resume the queue in order or steer the running turn"
                            (cl-loop for i from 0 below (length row)
                                     when (get-text-property i 'keymap row)
                                     return (get-text-property i 'help-echo row)))))))
@@ -1295,101 +1295,88 @@
                                       (number-sequence 0 (1- (length row))))))
             (should (equal "   Alpha" (substring-no-properties row)))))))))
 
-;; Inline send must not turn an attachment-bearing item into plain text while
-;; idle.  Exercise the actual queue verb, mocking only the RPC/submit seams.
-(ert-deftest dsh-emacs-test-queue-inline-idle-send-preserves-queued-attachments ()
+(ert-deftest dsh-emacs-test-queue-inline-send-preserves-queued-attachments ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "inline-send")
-    (let ((item (dsh-emacs-test--queue-item "image-q" "queued" "Look" nil t))
-          (busy nil)
-          calls submitted rejected)
-      (cl-letf (((symbol-function 'dsh-emacs--busy-p) (lambda () busy))
-                ((symbol-function 'dsh-emacs--rpc-async)
+    (let ((item (dsh-emacs-test--queue-item "image-q" "queued" "" nil t))
+          calls connected watched)
+      (setq dsh-emacs--queue-items (list item))
+      (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (method args callback)
                    (push (list method args) calls)
-                   (funcall callback t nil)))
-                ((symbol-function 'dsh-emacs--submit-literal)
-                 (lambda (message &rest args)
-                   (push (cons message args) submitted))))
-        (setq dsh-emacs--queue-items (list item))
-        (condition-case nil
-            (call-interactively
-             (lookup-key
-              (get-text-property 0 'keymap
-                                 (dsh-emacs-composer--next-cell item 'steer))
-              (kbd "RET")))
-          (user-error (setq rejected t)))
-        (ert-info ((format "%s" "inline-idle-send-preserves-queued-attachments"))
-          (should rejected)
-          (should (null calls))
-          (should (null submitted))
-          (should (equal (list item) dsh-emacs--queue-items))
-          (should (null dsh-emacs-queue--removals)))
-        (setq busy t calls nil submitted nil)
+                   (funcall callback t '((accepted . t)))))
+                ((symbol-function 'dsh-emacs-events-connect)
+                 (lambda (chat) (setq connected chat)))
+                ((symbol-function 'dsh-emacs-events--watchdog-start)
+                 (lambda () (setq watched (current-buffer)))))
+        (call-interactively
+         (lookup-key (get-text-property
+                      0 'keymap (dsh-emacs-composer--next-cell item 'steer))
+                     (kbd "RET")))
+        (should (equal calls
+                       '(("session/resumeQueue"
+                          ((request (sessionId . "inline-send")))))))
+        (should (eq connected (current-buffer)))
+        (should (eq watched (current-buffer)))
+        (should-not (dsh-emacs--busy-p))
+        (should (equal (dsh-emacs-queue-items) (list item)))
+        (should-not dsh-emacs-queue--removals)
+        (setq dsh-emacs--ml-busy t calls nil)
         (dsh-emacs-queue--send-now item)
-        (ert-info ((format "%s" "inline-busy-send-steers-attachments-by-id"))
-          (should (equal calls
-                         '(("session/updateQueue"
-                            ((request (sessionId . "inline-send") (itemId . "image-q")
-                                      (action (kind . "steer"))))))))
-          (should (null submitted)))
-        (setq busy nil calls nil submitted nil
-              item (dsh-emacs-test--queue-item "text-q" "queued" "Plain")
-              dsh-emacs--queue-items (list item))
-        (dsh-emacs-queue--send-now item)
-        (ert-info ((format "%s" "inline-idle-send-submits-literal-text"))
-          (should (equal submitted '(("Plain" :input-consumed t :history-recorded t))))
-          (should (equal calls
-                         '(("session/updateQueue"
-                            ((request (sessionId . "inline-send") (itemId . "text-q")
-                                      (action (kind . "remove")))))))))))))
+        (should (equal calls
+                       '(("session/updateQueue"
+                          ((request (sessionId . "inline-send")
+                                    (itemId . "image-q")
+                                    (action (kind . "steer"))))))))))))
 
-;; A queued item is a literal message: sending it now must not re-enter the
-;; composer's input parsing.  A server-originated `!' line must stay text (the
-;; client would otherwise run it locally), a queued `/name' line must not run
-;; as a command, and none of them may consume the unrelated draft the user is
-;; editing — the queue text never passes through the input area.
-(ert-deftest dsh-emacs-test-queue-idle-send-now-bypasses-input-parsing ()
+;; Choosing a later item while idle resumes the whole inbox in place.
+;; Text that looks like a local command must never reach the input parser.
+(ert-deftest dsh-emacs-test-queue-idle-send-now-resumes-in-order ()
   :tags '(dsh-unit)
-  (dolist (queued '("!echo pwned" "/compact" "plain queued text"))
+  (dolist (queued '("!echo local" "/compact" "plain queued text"))
     (with-temp-buffer
       (dsh-emacs-mode)
       (setq-local dsh-emacs--buffer-session "send-now")
       (dsh-emacs--replace-input "draft in progress")
-      (let ((item (dsh-emacs-test--queue-item "q1" "queued" queued))
-            (calls nil) (submitted nil) (shell nil) (commands nil))
-        (cl-letf (((symbol-function 'dsh-emacs--busy-p) (lambda () nil))
+      (let ((dsh-emacs--input-history '("newer"))
+            (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
+            (staged '(((file . "/tmp/draft") (name . "draft") (bytes . 12))))
+            (first (dsh-emacs-test--queue-item "q1" "queued" "first"))
+            (second (dsh-emacs-test--queue-item "q2" "queued" queued))
+            calls)
+        (puthash "send-now" (list "newer" queued)
+                 dsh-emacs--input-history-by-session)
+        (setq dsh-emacs--pending-attachments staged
+              dsh-emacs--queue-items (list first second))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (cadr (all-completions "" table))))
                   ((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (method args callback)
                      (push (list method args) calls)
-                     (funcall callback t nil)))
-                  ((symbol-function 'dsh-emacs--submit-literal)
-                   (lambda (message &rest args)
-                     (push (cons message args) submitted)
-                     ;; Mirror the real path's input consumption: a submit
-                     ;; without :input-consumed wipes the draft, which is
-                     ;; exactly the regression this test pins down.
-                     (unless (plist-get args :input-consumed)
-                       (dsh-emacs--clear-input))))
+                     (funcall callback t '((accepted . t)))))
+                  ((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
                   ((symbol-function 'dsh-emacs-shell-submit)
-                   (lambda (&rest args) (push args shell)))
+                   (lambda (&rest _) (ert-fail "Ran a queued shell command")))
                   ((symbol-function 'dsh-emacs-command-execute)
-                   (lambda (&rest args) (push args commands)))
-                  ((symbol-function 'dsh-emacs--push-input-history) #'ignore)
-                  ((symbol-function 'dsh-emacs-render-command-optimistic)
-                   #'ignore))
-          (setq dsh-emacs--queue-items (list item))
-          (dsh-emacs-queue--send-now item)
-          (ert-info ((concat "idle-send-now-literal-" queued))
-            (should (null shell))
-            (should (null commands))
-            (should (equal submitted
-                           (list (list queued :input-consumed t :history-recorded t))))
-            (should (equal "draft in progress" (dsh-emacs--get-input)))
-            (should (equal '("session/updateQueue")
-                           (mapcar #'car calls)))))))))
+                   (lambda (&rest _) (ert-fail "Ran a queued slash command"))))
+          (dsh-emacs-list-queue)
+          (should (equal calls
+                         '(("session/resumeQueue"
+                            ((request (sessionId . "send-now")))))))
+          (should (equal (dsh-emacs-queue-items) (list first second)))
+          (should-not dsh-emacs-queue--removals)
+          (should-not dsh-emacs-queue--submits)
+          (should-not dsh-emacs--pending-submissions)
+          (should-not dsh-emacs--turn-awaiting)
+          (should-not dsh-emacs--pending-user-echoes)
+          (should (eq staged (dsh-emacs-pending-attachments)))
+          (should (equal "draft in progress" (dsh-emacs--get-input)))
+          (should (equal dsh-emacs--input-history '("newer")))
+          (should (equal (gethash "send-now" dsh-emacs--input-history-by-session)
+                         (list "newer" queued))))))))
 
 (ert-deftest dsh-emacs-test-queue-stale-menu-cannot-send ()
   :tags '(dsh-unit)
@@ -1538,37 +1525,44 @@
                                     '((steering . "newest") (running . "newest"))
                                   '((running . "newest"))))))))))
 
-(ert-deftest dsh-emacs-test-queue-send-now-recovers-removed-text ()
+(ert-deftest dsh-emacs-test-queue-failed-resume-leaves-inbox-intact ()
   :tags '(dsh-unit)
-  (dolist (failure '(rejection startup))
+  (dolist (failure '(rejection missing-response startup))
     (with-temp-buffer
       (dsh-emacs-mode)
       (setq-local dsh-emacs--buffer-session "source")
       (let ((dsh-emacs--input-history nil)
             (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
-            (dsh-emacs-input-history-cross-session nil)
-            (item (dsh-emacs-test--queue-item "q" "queued" "recover me"))
-            methods)
+            (item (dsh-emacs-test--queue-item "q" "queued" "keep me"))
+            methods feedback)
         (dsh-emacs--replace-input "unrelated draft")
         (setq dsh-emacs--queue-items (list item))
-        (cl-letf (((symbol-function 'dsh-emacs--busy-p) #'ignore)
-                  ((symbol-function 'dsh-emacs--rpc-async)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                    (lambda (method _args callback)
                      (push method methods)
-                     (cond
-                      ((equal method "session/updateQueue") (funcall callback t nil))
-                      ((eq failure 'startup) (error "Offline"))
-                      (t (funcall callback nil "Rejected"))))))
+                     (pcase failure
+                       ('startup (error "Offline"))
+                       ('missing-response (funcall callback nil nil))
+                       ('rejection
+                        (funcall callback nil '((message . "Rejected")))))))
+                  ((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (setq feedback (apply #'format fmt args)))))
           (if (eq failure 'startup)
-              (should-error (dsh-emacs-queue--send-now item))
-            (dsh-emacs-queue--send-now item))
-          (should (equal methods '("session/prompt" "session/updateQueue")))
-          (should-not (dsh-emacs-queue-items))
+              (should (equal (should-error (dsh-emacs-queue--send-now item))
+                             '(error "Offline")))
+            (dsh-emacs-queue--send-now item)
+            (should (equal feedback
+                           (if (eq failure 'rejection)
+                               "Queue resume failed: Rejected"
+                             (concat "Queue resume failed: no response "
+                                     "(session/resumeQueue requires dsh 0.4.0)")))))
+          (should (equal methods '("session/resumeQueue")))
+          (should (equal (dsh-emacs-queue-items) (list item)))
+          (should-not dsh-emacs-queue--removals)
           (should-not dsh-emacs--pending-submissions)
-          (should (equal (dsh-emacs--get-input) "unrelated draft"))
-          (dsh-emacs-input-history-back)
-          (should (equal (dsh-emacs--get-input) "recover me"))
-          (dsh-emacs-input-history-forward)
+          (should-not dsh-emacs--input-history)
+          (should-not (gethash "source" dsh-emacs--input-history-by-session))
           (should (equal (dsh-emacs--get-input) "unrelated draft")))))))
 
 (ert-deftest dsh-emacs-test-queue-send-now-stays-in-origin ()
@@ -1578,76 +1572,75 @@
       (dsh-emacs-mode)
       (setq-local dsh-emacs--buffer-session "original")
       (let ((dsh-emacs--current-session "other")
-            (dsh-emacs--input-history nil)
-            (dsh-emacs--input-history-by-session (make-hash-table :test #'equal))
             (item (dsh-emacs-test--queue-item "q" "queued" "private"))
-            methods removed)
-        (cl-letf (((symbol-function 'dsh-emacs--busy-p) #'ignore)
-                  ((symbol-function 'dsh-emacs--rpc-async)
-                   (lambda (method _args callback)
-                     (push method methods)
-                     (setq removed callback))))
+            (replacement (dsh-emacs-test--queue-item "q" "queued" "new"))
+            calls reply feedback)
+        (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
+                   (lambda (method args callback)
+                     (push (list method args) calls)
+                     (setq reply callback))))
           (setq dsh-emacs--queue-items (list item))
           (dsh-emacs-queue--send-now item)
+          (should (equal calls
+                         '(("session/resumeQueue"
+                            ((request (sessionId . "original")))))))
+          (should dsh-emacs--pending-submissions)
           (if (eq change 'leave)
               (text-mode)
             (setq dsh-emacs--buffer-session "other"))
-          (let ((replacement (dsh-emacs-test--queue-item "q" "queued" "new")))
-            (setq dsh-emacs--queue-items (list replacement))
-            (funcall removed t nil)
-            (should (equal methods '("session/updateQueue")))
-            (should (equal (dsh-emacs-queue-items) (list replacement)))
-            (should (equal (gethash "original" dsh-emacs--input-history-by-session)
-                           '("private")))
-            (should-not (gethash "other" dsh-emacs--input-history-by-session))))))))
+          (setq dsh-emacs--queue-items (list replacement))
+          (cl-letf (((symbol-function 'message)
+                     (lambda (&rest args) (push args feedback))))
+            (funcall reply nil "Rejected"))
+          (should-not feedback)
+          (should-not dsh-emacs--pending-submissions)
+          (should (equal (dsh-emacs-queue-items) (list replacement))))))))
 
-;; The real submit path must leave the composer draft alone: send-now passes
-;; :input-consumed t because the queue text never passed through the input area.
-(ert-deftest dsh-emacs-test-queue-idle-send-now-keeps-the-current-draft ()
+;; An idle agent may have pending next-step input.  Only the inbox stream
+;; can confirm a claim, even if its projection beats the HTTP reply.
+(ert-deftest dsh-emacs-test-queue-idle-send-now-resumes-steering ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-emacs-mode)
-    (setq-local dsh-emacs--buffer-session "send-now-real"
-                dsh-emacs--event-ready t)
-    (dsh-emacs--replace-input "draft in progress")
-    (let ((item (dsh-emacs-test--queue-item "q1" "queued" "queued work"))
-          (prompts nil))
-      (cl-letf (((symbol-function 'dsh-emacs--busy-p) (lambda () nil))
+    (setq-local dsh-emacs--buffer-session "next-step")
+    (let ((item (dsh-emacs-test--queue-item "s" "steering" "steered"))
+          (other (dsh-emacs-test--queue-item "q" "queued" "later"))
+          calls reply events)
+      (cl-letf (((symbol-function 'dsh-emacs-events-ensure-follow) #'ignore)
                 ((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (method args callback)
-                   (when (equal method "session/prompt")
-                     (push args prompts))
-                   (funcall callback t nil)))
-                ((symbol-function 'dsh-emacs-render-prompt-echo)
-                 (lambda (&rest _) nil))
-                ((symbol-function 'dsh-emacs--push-input-history) #'ignore)
-                ((symbol-function 'dsh-emacs--ml-busy-set) #'ignore)
-                ((symbol-function 'dsh-emacs-events--watchdog-start) #'ignore)
-                ((symbol-function 'dsh-emacs-render--follow-stream) #'ignore))
-        (setq dsh-emacs--queue-items (list item))
-        (dsh-emacs-queue--send-now item)
-        (ert-info ((concat "idle-send-now-keeps-draft"))
-          (should (equal "draft in progress" (dsh-emacs--get-input)))
-          (should (= 1 (length prompts))))))))
+                   (push (list method args) calls)
+                   (setq reply callback)))
+                ((symbol-function 'dsh-emacs-queue--announce)
+                 (lambda (diff) (setq events diff))))
+        (dsh-emacs-queue-apply (current-buffer) 'host (list other item))
+        (dsh-emacs-queue--send-now (dsh-emacs-queue-next-item))
+        (should (equal calls
+                       '(("session/resumeQueue"
+                          ((request (sessionId . "next-step")))))))
+        (should (eq item (dsh-emacs-queue-next-item)))
+        (dsh-emacs-queue-apply (current-buffer) 'host (list other))
+        (funcall reply t '((accepted . t)))
+        (should (equal events '((running . "steered"))))
+        (should (equal (dsh-emacs-queue-items) (list other)))
+        (should-not dsh-emacs--pending-submissions)))))
 
-;; Child queues are read-only: the removal RPC must not run before the
-;; capability check, or the item would leave the host queue with nothing sent.
-(ert-deftest dsh-emacs-test-queue-send-now-rejects-subagent-before-removal ()
+(ert-deftest dsh-emacs-test-queue-send-now-rejects-subagent ()
   :tags '(dsh-unit)
   (with-temp-buffer
     (dsh-emacs-mode)
     (setq-local dsh-emacs--buffer-session "child"
                 dsh-emacs--buffer-subagent 'dummy)
     (let ((item (dsh-emacs-test--queue-item "q1" "queued" "text"))
-          (calls nil))
+          calls)
+      (setq dsh-emacs--queue-items (list item))
       (cl-letf (((symbol-function 'dsh-emacs--rpc-async)
                  (lambda (&rest args) (push args calls))))
-        (setq dsh-emacs--queue-items (list item))
-        (should-error (dsh-emacs-queue--send-now item) :type 'user-error)
-        (ert-info ((concat "send-now-rejects-subagent-before-removal"))
-          (should (null calls))
-          (should (equal (list item) dsh-emacs--queue-items))
-          (should (null dsh-emacs-queue--removals)))))))
+        (dolist (dsh-emacs--ml-busy '(nil t))
+          (should-error (dsh-emacs-queue--send-now item) :type 'user-error))
+        (should-not calls)
+        (should (equal (dsh-emacs-queue-items) (list item)))
+        (should-not dsh-emacs-queue--removals)))))
 
 ;; A projection replaces structs even when only placement changes.  The row's
 ;; arrow must run against the new placement in both directions.
@@ -2247,9 +2240,7 @@
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
 ;; Each action key runs its own verb on the label returned by normal
-;; completion; RET is the default send.  The verbs are stubbed because delete
-;; and idle send-now both emit one remove RPC, so the RPC alone cannot tell
-;; them apart.
+;; completion.  RET is the default send action.
 (ert-deftest dsh-emacs-test-queue-queue-menu-actions-run-their-own-verb ()
   :tags '(dsh-unit)
   (dolist (case '(("RET" . send-now)

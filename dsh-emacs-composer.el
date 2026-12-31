@@ -525,7 +525,7 @@ name (`grey70') that is no CSS color.")
 
 (defun dsh-emacs-composer--next-cell (item kind)
   "Return ITEM's KIND action cell, or nil.
-KIND is `steer' (send the item now — dsh web's `IconSendOutlineRegular'),
+KIND is `steer' (resume the idle queue or steer the running turn),
 `edit' (rewrite its text; absent for a non-text item, whose content the edit
 RPC would flatten) or `delete'.  The cell carries the item itself, so RET or a
 click runs the same queue verb the `C-c C-q' manager binds to `C-c s',
@@ -534,7 +534,7 @@ click runs the same queue verb the `C-c C-q' manager binds to `C-c s',
     ('steer
      (dsh-emacs-composer--action-cell
       "↑" dsh-emacs-composer--send-svg 'dsh-emacs-composer-next-action-face
-      "Send the next message now · steers into the running turn"
+      "Resume the queue in order or steer the running turn"
       (lambda () (interactive) (dsh-emacs-queue--send-now item))))
     ('edit
      (and (dsh-protocol-queue-item-text-only item)

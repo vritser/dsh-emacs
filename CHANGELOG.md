@@ -8,6 +8,14 @@ minor) and stay undated until the release is cut.
 
 ## 0.10.0 - Unreleased
 
+### Breaking Changes
+
+- **Upgrade the server to dsh 0.4.0-rc.2 alongside the client.**
+  Resuming an idle queue now requires `session/resumeQueue`. The installer
+  offers this version when the CLI is missing. If `dsh` is already
+  installed, [upgrade and restart the server](README.md#upgrading-dsh).
+  (rationale: [postmortem/248](postmortem/248-resume-pending-queue.md))
+
 ### Added
 
 - **Navigate visible chat actions with TAB and Shift-TAB.** From an empty
@@ -22,6 +30,13 @@ minor) and stay undated until the release is cut.
   (rationale: [postmortem/247](postmortem/247-visible-chat-actions.md))
 
 ### Changed
+
+- **Resume pending messages in order, including attachments.** While idle,
+  press `RET` or `C-c s` in `C-c C-q` or use the Next Message arrow. The
+  server resumes the whole queue and Emacs leaves your draft and input
+  history alone. During a turn, the same action still steers the selected
+  message.
+  (rationale: [postmortem/248](postmortem/248-resume-pending-queue.md))
 
 - **Find ↻ Continue beside This turn failed.** The button uses the chat
   accent color and stays visible when you fold the error. In narrow

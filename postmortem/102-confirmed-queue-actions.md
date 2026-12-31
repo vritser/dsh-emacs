@@ -1,5 +1,8 @@
 # 102 — Queue actions require confirmed identity and safe content
 
+_Idle resubmission and its attachment restriction are superseded by
+[248](248-resume-pending-queue.md). Confirmed identity and edit checks remain._
+
 ## Background
 
 Review of the staged Next Message actions in 101, based on `79cadfd`, found

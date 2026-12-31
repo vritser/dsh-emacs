@@ -1,7 +1,7 @@
 # dsh-emacs — an Emacs client for DeepSeek Harness
 
 [![CI](https://github.com/vritser/dsh-emacs/actions/workflows/ci.yml/badge.svg)](https://github.com/vritser/dsh-emacs/actions/workflows/ci.yml)
-[![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.5-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5)
+[![dsh](https://img.shields.io/badge/dsh-0.4.0--rc.2-blue)](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2)
 
 Use [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (`dsh`)
 from Emacs: streaming replies, tool approvals, workspace sessions, subagent
@@ -10,7 +10,7 @@ chats, Agent teamwork, file attachments, and model selection.
 https://github.com/user-attachments/assets/9ee9fc66-1997-49b7-a921-5753690edafa
 
 - **Requirements**: Emacs 28.1+ (no mandatory third-party Emacs packages).
-- **Server version**: Targets **dsh 0.3.0-rc.5** (Node.js
+- **Server version**: Targets **dsh 0.4.0-rc.2** (Node.js
   `^24.22.3 || >=26.13.1` for a local server). Emacs offers to install the CLI
   automatically; if you already have `dsh`, see [Upgrading dsh](#upgrading-dsh).
 
@@ -159,11 +159,11 @@ a compatible Node.js version first, e.g. `nvm use 26`):
 
 ```sh
 node --version
-npm install -g @deepseek-ai/dsh@0.3.0-rc.5
+npm install -g @deepseek-ai/dsh@0.4.0-rc.2
 dsh --version
 ```
 
-Expect `0.3.0-rc.5`. Let active turns finish before restarting:
+Expect `0.4.0-rc.2`. Let active turns finish before restarting:
 
 - **Emacs-managed server**: run `M-x dsh-emacs-server-restart` (see
   [checking the local CLI](docs/customization.md#checking-the-local-cli)).
@@ -177,7 +177,7 @@ Expect `0.3.0-rc.5`. Let active turns finish before restarting:
 - [Model picker](docs/model-picker.md) · [Subagents](docs/subagents.md) · [Agent teamwork](docs/agent-team.md) · [Server switching](docs/server-switching.md)
 - [Mode line](docs/modeline.md) · [UI styling](docs/ui-styling.md) · [Web folding](docs/web-folding.md)
 - [Changelog](CHANGELOG.md) — release notes and breaking changes
-- [Architecture](docs/architecture.md) · [RPC protocol](docs/rpc.md) · [0.3.0 adoption](docs/rpc.md#13-client-adoption-for-030)
+- [Architecture](docs/architecture.md) · [RPC protocol](docs/rpc.md) · [0.4.0 adoption](docs/rpc.md#14-client-adoption-for-040)
 
 ## Contributing
 

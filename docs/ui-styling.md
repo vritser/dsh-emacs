@@ -502,16 +502,14 @@ background band, like the Goal Row and editable `❯` line; its identity is
 the tinted glyph and muted text.
 One space after the preview text sits a compact action cluster, one
 space apart, all tinted with `dsh-emacs-composer-next-action-face` (text
-fallbacks when Emacs lacks SVG): the up arrow `IconSendOutlineRegular` (RET or
-a click sends the previewed message now — steering the running turn, or
-submitting text-only items literally while idle, the verb RET runs in
-`C-c C-q`), then `✎` edit (`IconEditOutline16`, offered only for a message
-whose content is all text, because the edit RPC answers with text blocks) and
-`✕` delete
-\(`IconTrashOutline16`), which run the manager's `e`/`d` verbs. Local previews
-show no cells until their server queue ID arrives. Send-now refuses attachments
-while idle, preserving the original queued item. Each cell names
-itself in a tooltip and carries a hover highlight. The preview truncates to
+fallbacks when Emacs lacks SVG). Click or press `RET` on the up arrow
+(`IconSendOutlineRegular`) to resume the idle queue in order, including
+attachments, or steer the previewed message into a running turn. This matches
+`RET` in the [queue menu](customization.md#queue-and-job-menus). The `✎`
+edit cell (`IconEditOutline16`, `C-c e` in the menu) appears only for text-only
+messages. The `✕` delete cell (`IconTrashOutline16`) runs the menu's `C-c d`
+action. Local previews show no cells until their server queue ID arrives.
+Each cell has a tooltip and a hover highlight. The preview truncates to
 leave the cluster its columns, and a window that runs out of room drops cells
 from the tail — delete, then edit, then the arrow, always keeping eight preview
 columns. The row fits the narrowest window displaying the chat, and its full

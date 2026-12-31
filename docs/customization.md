@@ -693,7 +693,7 @@ follows the recorded event. The derived `custom` state is shown in the mode
 line when the effective knobs match no preset, but is never offered as a
 switch target.
 
-dsh 0.3.0-rc.4 also exposes `permissionPresets/set`. Emacs continues
+dsh also exposes `permissionPresets/set`. Emacs continues
 to use the command path described above. See [the RPC reference](rpc.md#419-permission-presets)
 for the difference in policy notifications.
 
@@ -794,16 +794,13 @@ binding the optional `dsh-emacs-goal-map` prefix (not bound by default so
 shown by default. Hiding them leaves the keyboard commands available. When
 Emacs cannot draw SVG, the inline cells use text fallbacks: `||` pause, `▶`
 resume, `✎` edit and `✕` clear.
-Steering items take priority in the separate Next Message preview; hover for
-the full text, and click or press RET on the cells just after the preview: the
-up arrow sends that message now (steering the running turn, or submitting a
-text-only item literally while idle). In `C-c C-q`, select the entry and
-press RET for the same action. Queued text is never re-parsed and the draft
-stays in the input. `✎` edits its text in the minibuffer (text-only messages;
-the manager's `C-c e`), and `✕` deletes it (the manager's `C-c d`). Before the
-server confirms a newly queued item, its preview has no action cells. Sending
-an item with attachments while idle reports an error and leaves it queued.
-`C-c C-q` manages the whole queue and applies the same send-now restriction.
+
+Steering items take priority in the Next Message preview. Hover for the full
+text. Click or press `RET` on the up arrow to resume an idle queue or steer
+the previewed message into a running turn. This is the same action as
+`RET` in the [queue menu](#queue-and-job-menus). Use `✎` to edit text-only
+messages in the minibuffer or `✕` to delete a message. The controls appear
+once the server confirms the queued item.
 
 ## Reading reminders
 
@@ -847,20 +844,21 @@ before continuing a task with side effects.
 ## Queue and job menus
 
 `C-c C-q` opens the pending-message list. Type to filter it or use your
-completion frontend's normal navigation. `RET` or `C-c s` sends the selected
-entry now, `C-c e` edits it, `C-c d` deletes it, and `C-c x` deletes the whole
-queue after confirmation. The last action needs no matching entry.
-If an item changes or disappears during selection or editing, reopen the
-menu to review the latest queue before trying again.
+completion frontend's normal navigation. Press `RET` or `C-c s` on an entry.
 
-When idle, sending now saves the text in input history before removing the
-queued item. If the send fails, use `M-p` in the original chat to recall the
-text and `M-n` to return to your draft. Leaving that chat mode or reassigning
-its buffer during removal cancels the follow-up send. Check the queue before
-retrying if the server did not confirm removal.
+- **While idle**, the server resumes the whole queue in its original order.
+  Choosing a later message keeps it in place. Images and files stay attached.
+  Emacs leaves your draft, staged attachments and input history untouched.
+  This needs `session/resumeQueue`, available in dsh 0.4.0-rc.2. If the server
+  rejects the request, Emacs reports the error and leaves the queue intact.
+- **During a turn**, the selected message moves into the running turn before
+  the next step. A message already marked `[S]` needs no further action.
 
-An entry that carries an image or file cannot be edited: the edit replaces its
-content with a single text block, so `C-c e` reports that and leaves it queued.
+`C-c e` edits a text-only message. Editing replaces the entire content, so
+messages with images or files cannot be edited. `C-c d` deletes an entry.
+`C-c x` deletes the whole queue after confirmation, even without a matching
+entry. If an item changes or disappears during selection or editing, reopen
+the menu to review the latest queue.
 
 `C-c C-j` opens the background-job list, with live jobs first. `RET` shows
 the selected job's output. `C-c k` stops it after a confirming `k` within
@@ -1198,7 +1196,7 @@ The full server bootstrap behavior lives in `dsh-emacs-server.el`:
 (setq dsh-emacs-server-start-on-init nil)    ; eager background start 1s after after-init-hook
 (setq dsh-emacs-server-wait-seconds 30)      ; how long to wait for the server to become ready
 (setq dsh-emacs-server-install-command
-      '("npm" "install" "-g" "@deepseek-ai/dsh@0.3.0-rc.5"))
+      '("npm" "install" "-g" "@deepseek-ai/dsh@0.4.0-rc.2"))
 ```
 
 Remote deployments need nothing special: a non-loopback base URL is only probed

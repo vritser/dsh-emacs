@@ -2550,6 +2550,10 @@ CONTENT blocks are copied into the JSON array shape."
   "Encode ACTION on queue ITEM in SESSION."
   `((request . ((sessionId . ,session) (itemId . ,item) (action . ,action)))))
 
+(defun dsh-protocol-session-resume-queue-request (session)
+  "Encode a request to resume SESSION's pending inbox in order."
+  `((request . ((sessionId . ,session)))))
+
 (defun dsh-protocol-session-attachment-request (session attachment)
   "Encode a fetch using the complete ATTACHMENT reference, scoped to SESSION."
   `((request . ((sessionId . ,session) (attachment . ,attachment)))))

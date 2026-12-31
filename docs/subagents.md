@@ -142,7 +142,7 @@ command/submission guards are the enforcement boundary.**
 
 ## Protocol contracts
 
-The [0.3.0-rc.4 RPC reference](rpc.md#414-subagent-controls) lists
+The [RPC reference](rpc.md#414-subagent-controls) lists
 the complete argument shapes.
 
 | Operation | RPC | Address or request |

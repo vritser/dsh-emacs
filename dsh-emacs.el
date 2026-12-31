@@ -2256,7 +2256,7 @@ Both immediate and queued input use queue delivery on the wire.
 
 STAGED supplies display metadata and the original attachments for rollback.
 HISTORY-RECORDED and INPUT-CONSUMED preserve work already done by a slash
-command, upload or queue action, including a newer draft.
+command or upload, including a newer draft.
 CONTINUATION is a failed turn's sequence.  It owns no draft or history entry."
   (dsh-emacs-subagent-require (if mode 'send 'mutate))
   (when (and dsh-emacs--buffer-subagent parts)

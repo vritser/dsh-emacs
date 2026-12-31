@@ -25,8 +25,8 @@
 ;;   - the echo area flashes transient feedback on enqueue / steer /
 ;;     consumption, derived from the frame diff;
 ;;   - `dsh-emacs-list-queue' (C-c C-q) opens one completion list:
-;;     RET or C-c s sends now, C-c e edits, C-c d deletes, C-c x
-;;     deletes all;
+;;     RET or C-c s resumes an idle queue (dsh 0.4.0) or steers a
+;;     running turn, C-c e edits, C-c d deletes, C-c x deletes all;
 ;;   - Composer displays the next visible pending item on its own read-only
 ;;     row above the input; this module owns selection and transient gating.
 
@@ -44,11 +44,10 @@
 ;; assembles this module, which calls back into its symbols through
 ;; declare-function at runtime, avoiding a top-level require cycle.
 (declare-function dsh-emacs--busy-p "dsh-emacs" ())
-(declare-function dsh-emacs--submit-literal "dsh-emacs" (message &rest args))
 (declare-function dsh-emacs--submit-track "dsh-emacs" (start callback &optional step))
 (declare-function dsh-emacs--confirm-prompt "dsh-emacs" (request-id))
 (declare-function dsh-emacs--refresh-continuation "dsh-emacs" (&optional update))
-(declare-function dsh-emacs--push-input-history "dsh-emacs-input" (text))
+(declare-function dsh-emacs-events-ensure-follow "dsh-emacs-events" ())
 (declare-function dsh-emacs-composer-render "dsh-emacs-composer" ())
 
 ;;; ---------------------------------------------------------------------------
@@ -317,9 +316,9 @@ idle submits.  Fall back to the newest unconfirmed local preview."
       (user-error "The selected queue item has changed or disappeared"))
     current))
 
-(cl-defun dsh-emacs-queue--update (item operation &key text after-delete)
+(cl-defun dsh-emacs-queue--update (item operation &key text)
   "Apply OPERATION to ITEM in the originating chat.
-Edit replaces the content with TEXT.  Delete runs AFTER-DELETE on success.
+Edit replaces the content with TEXT.
 A projection can arrive before the RPC reply, so mark removals up front
 and only patch the original row on edit or steer success."
   (dsh-emacs-subagent-require 'mutate)
@@ -353,8 +352,7 @@ and only patch the original row on edit or steer success."
            (setq dsh-emacs--queue-items
                  (cl-remove id dsh-emacs--queue-items
                             :key #'dsh-protocol-queue-item-id :test #'equal))
-           (dsh-emacs-queue--refresh-ui)
-           (when after-delete (funcall after-delete)))
+           (dsh-emacs-queue--refresh-ui))
           ((memq current dsh-emacs--queue-items)
            (let ((updated (copy-dsh-protocol-queue-item current)))
              (if (eq operation 'steer)
@@ -370,38 +368,32 @@ and only patch the original row on edit or steer success."
 ;;; ---------------------------------------------------------------------------
 
 (defun dsh-emacs-queue--send-now (item)
-  "Send ITEM right away.
-While a turn is running this steers it into the running turn (jump the
-queue).  While idle there is no wake-only RPC: the item is deleted and
-submitted as a literal prompt, which wakes the driver — the parked queue
-drains in order and the submitted copy re-joins at the tail with its text
-preserved.  The text never re-enters the composer's input parsing, so a
-queued \"!\" or \"/name\" line stays an ordinary message (no local shell,
-no `commands.execute') and the unrelated draft in the input area is left
-untouched.  Reject non-text items while idle, before removing anything: the
-text-only submit cannot preserve their attachments.  Subagent queues are
-read-only, so a child conversation rejects here before any removal too."
+  "Steer ITEM into a running turn or resume the whole queue while idle.
+The host consumes pending messages in order.  Only the inbox projection
+confirms consumption, so leave the mirror intact on acknowledgement."
   (dsh-emacs-subagent-require 'mutate)
-  (setq item (dsh-emacs-queue--current-item item))
+  (dsh-emacs-queue--current-item item)
   (cond
+   ((not (dsh-emacs--busy-p))
+    (let ((session-id (or dsh-emacs--buffer-session
+                          (user-error "No queue in this buffer"))))
+      (dsh-emacs--submit-track
+       (lambda (complete)
+         (dsh-emacs--rpc-async
+          "session/resumeQueue"
+          (dsh-protocol-session-resume-queue-request session-id)
+          complete))
+       (lambda (&optional ok value)
+         (when (equal session-id dsh-emacs--buffer-session)
+           (if ok
+               (dsh-emacs-events-ensure-follow)
+             (message "Queue resume failed: %s%s"
+                      (dsh-emacs-rpc-error-text value)
+                      (if value ""
+                        " (session/resumeQueue requires dsh 0.4.0)"))))))))
    ((eq (dsh-protocol-queue-item-placement item) 'steering)
     (message "Already steering"))
-   ((dsh-emacs--busy-p)
-    (dsh-emacs-queue--update item 'steer))
-   ((not (dsh-protocol-queue-item-text-only item))
-    (user-error "Cannot send queued attachments while idle"))
-   (t
-    (let ((text (dsh-protocol-queue-item-text item))
-          (session (or dsh-emacs--buffer-session (user-error "No queue in this buffer"))))
-      ;; The remove and prompt RPCs are not atomic.  Keep the literal text
-      ;; recoverable even if the chat closes or a newer draft blocks rollback.
-      (dsh-emacs--push-input-history text)
-      (dsh-emacs-queue--update
-       item 'delete :after-delete
-       (lambda ()
-         (when (equal session dsh-emacs--buffer-session)
-           (dsh-emacs--submit-literal
-            text :input-consumed t :history-recorded t))))))))
+   (t (dsh-emacs-queue--update item 'steer))))
 
 (defun dsh-emacs-queue--label (item)
   "Return the queue-menu label for ITEM, e.g. \"[Q] fix the bug\"."
@@ -433,10 +425,11 @@ block, which would drop its attachments."
 
 (cl-defun dsh-emacs-list-queue ()
   "Manage this session's pending queue in one completion list.
-RET or C-c s sends the selected entry now, steering a running turn or
-waking the idle queue drain.  C-c e edits it, C-c d deletes it, and
-C-c x deletes the whole queue after confirmation.  Ordinary letters
-filter the list; C-g cancels.  Host-injected `context' items are hidden."
+RET or C-c s steers the selected entry into a running turn.  While idle,
+the same keys resume the whole queue in order, including attachments.
+C-c e edits the selected text, C-c d deletes the entry, and C-c x
+deletes the whole queue after confirmation.  Ordinary letters filter
+the list.  C-g cancels.  Host-injected `context' items are hidden."
   (interactive)
   (when (bound-and-true-p dsh-emacs--buffer-subagent)
     (with-help-window "*DSH Subagent Queue*"
@@ -455,7 +448,7 @@ filter the list; C-g cancels.  Host-injected `context' items are hidden."
         (pcase-let* ((`(,queued . ,steering) (dsh-emacs-queue-counts))
                      (`(,action ,item)
                       (dsh-emacs-ui-menu-read
-                       (format "Queue Q%d S%d (RET or C-c s send; C-c e/d/x): "
+                       (format "Queue Q%d S%d (RET/C-c s resume or steer, C-c e/d/x): "
                                queued steering)
                        (dsh-emacs-ui-menu-entries items #'dsh-emacs-queue--label)
                        'send
