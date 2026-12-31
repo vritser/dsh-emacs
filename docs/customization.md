@@ -589,7 +589,8 @@ Recents. Both shortcut groups prefix titles with `[workspace]`, using the
 directory basename for untitled workspaces or `Ungrouped` for unassigned
 sessions. Set `dsh-emacs-session-recents-show-workspace` to nil to hide the
 prefix. Changes take effect on the next list redraw, including `g`.
-The `w` workspace filter hides both shortcut groups. Both exclude archived
+The `w` workspace filter adds IDs to duplicate names, including matching
+directory basenames. It hides both shortcut groups. Both exclude archived
 sessions, subagents, side conversations and blank sessions other than the
 current one. Rows retain their workspace context for `c`, `R` and `M`.
 Subagent expansion is shared between both occurrences of a session.
@@ -629,9 +630,16 @@ session jump, including navigation and folding; automatic updates do not.
 Matching uses the project root's canonical path, including symlinks
 and project subdirectories, and waits for workspace data on a cold list.
 It only runs with a local server and a non-TRAMP directory. No workspace is
-created; without a match, the usual active-session navigation remains
-available. This is independent of `dsh-emacs-new-session-auto-project`,
-which controls new-session creation only.
+created. If zero or several workspaces match, the usual active-session
+navigation remains available.
+
+With `dsh-emacs-new-session-auto-project` enabled, a new local project draft
+waits for the workspace list. It uses a single match automatically or
+registers the project when no match exists. If several workspaces share
+the root, press `C-c C-c` in the draft to choose one. `C-g` leaves your
+text and the choice pending. A retry keeps the selected workspace ID.
+Creating a session from a workspace row or its chat uses that workspace
+directly.
 
 Opening the list from a chat (`M-x dsh-emacs`, `C-c C-l`) puts the cursor on
 that chat's session row, even after switching back from a more recently

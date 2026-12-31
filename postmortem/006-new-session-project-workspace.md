@@ -1,5 +1,6 @@
 # 006 — New Session Auto-Attach to the Project Workspace
 
+Path uniqueness superseded by [252](252-workspace-identity.md).
 Workspace creation and failure handling superseded by
 [111 — Asynchronous session drafts](111-asynchronous-session-drafts.md).
 

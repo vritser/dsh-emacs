@@ -2349,10 +2349,22 @@ work already done instead of starting the connect over."
        (dsh-emacs-events--process-current-p dsh-emacs-events--host-process)
        (process-live-p dsh-emacs-events--host-process)))
 
+(defvar dsh-emacs-events--workspace-drafts nil
+  "Drafts using the core stream to resolve a project workspace.")
+
+(defun dsh-emacs-events--release-workspace-draft ()
+  "Release the draft's core stream ownership on close or activation."
+  (setq dsh-emacs-events--workspace-drafts
+        (delq (current-buffer) dsh-emacs-events--workspace-drafts))
+  ;; Activation registers the chat before changing its major mode.
+  (unless (dsh-emacs-events--host-needed-p)
+    (dsh-emacs-events-host-disconnect)))
+
 (defun dsh-emacs-events--host-needed-p (&optional except)
   "Return non-nil while a connection, UI or live interaction needs the core stream.
 EXCEPT is a buffer releasing ownership on death or a major mode change."
   (or dsh-emacs--connection-attempt
+      dsh-emacs-events--workspace-drafts
       (eq dsh-emacs--connection-status 'connected)
       dsh-emacs--question-queue
       dsh-emacs--approval-queue
@@ -2433,6 +2445,11 @@ error is reported and a retry armed instead of propagating, so a caller's
 chat activation still reaches its `session/follow' connect — the same
 contract as `dsh-emacs-events-connect'."
   (dsh-emacs--server-capture-owner)
+  (when (derived-mode-p 'dsh-emacs-draft-mode)
+    (cl-pushnew (current-buffer) dsh-emacs-events--workspace-drafts)
+    (add-hook 'kill-buffer-hook #'dsh-emacs-events--release-workspace-draft nil t)
+    (add-hook 'change-major-mode-hook
+              #'dsh-emacs-events--release-workspace-draft nil t))
   (dsh-emacs-events--host-reap)
   (unless (dsh-emacs-events-host-connected-p)
     (dsh-emacs-events-host-disconnect)

@@ -228,6 +228,13 @@
               (ert-info ((format "%s" "project-entry-warm-cache-prefers-project"))
                 (should (equal "project" (dsh-emacs-workspace-id-at-point)))
                 (should (null dsh-emacs-session--auto-jump-session))))
+            ;; A shared main directory cannot override an explicit session.
+            (push (dsh-protocol-workspace--from-alist
+                   `((workspaceId . "duplicate") (path . ,root)))
+                  dsh-emacs--workspaces)
+            (dsh-emacs-list-sessions-display root)
+            (with-current-buffer dsh-emacs--sessions-buffer
+              (should (equal "previous" (dsh-emacs-session-id-at-point))))
             ;; Opening without a project replaces an earlier pending target.
             (dsh-emacs-list-sessions-display "/tmp/missing-project")
             (dsh-emacs-list-sessions-display)
@@ -1239,7 +1246,7 @@
 ;; affecting the other tests. Layered coverage:
 ;;   1) `dsh-emacs--project-root': project.el first -> VC root -> .git walk;
 ;;      project → nil;
-;;     2) `dsh-emacs--workspace-id-by-path': matched by the same canonical path
+;;     2) `dsh-emacs--workspaces-by-path': matched by the same canonical path
 ;;        as the server (trailing slash / symlinks both resolved);
 ;;     3) `dsh-emacs--new-session-project-workspace' orchestration: option
 ;;        on/off, local/remote server, cache hit skips RPC, a miss goes through
@@ -1302,20 +1309,124 @@
     (unwind-protect
         (let ((dsh-emacs--workspaces (list ws)))
           (ert-info ((format "%s" "workspace-id-by-path-matches-trailing-slash"))
-            (should (equal (dsh-emacs--workspace-id-by-path
+            (should (equal (dsh-emacs--workspaces-by-path
                             (concat root "/") dsh-emacs--workspaces)
-                           "w-root")))
+                           (list ws))))
           (ert-info ((format "%s" "workspace-id-by-path-misses-different-dir"))
-            (should (null (dsh-emacs--workspace-id-by-path
+            (should (null (dsh-emacs--workspaces-by-path
                            (expand-file-name "elsewhere" root)
                            dsh-emacs--workspaces))))
           (ignore-errors (delete-file sym))
           (make-symbolic-link root sym)
           (ert-info ((format "%s" "workspace-id-by-path-resolves-symlink"))
-            (should (equal (dsh-emacs--workspace-id-by-path
-                            sym dsh-emacs--workspaces) "w-root"))))
+            (should (equal (dsh-emacs--workspaces-by-path
+                            sym dsh-emacs--workspaces) (list ws)))))
       (ignore-errors (delete-file sym))
       (delete-directory root t))))
+
+(ert-deftest dsh-emacs-test-workspace-filter-duplicate-titles ()
+  :tags '(dsh-unit)
+  (with-temp-buffer
+    (let ((dsh-emacs--workspaces
+           (mapcar #'dsh-protocol-workspace--from-alist
+                   '(((workspaceId . "a") (title . "Repo"))
+                     ((workspaceId . "b") (path . "/tmp/Repo"))
+                     ((workspaceId . "c") (title . "Other"))))))
+      (cl-letf (((symbol-function 'dsh-emacs-session--render) #'ignore)
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt entries &rest _)
+                   (should (equal (mapcar #'car entries)
+                                  '("Repo (a)" "Repo (b)" "Other")))
+                   (caadr entries))))
+        (dsh-emacs-session-filter-workspace)
+        (should (equal dsh-emacs-session--filter-ws-id "b"))
+        (should (equal dsh-emacs-session--filter-ws-title "Repo (b)"))))))
+
+(ert-deftest dsh-emacs-test-workspace-draft-waits-for-registry ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-new-session-auto-project t)
+        (dsh-emacs--workspaces nil)
+        (dsh-emacs-events--workspace-drafts nil)
+        draft retry requests)
+    (save-window-excursion
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs--server-local-host-p) #'always)
+                    ((symbol-function 'dsh-emacs--project-root)
+                     (lambda (_) "/tmp/repo"))
+                    ((symbol-function 'dsh-emacs-server-ensure-async)
+                     (lambda (callback) (funcall callback nil)))
+                    ((symbol-function 'dsh-emacs-events--host-reap) #'ignore)
+                    ((symbol-function 'dsh-emacs-events-host-connected-p) #'always)
+                    ((symbol-function 'dsh-emacs-events-host-disconnect) #'ignore)
+                    ((symbol-function 'dsh-emacs-events--host-baselines-ready-p)
+                     (lambda () dsh-emacs--workspaces))
+                    ((symbol-function 'dsh-emacs--rpc-async)
+                     (lambda (method &rest _) (push method requests))))
+            (cl-letf (((symbol-function 'run-at-time)
+                       (lambda (_time _repeat fn &rest args)
+                         (setq retry (lambda () (apply fn args))))))
+              (setq draft (dsh-emacs-new-session "/tmp" nil "ptc")))
+            (should-not requests)
+            (should (equal dsh-emacs-events--workspace-drafts (list draft)))
+            (setq dsh-emacs--workspaces
+                  (mapcar #'dsh-protocol-workspace--from-alist
+                          '(((workspaceId . "a") (path . "/tmp/repo"))
+                            ((workspaceId . "b") (path . "/tmp/repo")))))
+            (funcall retry)
+            (should-not requests)
+            (with-current-buffer draft
+              (should (string-match-p "choose a workspace" header-line-format)))
+            (kill-buffer draft)
+            (should-not dsh-emacs-events--workspace-drafts))
+        (when (buffer-live-p draft) (kill-buffer draft))))))
+
+;; A shared project path needs an explicit choice in the draft.  The
+;; readiness callback must never start a minibuffer read on its own.
+(ert-deftest dsh-emacs-test-workspace-draft-chooses-shared-root ()
+  :tags '(dsh-unit)
+  (let ((dsh-emacs-new-session-auto-project t)
+        (dsh-emacs--workspaces
+         (mapcar #'dsh-protocol-workspace--from-alist
+                 '(((workspaceId . "a") (title . "Repo") (path . "/tmp/repo"))
+                   ((workspaceId . "b") (title . "Repo") (path . "/tmp/repo/"))
+                   ((workspaceId . "c") (title . "Other") (path . "/tmp")))))
+        draft ready requests)
+    (save-window-excursion
+      (unwind-protect
+          (cl-letf (((symbol-function 'dsh-emacs--server-local-host-p) #'always)
+                    ((symbol-function 'dsh-emacs--project-root)
+                     (lambda (_) "/tmp/repo"))
+                    ((symbol-function 'dsh-emacs-server-ensure-async)
+                     (lambda (callback) (setq ready callback)))
+                    ((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+                    ((symbol-function 'dsh-emacs-events--host-baselines-ready-p)
+                     #'always)
+                    ((symbol-function 'dsh-emacs--rpc-async)
+                     (lambda (method params callback)
+                       (push (list method (alist-get 'request params) callback)
+                             requests))))
+            (setq draft (dsh-emacs-new-session "/tmp" nil "ptc"))
+            (with-current-buffer draft
+              (insert "keep me")
+              (funcall ready nil)
+              (should-not requests)
+              (should (string-match-p "choose a workspace" header-line-format))
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt entries &rest _)
+                           (should (equal (mapcar #'car entries)
+                                          '("Repo (a)" "Repo (b)")))
+                           "Repo (b)")))
+                (dsh-emacs-retry-session-creation))
+              (funcall ready nil)
+              (should (equal (caar requests) "session/create"))
+              (should (equal (alist-get 'workspaceId (cadar requests)) "b"))
+              (funcall (nth 2 (car requests)) nil "Offline")
+              (dsh-emacs-retry-session-creation)
+              (funcall ready nil)
+              (should (= (length requests) 2))
+              (should (equal (cadar requests) (cadadr requests)))
+              (should (equal (buffer-string) "keep me"))))
+        (when (buffer-live-p draft) (kill-buffer draft))))))
 
 ;; Delayed responses must preserve each draft and never steal another window.
 (ert-deftest dsh-emacs-test-workspace-draft-only-creates-before-activation ()
@@ -1463,6 +1574,9 @@
                        (lambda () (not (eq scenario 'remote))))
                       ((symbol-function 'dsh-emacs--project-root)
                        (lambda (dir) (push dir detections) "/tmp/project"))
+                      ((symbol-function 'dsh-emacs-events-host-connect) #'ignore)
+                      ((symbol-function 'dsh-emacs-events--host-baselines-ready-p)
+                       #'always)
                       ((symbol-function 'dsh-emacs--rpc-request)
                        (lambda (&rest _) (error "Synchronous workspace request")))
                       ((symbol-function 'dsh-emacs--rpc-async)

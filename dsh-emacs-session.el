@@ -558,9 +558,10 @@ Accept the window argument supplied by `pre-redisplay-functions'."
   (let* ((sessions dsh-emacs--sessions)
          (workspaces dsh-emacs--workspaces)
          (jump-workspace
-          (and dsh-emacs-session--auto-jump-project
-               (dsh-emacs--workspace-id-by-path
-                dsh-emacs-session--auto-jump-project workspaces)))
+          (when-let* ((root dsh-emacs-session--auto-jump-project)
+                      (matches (dsh-emacs--workspaces-by-path root workspaces))
+                      ((null (cdr matches))))
+            (dsh-protocol-workspace-workspace-id (car matches))))
          (inhibit-read-only t)
          ;; Stay on the same session row after a redraw: while the list is
          ;; rebuilt by events/refreshes/auto-refresh the cursor does not jump
@@ -1033,18 +1034,32 @@ Sessions without a nonempty child catalog are left unchanged."
 (defvar-local dsh-emacs-session--auto-refresh-timer nil
   "Timer driving `dsh-emacs-session-auto-refresh-interval'.")
 
+(defun dsh-emacs-session--workspace-choices (workspaces)
+  "Pair labels with workspace IDs, qualifying duplicate names in WORKSPACES."
+  (let* ((names (make-hash-table :test #'equal))
+         (entries
+          (cl-loop for ws in workspaces
+                   for title = (or (dsh-protocol-workspace-title ws)
+                                   (dsh-emacs-session--workspace-basename
+                                    (dsh-protocol-workspace-path ws)))
+                   do (cl-incf (gethash title names 0))
+                   collect (cons title (dsh-protocol-workspace-workspace-id ws)))))
+    (dolist (entry entries)
+      (when (> (gethash (car entry) names) 1)
+        ;; A literal workspace title can itself look like a qualified name.
+        (let ((label (format "%s (%s)" (car entry) (cdr entry))))
+          (while (gethash label names)
+            (setq label (concat label "*")))
+          (puthash label 1 names)
+          (setcar entry label))))
+    entries))
+
 (defun dsh-emacs-session-filter-workspace ()
   "Filter the session list to one workspace (or clear the filter).
 Choices are the workspace titles from the loaded workspace list; an empty
 answer clears the filter.  `g' refreshes while keeping the filter."
   (interactive)
-  (let* ((workspaces dsh-emacs--workspaces)
-         (entries (mapcar (lambda (ws)
-                            (cons (or (dsh-protocol-workspace-title ws)
-                                      (dsh-emacs-session--workspace-basename
-                                       (dsh-protocol-workspace-path ws)))
-                                  (dsh-protocol-workspace-workspace-id ws)))
-                          workspaces))
+  (let* ((entries (dsh-emacs-session--workspace-choices dsh-emacs--workspaces))
          ;; require-match is nil so an empty answer (which clears the filter)
          ;; is accepted — a literal `t' would force a valid candidate and make
          ;; it impossible to type empty to restore the full list.

@@ -126,6 +126,14 @@ callbacks require the original live draft, token and server. Pending drafts
 have no active session fallback. Failures preserve the text and surface in the
 header; `C-c C-c` retries. Workspace creation failures stop the chain instead
 of changing the requested placement.
+A local project draft holds the core connection until activation or closure.
+It waits up to `dsh-emacs-server-wait-seconds` for the core baselines before
+matching canonical paths. An empty match calls `workspace/create`, a unique
+match supplies its ID, and multiple matches leave the draft waiting for
+`C-c C-c`. The choice becomes part of the retry context. The session list
+only jumps to a unique project match. The filter and draft share labels
+that qualify duplicate titles with IDs. See [252](../postmortem/252-workspace-identity.md).
+
 If the host has no default preset, the draft stores the offered IDs.
 Only a manual retry opens completion, keeping the asynchronous callback
 out of the minibuffer. See [201](../postmortem/201-dsh-030-protocol-baseline.md).

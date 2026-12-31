@@ -131,9 +131,9 @@ a CWD and the current buffer has no directory context."
 When `dsh-emacs-new-session' starts a session outside any workspace
 context, it detects the project root of the working directory and
 creates the session in the workspace registered for that root instead of
-the Ungrouped CWD bucket.  The workspace is created server-side on first
-use (`workspace/create' is idempotent by canonical path, so re-runs
-resolve the existing registration).
+the Ungrouped CWD bucket.  The client waits for the workspace list and
+creates a workspace if none matches.  When several share a root, press
+C-c C-c in the draft to choose one.
 
 Detection prefers project.el (`project-current' / `project-root',
 built-in from Emacs 28, also reaching a user's `project-find-functions'
@@ -557,6 +557,9 @@ chain yields nil (no detection)."
 (defvar-local dsh-emacs--creation-context nil
   "Creation arguments (DIRECTORY WORKSPACE PRESET SERVER ID) for a draft.")
 
+(defvar-local dsh-emacs--creation-workspaces nil
+  "Workspace choices for a draft whose project has several matches.")
+
 (defvar-local dsh-emacs--creation-presets nil
   "Preset ids offered by a host with no default for this draft.")
 
@@ -578,7 +581,7 @@ clearing the draft, using the last session identity confirmed by the server."
   (setq-local header-line-format nil))
 
 (defun dsh-emacs-retry-session-creation ()
-  "Create the draft's session or retry, choosing a preset if required."
+  "Create the draft's session or retry, choosing a workspace or preset."
   (interactive)
   (unless (and (derived-mode-p 'dsh-emacs-draft-mode)
                dsh-emacs--creation-context)
@@ -590,6 +593,16 @@ clearing the draft, using the last session identity confirmed by the server."
                (context dsh-emacs--creation-context)
                (buf (current-buffer))
                (attempt (list id)))
+    (when dsh-emacs--creation-workspaces
+      (unless (equal server (dsh-emacs--server-base-url))
+        (user-error "Restore the original server before choosing a workspace"))
+      (let* ((choices dsh-emacs--creation-workspaces)
+             (choice (completing-read "Project workspace: " choices nil t)))
+        (setq workspace (or (cdr (assoc choice choices))
+                            (user-error "A workspace is required"))
+              context (list dir workspace preset server id)
+              dsh-emacs--creation-context context
+              dsh-emacs--creation-workspaces nil)))
     (when dsh-emacs--creation-presets
       (unless (equal server (dsh-emacs--server-base-url))
         (user-error "Restore the original server before choosing a preset"))
@@ -702,22 +715,38 @@ clearing the draft, using the last session identity confirmed by the server."
                (setq workspace (dsh-protocol-workspace-workspace-id ws))
                (dsh-emacs-events--host-upsert-workspace ws)
                (create))))
+         (resolve-project (root deadline)
+           ;; workspace/create alone would silently adopt the first match.
+           (cond
+            ((dsh-emacs-events--host-baselines-ready-p)
+             (pcase (dsh-emacs--workspaces-by-path root dsh-emacs--workspaces)
+               ('nil
+                (dsh-emacs--rpc-async
+                 "workspace/create" (dsh-protocol-workspace-create-request root)
+                 (lambda (ok value) (step #'workspace-created ok value))))
+               (`(,ws)
+                (setq workspace (dsh-protocol-workspace-workspace-id ws))
+                (create))
+               (matches
+                ;; Only a manual retry may enter the minibuffer.
+                (setq dsh-emacs--creation-workspaces
+                      (dsh-emacs-session--workspace-choices matches)
+                      dsh-emacs--creation-pending nil
+                      header-line-format "C-c C-c to choose a workspace"))))
+            ((>= (float-time) deadline) (fail "Workspace list timed out"))
+            (t (run-at-time 0.05 nil #'step #'resolve-project root deadline))))
          (ready (reason)
            (if reason
                (fail reason)
-             (let ((root (and (not workspace)
-                              dsh-emacs-new-session-auto-project
-                              (dsh-emacs--server-local-host-p)
-                              (dsh-emacs--project-root dir))))
-               (when root
-                 (setq workspace
-                       (dsh-emacs--workspace-id-by-path
-                        root dsh-emacs--workspaces)))
-               (if (and root (not workspace))
-                   (dsh-emacs--rpc-async
-                    "workspace/create" (dsh-protocol-workspace-create-request root)
-                    (lambda (ok value) (step #'workspace-created ok value)))
-                 (create))))))
+             (if-let* (((not workspace))
+                       dsh-emacs-new-session-auto-project
+                       ((dsh-emacs--server-local-host-p))
+                       (root (dsh-emacs--project-root dir)))
+                 (progn
+                   (dsh-emacs-events-host-connect)
+                   (resolve-project
+                    root (+ (float-time) dsh-emacs-server-wait-seconds)))
+               (create)))))
       (step (lambda ()
               (dsh-emacs-server-ensure-async
                (lambda (reason) (step #'ready reason))))))))
@@ -734,7 +763,8 @@ clearing the draft, using the last session identity confirmed by the server."
 CWD defaults to the current buffer's directory.  WORKSPACE-ID takes
 precedence; otherwise a local project's workspace is resolved when
 `dsh-emacs-new-session-auto-project' is non-nil.  PRESET is the agent
-preset, or nil for the host default.
+preset, or nil for the host default.  If several workspaces match the
+project, C-c C-c in the draft prompts for the workspace.
 
 Interactively use the workspace under point or of the current chat.
 A prefix argument selects a preset; otherwise use

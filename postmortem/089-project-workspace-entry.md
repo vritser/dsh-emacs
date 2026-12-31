@@ -1,5 +1,6 @@
 # 089 — Locate the project workspace when opening dsh
 
+Project matching superseded by [252](252-workspace-identity.md).
 Pending-navigation lifetime superseded by
 [090](090-project-navigation-user-control.md).
 

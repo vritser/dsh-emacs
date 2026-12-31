@@ -45,8 +45,10 @@ and optional [LaTeX math previews](docs/customization.md#math-previews).
 
 ### Session list
 
-`M-x dsh-emacs` opens the session list (from a project it highlights that
-workspace; from a chat it highlights that session).
+`M-x dsh-emacs` highlights the current chat or a project's unique matching
+workspace. If several workspaces share a project root, press `C-c C-c` in
+a new project draft to choose one. The `w` filter shows IDs for duplicate
+workspace names.
 
 - `RET` open session · `c` create session · `TAB` fold group or expand subagents
 - `p` pin/unpin across Emacs and Web (`k` / `C-p` moves up) · `m` toggle reading reminder

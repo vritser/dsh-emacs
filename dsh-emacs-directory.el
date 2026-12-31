@@ -205,7 +205,7 @@ is unknown or has no projection yet (fresh session before its first run)."
 
 (defun dsh-emacs--workspace-canonical-path (path)
   "Canonical directory form of PATH for workspace-path matching, or nil.
-Mirrors the server's workspace uniqueness canon (`fs.realpath'): trailing
+Mirrors the server's physical path resolution (`fs.realpath'): trailing
 slashes, `..' segments and symlinks are resolved, so a project root
 matches the workspace registered for it under any spelling."
   (when (and path (not (string-empty-p path)))
@@ -213,15 +213,13 @@ matches the workspace registered for it under any spelling."
         (directory-file-name (file-truename (expand-file-name path)))
       (error nil))))
 
-(defun dsh-emacs--workspace-id-by-path (dir workspaces)
-  "Id from WORKSPACES whose canonical path equals DIR, or nil."
-  (when-let* ((want (dsh-emacs--workspace-canonical-path dir))
-              (ws (cl-find want workspaces
-                           :test #'equal
-                           :key (lambda (workspace)
-                                  (dsh-emacs--workspace-canonical-path
-                                   (dsh-protocol-workspace-path workspace))))))
-    (dsh-protocol-workspace-workspace-id ws)))
+(defun dsh-emacs--workspaces-by-path (dir workspaces)
+  "Return all WORKSPACES whose canonical main directory matches DIR."
+  (when-let* ((want (dsh-emacs--workspace-canonical-path dir)))
+    (cl-loop for ws in workspaces
+             when (equal want (dsh-emacs--workspace-canonical-path
+                               (dsh-protocol-workspace-path ws)))
+             collect ws)))
 
 (defun dsh-emacs--workspace-for-session (session-id)
   "Return the workspace id SESSION-ID belongs to, or nil when ungrouped."

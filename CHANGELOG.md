@@ -51,6 +51,11 @@ minor) and stay undated until the release is cut.
 
 ### Fixed
 
+- **Choose between workspaces that share a project directory.** Press
+  `C-c C-c` in the new draft to pick the workspace. The session list jumps
+  only to a unique project match, and `w` shows IDs beside duplicate names.
+  (rationale: [postmortem/252](postmortem/252-workspace-identity.md))
+
 - **Reduce pauses when navigating a chat while subagents run.** Usage-only
   updates and elapsed-time updates that leave a subagent's activity
   unchanged no longer trigger a session list redraw. Activity-changing
