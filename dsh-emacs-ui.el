@@ -96,6 +96,33 @@ PROMPT/COLLECTION/ARGS have exactly the same semantics as
           (apply #'completing-read prompt ordered args))
       (apply #'completing-read prompt ordered args))))
 
+(defvar vertico--input)
+(declare-function vertico--exhibit "ext:vertico" ())
+(declare-function icomplete-exhibit "icomplete" ())
+(declare-function icomplete-forward-completions "icomplete" ())
+
+(defun dsh-emacs-ui--refresh-completions ()
+  "Show appended candidates without changing the active minibuffer input."
+  (let ((top (car completion-all-sorted-completions)))
+    (completion--flush-all-sorted-completions)
+    (cond
+     ((and (bound-and-true-p vertico--input) (fboundp 'vertico--exhibit))
+      ;; Vertico otherwise reuses the candidates for unchanged input.
+      (setq vertico--input t)
+      (vertico--exhibit))
+     ((bound-and-true-p icomplete-mode)
+      ;; Vertical scrolling restores its own position.  In rotating mode
+      ;; the head of the cached list is the user's selection.
+      (when (and top (not (bound-and-true-p icomplete-scroll)))
+        (cl-loop for rest = (completion-all-sorted-completions) then (cdr rest)
+                 for steps from 0
+                 while (consp rest)
+                 when (equal top (car rest))
+                 return (dotimes (_ steps) (icomplete-forward-completions))))
+      (icomplete-exhibit))
+     ((get-buffer-window "*Completions*" (selected-frame))
+      (minibuffer-completion-help)))))
+
 ;;; ---------------------------------------------------------------------------
 ;;; Minibuffer menus
 ;;; ---------------------------------------------------------------------------
@@ -110,15 +137,17 @@ PROMPT/COLLECTION/ARGS have exactly the same semantics as
 ;; that metadata.  The menus own their prompts and actions; this boundary
 ;; delegates selection to the frontend's normal RET command.
 
-(defun dsh-emacs-ui-menu-entries (items label-function)
+(defun dsh-emacs-ui-menu-entries (items label-function &optional reserved)
   "Return ((LABEL . ITEM) ...) for ITEMS with unique LABELs.
-LABEL-FUNCTION returns each item's base label.  A collision takes a
+LABEL-FUNCTION returns each item's base label.  RESERVED lists labels
+already displayed from previous batches.  A collision takes a
 \"[N]\" suffix; a candidate that would still collide with an already
 assigned label (for example a row literally named \"same [2]\") keeps
 incrementing until it is free.  Every final label therefore maps to
 exactly one item, and the item rides in the cdr the menu verbs act on."
   (let ((seen (make-hash-table :test 'equal))
         (used (make-hash-table :test 'equal)))
+    (dolist (label reserved) (puthash label t used))
     (mapcar
      (lambda (item)
        (let* ((base (funcall label-function item))

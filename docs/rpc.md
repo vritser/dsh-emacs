@@ -352,7 +352,7 @@ does not change any wire contract.
 |---|---|---|
 | Workspace identity and environments | Workspaces are identified by `workspaceId`; titles need not be unique, and `workspace/updateEnvironment` can give several Workspaces the same main directory. `workspace/create` resolves an existing directory to its existing Workspace (`created:false`); `workspace/rename` accepts duplicate titles and `workspace/name-conflict` is removed. `WorkspaceView` adds `defaultEnvironmentId`. `workspace/follow` adds `environments` to the baseline and `environment` / `environmentRemoved` increments. New `workspace/updateEnvironment` and `workspace/checkResources` (§4.4). | Existing calls and decoders remain compatible: extra keys are ignored and unknown increments are no-ops. For shared project roots, the draft asks for a workspace and retains its ID. Multi-folder display and editing are optional new UI. |
 | Workspace files | `workspaceFiles/read`, `readBytes`, `stat`, `list`, `changes`, `search` replace `path` with `WorkspaceLocation {path, hostId?}`. New `workspace-file/host-unavailable` and `host-not-authorized` (§4.16). | dsh-emacs never calls this namespace. Raw `/api/changes.summary`, `/api/changes.diff` and `/api/session/uploadFileBinary` are unchanged and must not be migrated to these RPCs. |
-| Session search | Unary `session/search` is removed. Streamed `session/searchStream` returns ranked snippets and UTF-16 highlight spans through the mux (§4.1). | No current Emacs caller. Search is an optional new feature; archived filtering, paging and missing-index states are new. |
+| Session search | Unary `session/search` is removed. Streamed `session/searchStream` returns ranked snippets and UTF-16 highlight spans through the mux (§4.1). | **Implemented.** [History search](customization.md#searching-session-history) supports archive scopes, highlighted excerpts and index availability. |
 | Queue resume | New `session/resumeQueue {sessionId}` wakes an idle or cold Agent to claim pending items in inbox order: `nextStep` FIFO first, then one queued `nextTurn` prompt (§4.1, §8). | **Implemented.** The queue menu and Next Message arrow resume the idle queue with attachments intact. During a turn, they still steer by item ID. |
 | Fork rules | `session/fork` drops `origin:'side'`; `sidechat/fork` owns side-conversation creation. Cuts resolve only over stored events: cold-read synthetic interrupted-turn closers are not fork points, and an explicit `atSeq` must name a stored event (§4.1). | The request Emacs sends is unchanged. Fork of a cold interrupted session may now return `session/fork-unavailable`; surface that error instead of assuming every visible turn is forkable. |
 | Session events and compaction | Session format stays V4. `environment/change {id}` is the only added event type; `environment` is host-only, not a wire projection. `assistant/attempt` can now carry a successful reply discarded by a `max-tokens` retry. `compaction/summary` adds optional omission metadata (§7.2–7.3). | Unknown-event tolerance is now exercised by default; verify snapshot/history cursors. Review "Incomplete reply" wording for successful attempts. New optional fields can be ignored. |
@@ -651,18 +651,18 @@ The server replies per stream:
 - **Uplink (new in 0.1.7)**: `item`/`end` carry client→host stream input for a
   duplex Remote method (one whose parameters include an incoming stream). A
   unary-shaped stream that never reads an uplink drops unread items; overflowing
-  the carrier's bounded queue is `gateway/uplink-overflow`. None of the streams
-  dsh-emacs opens (`session/follow`, `session/control`, `workspace/follow`,
-  `sessionStatus/follow`, `$events`) takes an uplink. The client sends only
-  `open` and `cancel` for them.
+  the carrier's bounded queue is `gateway/uplink-overflow`. All streams
+  opened by dsh-emacs are server-to-client streams. The client sends
+  only `open` and `cancel` for them.
 - The host pings every 2s; a client that misses 2 pongs in a row is terminated.
   Close codes: host 1003/1008/1011 (final frame undeliverable), client 1000
   (dispose)/4000 (proactive reconnect)/4002 (invalid frame).
 
 **This connection is the single multiplexing carrier for all streams**: one WS
 can simultaneously carry `$events`, `session/control`, `workspace/follow`
-and `sessionStatus/follow` (the Emacs core streams). Emacs opens a separate
-socket for each chat's `session/follow`. Practical points (already implemented in the
+and `sessionStatus/follow` (the Emacs core streams). Each `session/searchStream`
+request shares that connection. Emacs opens a separate socket for each
+chat's `session/follow`. Practical points (already implemented in the
 client, for reference in later changes):
 
 - `streamId` is meaningful only within **one connection**; after the connection
@@ -919,16 +919,20 @@ items     { type:'matches', items: SessionSearchItem[] }  // zero or more batche
 ```
 `SessionSearchItem = {sessionId, title?, field, snippet, highlights}`.
 `field` is `'title'|'prompt'|'response'|'thinking'|'tool-call'|'tool-result'`.
-`highlights` are ascending, non-overlapping UTF-16 `[start,end)` offsets into
-the plain-text `snippet`; convert them before adding Emacs text properties.
+`highlights` contains ascending, non-overlapping `{start, end}` ranges.
+Each range uses UTF-16 offsets into the plain-text `snippet`, with an
+exclusive end. Emacs converts both boundaries to character positions
+before adding text properties.
 The query is trimmed, must be non-empty, at most 500 UTF-16 code units and
 contain no NUL, otherwise `gateway/bad-request`. Hits come only from visible
 history with a recorded cwd: subagent and side origins are excluded and rewind
 children remain eligible. Each `matches` batch is best-first within that
 batch, but batches follow provider discovery order and are **not guaranteed to
 be globally sorted**; a caller that needs global ranking must sort the hits.
-Opening the stream does not activate a hit. The initial page is bounded (20
-hits by default); `expanded: true` requests the Host's larger bounded window.
+Opening the stream does not activate a hit. The initial page is bounded
+by 20 and the provider's `maxLimit`, whichever is smaller.
+There is no per-request page size. `expanded: true` requests the
+Host's larger bounded window, still subject to the provider limit.
 Pass already delivered Session IDs in `seen` for another page;
 `continuation: true` follows the existing query. `done.hasMore` reports
 matches beyond the bounded result window or provider scan budget. It can
@@ -942,8 +946,8 @@ index build or while archived history is restored), with optional
 still arrives as a normal `done` frame, not `gateway/internal`. Cancellation
 closes the mux stream and maps to `gateway/cancelled`; an unexpected internal
 provider failure maps to `gateway/internal`. The old unary `session/search`
-and its result shape are removed in 0.4.0. dsh-emacs does not call either form
-yet.
+and its result shape are removed in 0.4.0. See the
+[Emacs streaming client](#streamed-history-search).
 
 #### session/create
 ```
@@ -3500,13 +3504,25 @@ reports the error. Emacs never retries by removing and resubmitting a
 message. During a turn, it uses `session/updateQueue` for the selected item.
 See [decision 248](../postmortem/248-resume-pending-queue.md).
 
+### Streamed history search
+
+The [session list](../dsh-emacs-session.el) opens one `session/searchStream`
+per query on the core mux. It sends `query`, `archived` and any local
+matches' IDs in `seen`. The client displays each batch as it arrives.
+Filtering received hits locally issues no RPCs. The
+[picker](customization.md#searching-session-history) reports an
+unavailable index and ignores `hasMore`, `progress` and `complete`.
+A hit has no event cursor, so `RET` opens the session by ID.
+See [decision 249](../postmortem/249-session-history-search.md).
+
 ### Compatibility and required work
 
 No used RPC, mux frame, authentication exchange, raw upload or changes-diff
 route was removed or changed in a breaking way. The 46 unary RPCs and nine
-logical streams called by dsh-emacs 0.9.x remain available; the 0.4 queue
-migration adds `session/resumeQueue` as the 47th. The client never called
-removed `session/search` or sent `session/fork.origin`. All new
+logical streams called by dsh-emacs 0.9.x remain available. The client
+adds `session/resumeQueue` as its 47th unary RPC and `session/searchStream`
+as its tenth logical stream. It never called the removed `session/search`
+or sent `session/fork.origin`. All new
 projection/event fields are optional or additive and current decoders either
 ignore them explicitly or fall through unknown handlers.
 
@@ -3525,7 +3541,6 @@ These 0.4.0 behaviors need separate checks beyond the default E2E suite.
 
 | Priority | Candidate | Existing Emacs surface and integration boundary |
 |---|---|---|
-| P1, medium | `session/searchStream` | Session selection currently filters only the loaded list. Add a stream result surface with query, archived choice, `expanded`/`seen` paging, snippets and converted highlights. There is no event cursor, so opening a hit goes to the session rather than the matched message. Handle `available:false` and `complete:false` distinctly. |
 | P1, medium | Workspace environments | Cache `environments`/`defaultEnvironmentId`, show all folders, subscribe to environment increments and use `checkResources` before `updateEnvironment`. Directory editing is local-UI work; no Host picker RPC is required for local resources. |
 | P2, medium | Auxiliary models | Extend the primary model picker with per-task model/effort preferences from `models/catalog` descriptors through `settings/describe` / `settings/mutate` CAS. Benefits cost/latency control; otherwise automatic selection keeps working unchanged. |
 | P2, small | Job description | Use optional `JobView.description` as the roster/output heading when nonblank, retaining `label` as fallback. `attached` jobs should remain hidden. |
@@ -3549,6 +3564,9 @@ These 0.4.0 behaviors need separate checks beyond the default E2E suite.
 **Validation scope.** Emacs installed dsh 0.4.0-rc.2 in an isolated npm
 prefix with Node.js 26.15.0, started the managed server and authenticated.
 All 42 [default E2E checks](../test/dsh-e2e.el) passed. Separate queue
-tests covered live and cold sessions and a file upload.
-Full migration coverage still needs approvals and questions, changes
-summary/diff and the optional `session/searchStream` when adopted.
+tests covered live and cold sessions and a file upload. Separate live
+search checks covered title and prompt hits, highlights after emoji,
+all three archive scopes, the default result limit, cancellation,
+opening hits and searching again after a socket reconnect.
+Full migration coverage still needs approvals and questions and changes
+summary/diff.

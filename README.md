@@ -51,6 +51,8 @@ a new project draft to choose one. The `w` filter shows IDs for duplicate
 workspace names.
 
 - `RET` open session · `c` create session · `TAB` fold group or expand subagents
+- `/` [search session history](docs/customization.md#searching-session-history)
+  · `C-u /` choose archive scope. Open a match while results are still arriving.
 - `p` pin/unpin across Emacs and Web (`k` / `C-p` moves up) · `m` toggle reading reminder
 - Status dots show idle, running (orange), unread (blue), and unread failure (red).
   The main session stays orange while it or a direct subagent is running.

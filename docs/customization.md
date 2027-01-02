@@ -488,7 +488,7 @@ These default keys apply in the session list opened by `M-x dsh-emacs`:
 | `f` | Fork the session through its latest completed turn |
 | `d` | Archive the session without deleting it |
 | `u` | Restore an archived session (pick from the archive set) |
-| `/` | Search |
+| `/` / `C-u /` | [Search session history](#searching-session-history) / choose whether to include archived sessions |
 | `g` | Refresh |
 | `TAB` | Toggle a group header or a session's direct subagents |
 | `W` | Create a workspace |
@@ -496,6 +496,84 @@ These default keys apply in the session list opened by `M-x dsh-emacs`:
 | `D` | Delete the workspace under point |
 | `M` | Reorder the workspace under point |
 | `w` | Filter by workspace; empty input clears the filter |
+
+### Searching session history
+
+Press `/` in the session list or run `M-x dsh-emacs-search-sessions`
+while connected. The server searches indexed titles and conversation
+history across workspaces, even with a local `w` filter active. Searches
+exclude archived sessions by default. Use `C-u /` to choose `exclude`,
+`include` or `only` before entering the query.
+
+Each candidate shows a title, the matching field and a highlighted
+excerpt. If several sessions look identical, the second result ends in
+`[2]`, the third in `[3]` and so on. Browsing results leaves the session
+list and read status unchanged. The client keeps only the first hit per
+session, and hits carry no message position, so opening a hit takes you to
+the session at its usual position.
+
+| Key | Action |
+|---|---|
+| `RET` | Open the selected session |
+| `C-g` | Cancel the search |
+| `M-,` after opening | Return to the buffer where you started |
+
+Emacs shows up to five local matches first.
+It then appends results as they arrive from one server request, up to
+20 more sessions by default. The server can set a lower limit. If you
+don't see the session you want, narrow the query. Opening a session or
+cancelling stops the search.
+
+**Search index unavailable** means the server has no enabled search
+index. While the index builds, search returns the hits available so far.
+Repeat the query later to include newly indexed messages.
+
+#### Native completion
+
+Enter a query and press `RET`. The picker opens with up to five matching
+loaded titles, or with the first results from the server if no local
+title matches. More sessions appear as the search runs. Press `RET` to
+open any match immediately. You can cancel with `C-g` even before the first hit.
+With stock Emacs, press `TAB` to complete or list candidates. With Fido
+or Vertico, move through the candidates as usual.
+
+This works without Consult. To prefer it with Consult installed, set
+`(setq dsh-emacs-session-search-use-consult nil)`. Passing a query from
+Lisp, for example `(dsh-emacs-search-sessions "websocket" "include")`,
+also uses native selection.
+
+#### Live search with Consult
+
+With Consult, you can select a matching session title as soon as you
+type. When you extend the search term, Consult first checks the excerpts
+already in the list, then checks loaded titles. Up to five matches stay
+available with updated highlights while the server searches. Local
+matching is literal and ignores case.
+
+Consult sends the first nonblank query immediately, even for a single
+character. As you type, it sends the latest query at most once every
+100 ms, or more often if you set a shorter `consult-async-input-debounce`.
+New sessions appear below the local matches.
+Each session keeps its first row so the selection stays in place.
+Editing the query cancels the old stream immediately.
+
+The default prompt supplies the first `#`. Type `websocket` to search
+the server, then `#response` to filter the received rows locally.
+The full input is `#websocket#response`. The second part uses your
+completion styles. Changing it sends no request. To refine a search
+that reached the server limit, edit the text between the two `#` signs.
+
+With stock Emacs completion, enter the second `#` before pressing `TAB`
+to complete a result. In Vertico, use `C-n` and `C-p` to move between
+candidates. Completing a result keeps the current search active. `M-p`
+recalls the query and local filter you entered, even when a result
+looks identical to a previous query.
+
+Results follow the `consult-ripgrep` layout. In `title:field:excerpt`,
+the session title takes the place of the file name and the matching
+field takes the place of the line number. If a title hit contains the
+entire title, it appears only once. Your completion interface controls
+how long excerpts fit in the candidate list.
 
 ### Switching sessions
 
@@ -540,6 +618,25 @@ The compact time format is `now`, `5m`, `1h`, `2d` and so on, captured when
 the picker opens; reopen it to refresh a stale list. The time is
 display-only and does not join candidate labels or filtering; sessions
 without a timestamp show none.
+
+#### Session titles in Consult
+
+Once dsh-emacs has loaded the session list, run `M-x consult-buffer`
+and type `d SPC` at the empty prompt. If your `consult-narrow-key` is
+`<`, you can also press `< d`. Type part of a title and press `RET` to
+open the session. Press `C-g` to leave without opening a chat.
+
+This hidden source lists visible sessions across workspaces, most recent
+first. Workspace tags are display-only. Identical titles get `[2]`,
+`[3]` and so on. Browsing uses the local cache. For conversation text,
+use [history search](#searching-session-history) in the session list.
+
+To choose a different narrowing key, evaluate this after loading both
+packages.
+
+```elisp
+(consult-customize dsh-emacs-consult-source-session :narrow ?D)
+```
 
 ### Forking conversations
 

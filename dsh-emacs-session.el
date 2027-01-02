@@ -37,7 +37,7 @@
 ;;   c       new session
 ;;   r       rename session
 ;;   D       delete session (if the API supports it)
-;;   /       search filter
+;;   /       search session history (C-u / chooses archive scope)
 ;;   i       show session details
 ;;   m       toggle the session's unread reminder
 ;;   p       pin or unpin a session
@@ -56,8 +56,11 @@
 (require 'dsh-emacs-protocol)
 (require 'dsh-emacs-directory)
 (require 'dsh-emacs-server)
+(require 'dsh-emacs-ui)
 
 (defvar dsh-emacs-events--readings)
+(defvar dsh-emacs-events--host-process)
+(defvar dsh-emacs-events--host-ready)
 (defvar dsh-emacs-events--host-repaint-pending-buffer)
 (defvar dsh-emacs--approval-queue)
 
@@ -88,6 +91,11 @@
                   (action &optional session-id))
 (declare-function dsh-emacs-events--core-workspace-rebaseline "dsh-emacs-events" ())
 (declare-function dsh-emacs-events-host-connect "dsh-emacs-events" ())
+(declare-function dsh-emacs-events-host-connected-p "dsh-emacs-events" ())
+(declare-function dsh-emacs-events-open-stream "dsh-emacs-events"
+                  (process endpoint args name handler))
+(declare-function dsh-emacs-events-close-stream "dsh-emacs-events"
+                  (process stream-id))
 (declare-function dsh-emacs-events--host-baselines-ready-p "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-maybe-disconnect "dsh-emacs-events" ())
 (declare-function dsh-emacs-events--host-repaint-cancel "dsh-emacs-events" ())
@@ -160,6 +168,7 @@ table, dropping rows no longer visible.")
     (define-key map "u" #'dsh-emacs-unarchive-session)
     (define-key map "f" #'dsh-emacs-fork-session-at-point)
     (define-key map "w" #'dsh-emacs-session-filter-workspace)
+    (define-key map "/" #'dsh-emacs-search-sessions)
     (define-key map "i" #'dsh-emacs-session-show-info)
     (define-key map "m" #'dsh-emacs-session-toggle-unread)
     (define-key map "W" #'dsh-emacs-create-workspace)
@@ -538,7 +547,7 @@ hint.  Reuse TARGET's visual rows while building a fresh local row cache."
       (insert (propertize
                (format " | Filter: %s" dsh-emacs-session--filter-ws-title)
                'face 'dsh-emacs-session-model-face)))
-    (insert "\n")
+    (insert (propertize "   / Search history" 'face 'dsh-emacs-hint-face) "\n")
     (insert (propertize (make-string 50 ?─) 'face 'dsh-emacs-separator-face))
     (insert "\n\n")
     (if empty
@@ -1095,6 +1104,441 @@ answer clears the filter.  `g' refreshes while keeping the filter."
   (when (timerp dsh-emacs-session--auto-refresh-timer)
     (cancel-timer dsh-emacs-session--auto-refresh-timer))
   (setq dsh-emacs-session--auto-refresh-timer nil))
+
+;;; ---------------------------------------------------------------------------
+;;; Cached session titles in consult-buffer
+;;; ---------------------------------------------------------------------------
+
+(defvar consult-buffer-sources)
+
+(defun dsh-emacs-session--consult-buffer-enabled-p ()
+  "Offer the dsh narrowing key only when a local directory is available."
+  (and (consp dsh-emacs--sessions)
+       (or (eq dsh-emacs--connection-status 'initial)
+           (and (eq dsh-emacs--connection-status 'connected)
+                (equal dsh-emacs--connection-base (dsh-emacs--server-base-url))))))
+
+(defun dsh-emacs-session--consult-buffer-items ()
+  "Return cached titles paired with (SESSION-ID . WORKSPACE-TAG)."
+  (let ((sessions (dsh-emacs-session--sort-by-recency
+                   (cl-remove-if-not #'dsh-emacs-session--visible-p
+                                     dsh-emacs--sessions)))
+        (workspaces (dsh-emacs--workspaces-by-session))
+        (tags (make-hash-table :test #'equal)))
+    (pcase-dolist (`(,name . ,id) (dsh-emacs-session--workspace-choices
+                                  dsh-emacs--workspaces))
+      (puthash id (format "[%s]" name) tags))
+    (cl-loop for (label . session) in
+             (dsh-emacs-ui-menu-entries
+              sessions (lambda (row)
+                         (replace-regexp-in-string
+                          "[\r\n\t]" " " (dsh-emacs-session--display-title row))))
+             for id = (dsh-protocol-session-session-id session)
+             for tag = (gethash (gethash id workspaces) tags "[Ungrouped]")
+             collect (cons label (cons id tag)))))
+
+(defun dsh-emacs-session--consult-buffer-state ()
+  "Open an accepted title on the server that supplied the directory."
+  ;; Keep the private server address out of candidates and input history.
+  (let ((generation dsh-emacs--server-generation)
+        (base (dsh-emacs--server-base-url)))
+    (lambda (action item)
+      (when (and (eq action 'return) item)
+        (unless (dsh-emacs--server-current-p generation base)
+          (user-error "Session selection belongs to a retired connection"))
+        (dsh-emacs-open-session (car item))))))
+
+(defun dsh-emacs-session--consult-buffer-no-match (_input)
+  "Prevent `consult-buffer' from creating a buffer for an unmatched title."
+  (user-error "No matching dsh session"))
+
+(defvar dsh-emacs-consult-source-session
+  (list :name "dsh Session" :narrow ?d :hidden t :category 'dsh-emacs-session
+        :enabled #'dsh-emacs-session--consult-buffer-enabled-p
+        :items #'dsh-emacs-session--consult-buffer-items
+        :annotate #'cdr
+        :new #'dsh-emacs-session--consult-buffer-no-match
+        :state #'dsh-emacs-session--consult-buffer-state)
+  "Hidden `consult-buffer' source for cached dsh session titles.")
+
+(with-eval-after-load 'consult
+  (add-to-list 'consult-buffer-sources 'dsh-emacs-consult-source-session t))
+
+;;; ---------------------------------------------------------------------------
+;;; Streamed history search
+;;; ---------------------------------------------------------------------------
+
+(defcustom dsh-emacs-session-search-use-consult t
+  "Use Consult for interactive history search when its async API is available.
+With nil, read the query once and select a hit with `completing-read'."
+  :type 'boolean
+  :group 'dsh-emacs)
+
+(declare-function consult--read "ext:consult" (table &rest options))
+(declare-function consult--async-throttle "ext:consult" (&optional throttle debounce))
+(defvar consult-async-input-debounce)
+(defvar consult-async-refresh-delay)
+(defvar icomplete-max-delay-chars)
+
+(defvar dsh-emacs-session--search-history nil
+  "History of plain session search queries.")
+
+(defvar dsh-emacs-session--consult-history nil
+  "Consult inputs, including split delimiters and local filters.")
+
+(defun dsh-emacs-session--search-row (hit scope consult)
+  "Format HIT in archive SCOPE, using Consult's grep layout when CONSULT."
+  (pcase-let* (((cl-struct dsh-protocol-search-hit
+                           (session-id id) title field snippet highlights) hit)
+               (session (dsh-emacs--chat-session-item id))
+               (label (or (and session (dsh-protocol-session-title-value session))
+                          title (and session (dsh-emacs-session--display-title session))))
+               (title-hit (and (equal field "title")
+                               (or (null label) (equal label snippet))))
+               (archived (or (equal scope "only")
+                             (and dsh-emacs--archived-sessions
+                                  (gethash id dsh-emacs--archived-sessions))))
+               ;; Replace each line break with one character to keep offsets.
+               (text (replace-regexp-in-string "[\r\n\t]" " " snippet))
+               (name (cond (title-hit text)
+                           ((and label (not (string-blank-p label)))
+                            (replace-regexp-in-string "[\r\n\t]" " " label))
+                           (t "Untitled")))
+               (source (if archived (concat field " Archived") field))
+               (sep (if consult ":" " ")))
+    (pcase-dolist (`(,start . ,end) highlights)
+      (put-text-property start end 'face
+                         (if consult 'consult-highlight-match 'match) text))
+    (let ((row (concat name sep
+                       (if consult (propertize source 'face 'consult-line-number)
+                         source)
+                       (unless title-hit (concat sep text)))))
+      (when consult
+        ;; A title can itself contain the highlighted match.
+        (add-face-text-property 0 (length name) 'consult-file 'append row)
+        ;; Refine the original snippet, never the label or its unique suffix.
+        (unless (equal field "title")
+          (put-text-property 0 1 'dsh-emacs-search-hit hit row)))
+      (put-text-property 0 1 'dsh-emacs-session-id id row)
+      row)))
+
+(defun dsh-emacs-session--search-local (query archived consult &optional previous)
+  "Match QUERY in PREVIOUS excerpts and loaded titles in ARCHIVED scope.
+Return up to five rows in CONSULT or native layout."
+  ;; Until the workspace baseline arrives, only the host knows the archive set.
+  (when (and (not (string-empty-p query))
+             (or dsh-emacs--archived-sessions (equal archived "include")))
+    (let ((case-fold-search t)
+          (pattern (regexp-quote query))
+          (archives dsh-emacs--archived-sessions)
+          (remaining 5)
+          ids rows)
+      (cl-labels
+          ((match (id text &optional hit)
+             (when (and id text (string-match-p pattern text) (not (member id ids))
+                        (pcase archived
+                          ("include" t)
+                          ("only" (gethash id archives))
+                          (_ (not (gethash id archives)))))
+               (let ((item (if hit (copy-dsh-protocol-search-hit hit)
+                             (dsh-protocol--make-search-hit
+                              :session-id id :field "title" :snippet text))))
+                 (setf (dsh-protocol-search-hit-highlights item)
+                       (cl-loop with pos = 0
+                                while (string-match pattern text pos)
+                                do (setq pos (match-end 0))
+                                collect (cons (match-beginning 0) pos)))
+                 (cl-decf remaining)
+                 (push id ids)
+                 (push (dsh-emacs-session--search-row item archived consult) rows)))))
+        (save-match-data
+          (cl-loop for row in previous
+                   while (> remaining 0)
+                   for hit = (get-text-property 0 'dsh-emacs-search-hit row)
+                   when hit do (match (dsh-protocol-search-hit-session-id hit)
+                                      (dsh-protocol-search-hit-snippet hit) hit))
+          (cl-loop for session in dsh-emacs--sessions
+                   while (> remaining 0)
+                   when (and (dsh-protocol-session-cwd session)
+                             (not (dsh-protocol-session-blank session))
+                             (not (member (dsh-protocol-session-origin session)
+                                          '("subagent" "side"))))
+                   do (match (dsh-protocol-session-session-id session)
+                             (dsh-protocol-session-title-value session)))))
+      (nreverse rows))))
+
+(defun dsh-emacs-session--search-stream
+    (owner archived consult query emit finish &optional initial)
+  "Stream QUERY in ARCHIVED scope for OWNER, returning a cancel function.
+EMIT receives rows in arrival order for CONSULT or native completion,
+skipping sessions already shown in INITIAL.
+FINISH receives an optional status message and an error flag."
+  (unless (dsh-emacs--server-current-p (car owner) (cdr owner))
+    (user-error "Session search belongs to a retired connection"))
+  (unless (and dsh-emacs-events--host-ready (dsh-emacs-events-host-connected-p))
+    (user-error "Session search needs a ready dsh connection"))
+  ;; Keep a query on its original socket.  A later query may reconnect.
+  (let ((process dsh-emacs-events--host-process)
+        (active t)
+        (seen (cl-loop for row in initial
+                       collect (get-text-property 0 'dsh-emacs-session-id row)))
+        stream)
+    (cl-labels
+        ((complete (note failed)
+           (setq active nil)
+           (funcall finish note failed))
+         (receive (value &optional failure)
+           (when active
+             (pcase (and value
+                         (dsh-protocol--struct
+                          #'dsh-protocol-search-frame-p
+                          #'dsh-protocol-search-frame--from-alist value))
+               ((cl-struct dsh-protocol-search-frame (type "matches") items)
+                (let ((rows (cl-loop for hit in items
+                                     for id = (dsh-protocol-search-hit-session-id hit)
+                                     unless (member id seen)
+                                     do (push id seen)
+                                     and collect (dsh-emacs-session--search-row
+                                                  hit archived consult))))
+                  (when rows (funcall emit rows))))
+               ((cl-struct dsh-protocol-search-frame (type "done") available)
+                (complete (unless available "Search index unavailable") nil))
+               (_
+                (complete (cond (failure (dsh-emacs-rpc-error-text failure))
+                                (value "Invalid search response")
+                                (t "Search interrupted"))
+                          t))))))
+      (setq stream (dsh-emacs-events-open-stream
+                    process "session/searchStream"
+                    (dsh-protocol-session-search-request
+                     query :archived archived :seen seen)
+                    "session search" #'receive))
+      (unless stream (receive nil "Could not open search stream")))
+    (lambda ()
+      (when active
+        ;; Closing can synchronously invoke the handler again.
+        (setq active nil)
+        (dsh-emacs-events-close-stream process stream)))))
+
+(defun dsh-emacs-session--search-text (query)
+  "Validate QUERY for the host, returning nil for blank input."
+  ;; Match the host's String.trim before checking the UTF-16 length.
+  (let ((space (concat "[ \t-\r\u00a0\u1680\u2000-\u200a"
+                       "\u2028\u2029\u202f\u205f\u3000\ufeff]+")))
+    (setq query (string-trim (substring-no-properties query) space space)))
+  (when (string-match-p "\0" query)
+    (user-error "Search text contains NUL"))
+  (when (> (+ (length query) (cl-count-if (lambda (c) (> c #xffff)) query)) 500)
+    (user-error "Search text exceeds 500 UTF-16 code units"))
+  (unless (string-empty-p query) query))
+
+(defun dsh-emacs-session--read-search (owner archived query)
+  "Pick a session while QUERY streams for OWNER in ARCHIVED scope."
+  (let ((initial (dsh-emacs-session--search-local query archived nil))
+        (state 'pending)
+        labels note input-buffer refresh-timer cancel)
+    (cl-labels
+        ((refresh ()
+           (setq refresh-timer nil)
+           (when-let* ((window (active-minibuffer-window))
+                       ((eq input-buffer (window-buffer window))))
+             (with-selected-window window
+               (dsh-emacs-ui--refresh-completions)
+               (when note (minibuffer-message "%s" note)))))
+         (schedule-refresh ()
+           ;; Coalesce adjacent frames and redraw outside the process filter.
+           (when (and input-buffer (not refresh-timer))
+             (setq refresh-timer (run-at-time 0 nil #'refresh))))
+         (emit (batch)
+           (let ((entries (dsh-emacs-ui-menu-entries batch #'identity labels)))
+             (setq labels (nconc labels (mapcar #'car entries))))
+           (schedule-refresh))
+         (finish (status errorp)
+           (setq note status state (if errorp 'failed 'done))
+           (when note (schedule-refresh)))
+         (setup ()
+           (setq input-buffer (current-buffer))
+           (dsh-emacs-ui--menu-keep-order)))
+      (when initial (emit initial))
+      (setq cancel (dsh-emacs-session--search-stream
+                    owner archived nil query #'emit #'finish initial))
+      (unwind-protect
+          (progn
+            ;; Keep empty and failed searches out of the selection prompt.
+            ;; A queued frame can arrive via a dispatch timer, which does
+            ;; not wake `accept-process-output' like fresh socket data.
+            (while (and (eq state 'pending) (not labels))
+              (accept-process-output nil 0.02))
+            (cond
+             (labels
+              (let* ((history-add-new-input nil)
+                     ;; Fido can display this short list immediately, even
+                     ;; with no text in the local filter.
+                     (icomplete-max-delay-chars -1)
+                     ;; Later batches extend this same list with nconc.
+                     (table (dsh-emacs-ui--completion-table-with-metadata
+                             labels '((display-sort-function . identity)
+                                      (cycle-sort-function . identity))))
+                     (prompt (concat (when note (concat note "  ")) "Open session: "))
+                     (choice (minibuffer-with-setup-hook #'setup
+                               (completing-read prompt table nil t nil nil
+                                                (car labels)))))
+                ;; A frontend can strip the session ID from the returned text.
+                (or (car (member choice labels))
+                    (user-error "Unknown session: %s" choice))))
+             ((eq state 'failed) (user-error "%s" note))
+             (t (message "%s" (or note "No matches")) nil)))
+        (when refresh-timer (cancel-timer refresh-timer))
+        (funcall cancel)))))
+
+(defun dsh-emacs-session--consult-row (input candidates &rest _)
+  "Find the longest row in CANDIDATES that ends INPUT.
+Stock completion can keep the split query before a TAB-completed row.
+A shorter title can itself be a suffix of the selected title."
+  (cl-loop with best
+           for row in candidates
+           when (and (> (length row) (length best)) (string-suffix-p row input))
+           do (setq best row)
+           finally return best))
+
+(defun dsh-emacs-session--consult (owner archived)
+  "Read local and streamed hits for OWNER in ARCHIVED scope with Consult."
+  (let ((history-add-new-input nil)
+        ;; A positive delay keeps refresh outside Consult's change hook.
+        (consult-async-refresh-delay 0.001)
+        ;; Let Fido wait for input at the initial #, then show even a
+        ;; single-character query without a second delay.
+        (icomplete-max-delay-chars 1)
+        (typed "") (previous "") sink input-buffer cancel)
+    (cl-labels
+        ((input-changed ()
+           ;; A completed row can also be a saved query.  Only a history
+           ;; command recalls it.  Keep edits to completions out of history.
+           (let ((text (minibuffer-contents-no-properties))
+                 (recall (memq this-command
+                               '(previous-history-element next-history-element
+                                 previous-matching-history-element
+                                 next-matching-history-element consult-history)))
+                 (edit (memq this-command
+                             '(self-insert-command quoted-insert insert-char
+                               yank yank-pop delete-char delete-forward-char
+                               delete-backward-char backward-delete-char-untabify))))
+             (when (or recall
+                       (and (not (equal text previous))
+                            (or (string-prefix-p text typed)
+                                (and (equal previous typed)
+                                     (or edit (null (funcall sink nil)))))))
+               (setq typed text))
+             (setq previous text)))
+         (emit (rows)
+           (let ((entries (dsh-emacs-ui-menu-entries
+                           rows #'identity (funcall sink nil))))
+             (funcall sink (mapcar #'car entries))))
+         (finish (note _failed)
+           (when (and note (buffer-live-p input-buffer))
+             (with-current-buffer input-buffer
+               (minibuffer-message "%s" note))))
+         (completion-insertion-p ()
+           ;; A frontend can replace the entire input with the selected row.
+           (with-current-buffer input-buffer
+             (let ((text (minibuffer-contents-no-properties)))
+               (and (not (equal text typed)) (member text (funcall sink nil))))))
+         (source (receiver)
+           (setq sink receiver)
+           ;; Only throttle remote requests.  A zero debounce lets the first
+           ;; request start immediately, even during continuous typing.
+           (let ((next (funcall (consult--async-throttle
+                                 (min 0.1 consult-async-input-debounce) 0)
+                                #'dispatch))
+                 last-query)
+             (lambda (action)
+               (cond
+                ((not (stringp action)) (funcall next action))
+                ((and (buffer-live-p input-buffer) (not (completion-insertion-p)))
+                 (let ((query (condition-case err
+                                  (dsh-emacs-session--search-text action)
+                                (user-error
+                                 (finish (error-message-string err) t) nil))))
+                   (unless (equal query last-query)
+                     ;; Read the old rows before the throttle cancels and flushes.
+                     (let ((previous (and query last-query
+                                          (string-prefix-p last-query query t)
+                                          (funcall sink nil))))
+                       (funcall next (or query ""))
+                       (setq last-query query)
+                       (when-let* ((query)
+                                   ((dsh-emacs--server-current-p (car owner) (cdr owner)))
+                                   (rows (dsh-emacs-session--search-local
+                                          query archived t previous)))
+                         (emit rows))))
+                   nil))))))
+         (dispatch (action)
+           (prog1 (funcall sink action)
+             (pcase action
+               ('setup
+                (setq input-buffer (current-buffer))
+                (add-hook 'post-command-hook #'input-changed nil t))
+               ((or 'cancel 'destroy)
+                (when cancel (funcall cancel))
+                (setq cancel nil)
+                (if (eq action 'cancel)
+                    (when (funcall sink nil) (funcall sink 'flush))
+                  ;; Ignore delayed edits after Emacs reuses the minibuffer.
+                  (setq input-buffer nil)
+                  (add-to-history 'dsh-emacs-session--consult-history typed)))
+               ((pred stringp)
+                (when (and (buffer-live-p input-buffer) (not (string-empty-p action)))
+                  (condition-case err
+                      (setq cancel
+                            (dsh-emacs-session--search-stream
+                             owner archived t action #'emit #'finish (funcall sink nil)))
+                    (error (finish (error-message-string err) t)))))))))
+      (consult--read
+       #'source
+       :command #'dsh-emacs-search-sessions
+       :prompt (pcase archived
+                 ("include" "History (including archived): ")
+                 ("only" "Archived history: ")
+                 (_ "Session history: "))
+       :history 'dsh-emacs-session--consult-history
+       :category 'dsh-emacs-session :sort nil
+       :require-match t :inherit-input-method t
+       :lookup #'dsh-emacs-session--consult-row))))
+
+;;;###autoload (autoload 'dsh-emacs-search-sessions "dsh-emacs" nil t)
+(defun dsh-emacs-search-sessions (&optional query archived)
+  "Search indexed session history across workspaces and open a selected hit.
+ARCHIVED is \"exclude\" (default), \"include\" or \"only\".  A prefix asks
+for the scope.  Consult searches as you type when available.  Otherwise
+enter QUERY first, then pick a hit as results arrive.  An explicit QUERY
+goes straight to native selection."
+  (interactive
+   (list nil (when current-prefix-arg
+               (completing-read "Archived sessions: " '("exclude" "include" "only")
+                                nil t nil nil "exclude"))))
+  (setq archived (or archived "exclude"))
+  (unless (member archived '("exclude" "include" "only"))
+    (user-error "Invalid archive scope"))
+  (unless (and dsh-emacs-events--host-ready (dsh-emacs-events-host-connected-p))
+    (user-error "Session search needs a ready dsh connection"))
+  (let* ((owner (dsh-emacs--server-capture-owner))
+         (consult (and (not query) dsh-emacs-session-search-use-consult
+                       (require 'consult nil t)
+                       (fboundp 'consult--read)
+                       (fboundp 'consult--async-throttle)))
+         (row
+          (if consult
+              (dsh-emacs-session--consult owner archived)
+            (setq query (or query (read-string "Search session history: " nil
+                                               'dsh-emacs-session--search-history)))
+            (dsh-emacs-session--read-search
+             owner archived
+             (or (dsh-emacs-session--search-text query)
+                 (user-error "Search text is empty"))))))
+    (when row
+      (unless (equal owner (dsh-emacs--server-capture-owner))
+        (user-error "Session search belongs to a retired connection"))
+      (dsh-emacs-open-session (get-text-property 0 'dsh-emacs-session-id row)))))
 
 ;; Public entry commands load the coordinator so navigation and the
 ;; workspace stream are available even when autoloaded in a fresh Emacs.

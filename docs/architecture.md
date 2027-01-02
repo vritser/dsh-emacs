@@ -34,7 +34,7 @@ dsh-emacs/
 ├── dsh-emacs-input.el        # Input geometry, vertical motion, editing/undo, completion and recall
 ├── dsh-emacs-composer.el     # Composer chrome: Next Message and Goal rows above the input
 ├── dsh-emacs-reload.el       # Local source reload and bounded presentation refresh
-└── dsh-emacs-session.el      # Session list, session actions and workspace commands
+└── dsh-emacs-session.el      # Session list, history search and workspace commands
 ```
 
 ## Source reload
@@ -945,6 +945,10 @@ protocol field changes stay in the decoder. Covered payloads:
   view; `dsh-protocol-question-request` normalizes the question array and wait.
   Individual questions retain their existing Plan/reader decoding boundaries.
   See [130](../postmortem/130-host-event-decoding-boundaries.md).
+- `session/searchStream` batches and completion reports →
+  `dsh-protocol-search-frame`. Each `dsh-protocol-search-hit` carries a
+  plain snippet and half-open Emacs character ranges. Decoding maps UTF-16
+  boundaries once per snippet and skips ranges that split surrogate pairs.
 - `session/follow` logical items → `dsh-protocol-follow-item` (type, payload).
   Opening snapshots become `dsh-protocol-follow-snapshot`: cursor, event
   records in wire order, has-more, execution events, Plan and assistant
@@ -2133,6 +2137,57 @@ gate in `dsh-emacs-events.el`. See
   check and closes a stuck upgrade for reconnect. Frames from a retired
   `workspace/follow' stream are dropped; an `end' frame only triggers
   transport recovery for the active `session/control' or `$events' stream.
+
+## Cached session titles in Consult
+
+The session module registers a [hidden source](customization.md#session-titles-in-consult)
+when Consult loads. `consult-buffer` requests titles through `:items`.
+The source filters the local directory by session visibility and sorts
+by recent activity. Each unique label carries a session ID and a workspace
+annotation. The state function checks the original server generation and
+address before opening an accepted choice. Browsing issues no RPCs.
+
+## Session history search
+
+The [search command](customization.md#searching-session-history) captures
+the server generation and address. Each query opens one `session/searchStream`
+on the core socket after checking that owner. A reconnect can
+replace the socket between queries. Cancellation retires the callback
+and closes its stream on the original socket. The events module routes
+frames by stream ID.
+
+Both readers show up to five local matches. When a Consult query extends
+the previous query, the reader checks the original excerpts on the
+current rows before searching loaded titles. It recomputes highlights
+for the longer term. The request excludes local matches via `seen`,
+and the client keeps the first hit per session across batches.
+
+Both readers use the server's highlight ranges for streamed rows. Consult uses
+`consult-file` for the session title, `consult-line-number` for the field
+and `consult-highlight-match` for matches, including those inside a
+title. Native completion uses `match` for the same ranges. Each row
+carries the session ID so a choice can open a session missing from the
+directory.
+
+The native picker opens a dynamic completion table on the first local
+or streamed hit.
+Adjacent batches share a refresh timer outside the process filter.
+Consult starts the first query immediately, throttles subsequent requests
+and filters received rows locally after the split delimiter.
+Both readers use `dsh-emacs-ui-menu-entries` to distinguish identical
+labels. Each new batch reserves the labels already visible in the picker.
+Both readers recover the original row when a frontend drops text
+properties.
+
+Consult keeps typed input separate from completed excerpts. The
+completion frontend displays the rows. Neither reader adds a progress
+indicator or a separate preview. Both readers use `minibuffer-message`
+for an unavailable index and stay quiet at the result limit.
+A disconnect or premature stream end leaves received rows selectable
+with an interruption notice. Exiting the reader cancels pending work.
+Only an accepted row opens a chat, after checking the connection owner.
+See [decision 249](../postmortem/249-session-history-search.md) for the
+choice of completion sources, result timing and page size.
 
 ## Session reading reminders
 

@@ -265,6 +265,64 @@ turn an object into a hash table here."
   type stream-id value error)
 
 ;; ---------------------------------------------------------------------------
+;; Session history search
+;; ---------------------------------------------------------------------------
+
+(cl-defstruct (dsh-protocol-search-hit
+               (:constructor dsh-protocol--make-search-hit))
+  "A session's best excerpt.  HIGHLIGHTS are half-open character ranges."
+  session-id title field snippet highlights)
+
+(defun dsh-protocol-search-hit--from-alist (item)
+  "Decode ITEM, mapping UTF-16 offsets to character positions in its snippet.
+A boundary inside a surrogate pair has no corresponding character position."
+  (let ((id (dsh-protocol--field 'sessionId item))
+        (title (dsh-protocol--field 'title item))
+        (field (dsh-protocol--field 'field item))
+        (text (dsh-protocol--field 'snippet item))
+        (spans (dsh-protocol--objects (dsh-protocol--field 'highlights item))))
+    (when (and (stringp id) (not (string-empty-p id))
+               (stringp field) (stringp text))
+      (dsh-protocol--make-search-hit
+       :session-id id :title (and (stringp title) title)
+       :field field :snippet text
+       :highlights
+       (when spans
+         (let ((index (make-vector (1+ (* 2 (length text))) nil))
+               (offset 0))
+           (dotimes (i (length text))
+             (aset index offset i)
+             (cl-incf offset (if (> (aref text i) #xffff) 2 1)))
+           (aset index offset (length text))
+           (cl-loop for span in spans
+                    for start = (dsh-protocol--field 'start span)
+                    for end = (dsh-protocol--field 'end span)
+                    when (and (integerp start) (integerp end)
+                              (<= 0 start) (< start end) (<= end offset)
+                              (aref index start) (aref index end))
+                    collect (cons (aref index start) (aref index end)))))))))
+
+(cl-defstruct (dsh-protocol-search-frame
+               (:constructor dsh-protocol--make-search-frame))
+  "One session/searchStream batch or the final search status."
+  type items available)
+
+(defun dsh-protocol-search-frame--from-alist (value)
+  "Decode hits or index availability from a session/searchStream VALUE."
+  (let ((type (dsh-protocol--field 'type value)))
+    (pcase type
+      ("matches"
+       (dsh-protocol--make-search-frame
+        :type type
+        :items (delq nil (mapcar #'dsh-protocol-search-hit--from-alist
+                                 (dsh-protocol--objects
+                                  (dsh-protocol--field 'items value))))))
+      ("done"
+       (dsh-protocol--make-search-frame
+        :type type
+        :available (dsh-protocol--boolean (dsh-protocol--field 'available value)))))))
+
+;; ---------------------------------------------------------------------------
 ;; Durable session title and deliverables
 ;; ---------------------------------------------------------------------------
 
@@ -2485,6 +2543,12 @@ Parameter-less endpoints still carry an empty args object."
 Its parameter is named `_request', unlike other session methods, and its
 empty value must be an object rather than null."
   (list (cons '_request (make-hash-table))))
+
+(cl-defun dsh-protocol-session-search-request
+    (query &key (archived "exclude") seen)
+  "Encode QUERY in ARCHIVED scope, excluding SEEN session IDs."
+  `((request . ((query . ,query) (archived . ,archived)
+                ,@(when seen `((seen . ,(vconcat seen))))))))
 
 (defun dsh-protocol-session-select-model-request (session provider model effort
                                                          &optional child)

@@ -4,6 +4,119 @@
 
 (require 'dsh-test-support)
 
+(ert-deftest dsh-emacs-test-protocol-session-search-requests ()
+  :tags '(dsh-unit)
+  (should (equal (dsh-protocol-session-search-request "term")
+                 '((request (query . "term") (archived . "exclude")))))
+  (should (equal (dsh-protocol-session-search-request "term" :archived "include")
+                 '((request (query . "term") (archived . "include")))))
+  (should (equal (dsh-protocol-session-search-request "x" :archived "only")
+                 '((request (query . "x") (archived . "only")))))
+  (should (equal (dsh-protocol-session-search-request
+                  "x" :archived "only" :seen '("first" "second"))
+                 '((request (query . "x") (archived . "only")
+                            (seen . ["first" "second"]))))))
+
+(ert-deftest dsh-emacs-test-protocol-search-matches-use-character-offsets ()
+  :tags '(dsh-unit)
+  (let* ((frame (dsh-protocol-search-frame--from-alist
+                 '((type . "matches")
+                   (items . [((sessionId . "s") (title . "Meeting")
+                              (field . "prompt") (snippet . "😀中a🚀b")
+                              (highlights . [((start . 0) (end . 2))
+                                             ((start . 2) (end . 3))
+                                             ((start . 4) (end . 7))]))
+                             ((sessionId . "u") (field . "tool-call")
+                              (snippet . "😀x")
+                              (highlights . [((start . -1) (end . 1))
+                                             ((start . 1) (end . 2))
+                                             ((start . 0) (end . 1))
+                                             ((start . 2) (end . 2))
+                                             ((start . 3) (end . 9))
+                                             ((start . 2) (end . 3))]))]))))
+         (hits (dsh-protocol-search-frame-items frame))
+         (first (car hits)))
+    (should (equal "matches" (dsh-protocol-search-frame-type frame)))
+    (should (= 2 (length hits)))
+    (should (equal "s" (dsh-protocol-search-hit-session-id first)))
+    (should (equal "Meeting" (dsh-protocol-search-hit-title first)))
+    (should (equal "prompt" (dsh-protocol-search-hit-field first)))
+    (should (equal "😀中a🚀b" (dsh-protocol-search-hit-snippet first)))
+    (should (equal '((0 . 1) (1 . 2) (3 . 5))
+                   (dsh-protocol-search-hit-highlights first)))
+    (should-not (dsh-protocol-search-hit-title (cadr hits)))
+    (should (equal '((1 . 2))
+                   (dsh-protocol-search-hit-highlights (cadr hits))))))
+
+(ert-deftest dsh-emacs-test-protocol-search-done-normalizes-availability ()
+  :tags '(dsh-unit)
+  (let ((available (dsh-protocol-search-frame--from-alist
+                    '((type . "done") (available . t) (hasMore . t))))
+        (absent (dsh-protocol-search-frame--from-alist
+                 '((type . "done") (available . :json-false)))))
+    (should (equal "done" (dsh-protocol-search-frame-type available)))
+    (should (dsh-protocol-search-frame-available available))
+    (should-not (dsh-protocol-search-frame-available absent))))
+
+(ert-deftest dsh-emacs-test-protocol-search-malformed-hits-decline ()
+  :tags '(dsh-unit)
+  ;; A hit requires a non-empty string sessionId and string field/snippet.
+  (dolist (wire '(((sessionId . "") (field . "prompt") (snippet . "x"))
+                  ((sessionId . 42) (field . "prompt") (snippet . "x"))
+                  ((field . "prompt") (snippet . "x"))
+                  ((sessionId . "s") (field . 42) (snippet . "x"))
+                  ((sessionId . "s") (snippet . "x"))
+                  ((sessionId . "s") (field . "prompt") (snippet . 42))
+                  ((sessionId . "s") (field . "prompt"))))
+    (should-not (dsh-protocol-search-hit--from-alist wire)))
+  (dolist (item '(nil "not-an-object" 42))
+    (should-not (dsh-protocol-search-hit--from-alist item)))
+  (let ((frame (dsh-protocol-search-frame--from-alist
+                '((type . "matches")
+                  (items . ["not-an-object" 42 nil
+                            [(sessionId . "v") (field . "prompt")
+                             (snippet . "abc")]
+                            ((sessionId . "ok") (field . "prompt")
+                             (snippet . "abc"))
+                            ((sessionId . "") (field . "prompt")
+                             (snippet . "x"))])))))
+    (should (equal "matches" (dsh-protocol-search-frame-type frame)))
+    (should (equal '("ok")
+                   (mapcar #'dsh-protocol-search-hit-session-id
+                           (dsh-protocol-search-frame-items frame))))))
+
+(ert-deftest dsh-emacs-test-protocol-search-malformed-highlights ()
+  :tags '(dsh-unit)
+  ;; Non-object highlight elements and malformed UTF-16 endpoints are
+  ;; dropped while valid spans survive.
+  (let ((hit (dsh-protocol-search-hit--from-alist
+              '((sessionId . "s") (field . "prompt") (snippet . "😀x")
+                (highlights . [((start . 0) (end . 2))
+                               [(start . 0) (end . 3)]
+                               "not-an-object"
+                               42
+                               nil
+                               ((start . "0") (end . 2))
+                               ((start . 0) (end . "2"))
+                               ((start . 0.0) (end . 2))
+                               ((start . 0) (end . 2.0))
+                               ((end . 2))
+                               ((start . 0))
+                               ((start . 2) (end . 0))
+                               ((start . 0) (end . -1))
+                               ((start . 2) (end . 3))])))))
+    (should (equal '((0 . 1) (1 . 2))
+                   (dsh-protocol-search-hit-highlights hit)))))
+
+(ert-deftest dsh-emacs-test-protocol-search-unknown-frame-type ()
+  :tags '(dsh-unit)
+  (should-not (dsh-protocol-search-frame--from-alist '((type . "unknown"))))
+  (should-not (dsh-protocol-search-frame--from-alist
+               '((type . "matches/malformed")
+                 (items . [((sessionId . "s") (field . "prompt")
+                            (snippet . "x"))]))))
+  (should-not (dsh-protocol-search-frame--from-alist nil)))
+
 (ert-deftest dsh-emacs-test-protocol-only-json-true-enables-flags ()
   :tags '(dsh-unit)
   (dolist (value '(t :json-false nil 0 1 "false" "true" [] ((key . t))))

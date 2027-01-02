@@ -18,6 +18,16 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **Find sessions across workspaces.** Press `/` in the session list to
+  search titles and messages, or `C-u /` to choose an archive scope.
+  Pick a loaded title immediately or open a match as it arrives from
+  the first page of server results. Reaching the result limit leaves
+  the prompt clear. As you type, Consult keeps matching excerpts
+  available while it searches for more results.
+  `M-p` recalls your query. In `consult-buffer`,
+  `d SPC` searches loaded titles only.
+  (rationale: [postmortem/249](postmortem/249-session-history-search.md))
+
 - **Navigate visible chat actions with TAB and Shift-TAB.** From an empty
   draft, jump to a pending approval or **Continue** first. Press `RET` to
   activate the highlighted button or `C-g` to return to your starting

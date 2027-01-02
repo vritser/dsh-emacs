@@ -486,24 +486,27 @@ is dropped."
        (message "dsh event decode error: %S" err)))))
 
 (defun dsh-emacs-events--dispatch-stream (process frame)
-  "Route one decoded chat-socket mux FRAME on PROCESS.
-The frame is either this connection's `session/follow' stream or a
-stream opened through `dsh-emacs-events-open-stream'; both share the
-`item'/`error'/`end' envelope, so the routing decision is only *which*
-handler owns its stream id."
-  (let ((stream-id (dsh-protocol-mux-frame-stream-id frame)))
+  "Route a decoded follow or feature stream FRAME on PROCESS."
+  (let ((stream-id (dsh-protocol-mux-frame-stream-id frame))
+        (type (dsh-protocol-mux-frame-type frame)))
     (if (equal stream-id (process-get process 'dsh-emacs-follow-stream-id))
         (dsh-emacs-events--dispatch-follow process frame)
-      (let* ((entry (assoc stream-id
-                          (process-get process 'dsh-emacs-stream-handlers)))
+      (let* ((handlers (process-get process 'dsh-emacs-stream-handlers))
+             (entry (assoc stream-id handlers))
              (handler (cddr entry)))
         (when (functionp handler)
-          (pcase (dsh-protocol-mux-frame-type frame)
+          (pcase type
             ("item" (funcall handler (dsh-protocol-mux-frame-value frame)))
-            ("error"
+            ((and "error" (guard (not (process-get process 'dsh-emacs-host-stream))))
              (message "dsh %s stream error: %S" (car entry)
                       (dsh-protocol-mux-frame-error frame)))
-            ("end" (dsh-emacs-events-close-stream process stream-id))))))))
+            ((or "error" "end")
+             ;; The peer already closed this stream.  Drop its registration
+             ;; before invoking the handler, without sending a cancel back.
+             (process-put process 'dsh-emacs-stream-handlers (delq entry handlers))
+             (if (equal type "error")
+                 (funcall handler nil (dsh-protocol-mux-frame-error frame))
+               (funcall handler nil)))))))))
 
 (defun dsh-emacs-events-open-stream (process endpoint args name handler)
   "Open a logical Remote stream ENDPOINT on PROCESS and route it to HANDLER.
@@ -512,6 +515,8 @@ labels the stream in error messages.  HANDLER is called with each `item'
 frame's `value'; on the server's `end' (or on
 `dsh-emacs-events-close-stream') it is called once with nil so the owner
 can retire its state, and the registration is dropped.
+On the core socket a terminal `error' calls HANDLER with nil and the
+error payload.  Chat subscriptions report errors and wait for `end'.
 
 Returns the fresh stream id, or nil when PROCESS is not live — a caller
 must treat nil as \"could not subscribe\" rather than assume frames will
@@ -1909,7 +1914,7 @@ IDS limits a status repaint to the affected rows."
 
 (defun dsh-emacs-events--host-dispatch (process json)
   "Route one decoded `/api/remote.mux' message from PROCESS.
-Route reading baselines by stream id before the other core streams.
+Route reading and feature streams by id before the other core streams.
 The control, workspace and event streams send server frames as
 `item' (value = a control/workspace/$events logical frame), `error' or
 `end'; the logical frame `type' routes to the shared caches and chat
@@ -1922,10 +1927,9 @@ transport recovery when it belongs to the active `session/control' or
                      (dsh-protocol-read-json json)))
              (type (dsh-protocol-mux-frame-type frame))
              (stream-id (dsh-protocol-mux-frame-stream-id frame))
-             (endpoint (and (processp process) stream-id
-                            (cdr (assoc stream-id
-                                        (process-get process
-                                                     'dsh-emacs-host-streams))))))
+             (streams (and (processp process)
+                           (process-get process 'dsh-emacs-host-streams)))
+             (endpoint (cdr (assoc stream-id streams))))
         (pcase type
           ((guard (and (processp process)
                        stream-id
@@ -1933,6 +1937,13 @@ transport recovery when it belongs to the active `session/control' or
                               stream-id)))
            (when (eq process dsh-emacs-events--host-process)
              (dsh-emacs-events--reading-frame frame)))
+          ;; On a registered core, unknown IDs can also be late frames for
+          ;; a cancelled search.  Never send them to the directory caches.
+          ((guard (and stream-id (not endpoint) (processp process)
+                       (or streams (process-get process 'dsh-emacs-stream-handlers))))
+           (when (and (eq process dsh-emacs-events--host-process)
+                      (dsh-emacs-events--process-current-p process))
+             (dsh-emacs-events--dispatch-stream process frame)))
           ((guard (and (equal endpoint "workspace/follow")
                        (not (equal stream-id
                                    (process-get process
