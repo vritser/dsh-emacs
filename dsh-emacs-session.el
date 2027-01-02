@@ -175,6 +175,8 @@ table, dropping rows no longer visible.")
     (define-key map "R" #'dsh-emacs-rename-workspace-at-point)
     (define-key map "D" #'dsh-emacs-delete-workspace-at-point)
     (define-key map "M" #'dsh-emacs-move-workspace-at-point)
+    (define-key map "I" #'dsh-emacs-describe-workspace)
+    (define-key map "E" #'dsh-emacs-edit-workspace-folders)
     (define-key map "g" #'dsh-emacs-list-sessions)
     (define-key map "q" #'quit-window)
     (define-key map "j" #'next-line)
@@ -894,6 +896,32 @@ Archived sessions are always excluded."
       (file-name-nondirectory (directory-file-name path))
     "Workspace"))
 
+(defun dsh-emacs-session--workspace-resources (workspace)
+  "Return decoded environment resources for WORKSPACE, or nil.
+Legacy fixtures without environment metadata return nil."
+  (when-let* ((environment (dsh-emacs--workspace-environment workspace)))
+    (dsh-protocol-environment-resources environment)))
+
+(defun dsh-emacs-session--workspace-directory-badge (resources)
+  "Return a compact header badge for RESOURCES, or nil for one resource."
+  (when (> (length resources) 1)
+    (if (cl-every (lambda (resource)
+                    (equal "dir" (dsh-protocol-environment-resource-kind resource)))
+                  resources)
+        (format " · %d dirs" (length resources))
+      (format " · %d resources" (length resources)))))
+
+(defun dsh-emacs-session--workspace-directory-help (resources)
+  "Return help-echo text listing all directories in RESOURCES, or nil."
+  (when resources
+    (concat "Directories:\n"
+            (mapconcat
+             (lambda (resource)
+               (let ((kind (dsh-protocol-environment-resource-kind resource))
+                     (path (dsh-protocol-environment-resource-path resource)))
+                 (if (equal kind "dir") path (format "%s (%s)" path kind))))
+             resources "\n"))))
+
 (defun dsh-emacs-session--render-group (group)
   "Render a GROUP plist header and its session rows."
   (let* ((label (plist-get group :label))
@@ -902,17 +930,23 @@ Archived sessions are always excluded."
          (group-id (or shortcut ws-id :ungrouped))
          (members (plist-get group :sessions))
          (count (length members))
+         (workspace (and ws-id (dsh-emacs--workspace-by-id ws-id)))
+         (resources (dsh-emacs-session--workspace-resources workspace))
+         (badge (dsh-emacs-session--workspace-directory-badge resources))
+         (help (dsh-emacs-session--workspace-directory-help resources))
          (collapsed (dsh-emacs-session--workspace-collapsed-p group-id)))
     ;; Group header
     (let ((start (point)))
-      (insert (propertize (format "%s%s  (%d)"
+      (insert (propertize (format "%s%s%s  (%d)"
                                   (cond
                                    (collapsed "▸ ")
                                    (t "▾ "))
-                                  label count)
+                                  label (or badge "") count)
                           'face 'dsh-emacs-group-face))
       (when ws-id
         (put-text-property start (point) 'dsh-emacs-workspace-id ws-id))
+      (when help
+        (put-text-property start (point) 'help-echo help))
       (put-text-property start (point)
                          'dsh-emacs-workspace-group-id group-id)
       (put-text-property start (point) 'dsh-emacs-workspace-title label)
@@ -1062,6 +1096,22 @@ Sessions without a nonempty child catalog are left unchanged."
           (puthash label 1 names)
           (setcar entry label))))
     entries))
+
+(defun dsh-emacs-session--read-workspace-id (prompt)
+  "Read a cached workspace ID for PROMPT, qualifying duplicate titles."
+  (let ((entries (dsh-emacs-session--workspace-choices dsh-emacs--workspaces)))
+    (unless entries
+      (user-error "No workspaces loaded"))
+    (cdr (assoc (completing-read prompt entries nil t) entries))))
+
+(defun dsh-emacs-session--workspace-id-for-command (prompt)
+  "Return the workspace at point or in the current chat, else read it for PROMPT."
+  (or (and (derived-mode-p 'dsh-emacs-session-mode)
+           (dsh-emacs-workspace-id-at-point))
+      (and (derived-mode-p 'dsh-emacs-mode)
+           (dsh-emacs--workspace-for-session
+            (or (dsh-emacs--active-session-id) dsh-emacs--buffer-session)))
+      (dsh-emacs-session--read-workspace-id prompt)))
 
 (defun dsh-emacs-session-filter-workspace ()
   "Filter the session list to one workspace (or clear the filter).
@@ -1548,6 +1598,8 @@ goes straight to native selection."
 ;;;###autoload (autoload 'dsh-emacs-rename-workspace "dsh-emacs" nil t)
 ;;;###autoload (autoload 'dsh-emacs-delete-workspace "dsh-emacs" nil t)
 ;;;###autoload (autoload 'dsh-emacs-move-workspace "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-describe-workspace "dsh-emacs" nil t)
+;;;###autoload (autoload 'dsh-emacs-edit-workspace-folders "dsh-emacs" nil t)
 
 (defun dsh-emacs--completing-session-id (prompt &optional filter empty-message)
   "Read a session id with completion against the cached session list.
@@ -2156,6 +2208,167 @@ See `dsh-emacs-session--compute-status' for reminder precedence."
 (defun dsh-emacs-workspace-title-at-point ()
   "Get workspace title at point, or nil."
   (get-text-property (point) 'dsh-emacs-workspace-title))
+
+(defun dsh-emacs-session--workspace-info-text (workspace)
+  "Return readable directory and identity details for WORKSPACE."
+  (let* ((title (or (dsh-protocol-workspace-title workspace)
+                    (dsh-emacs-session--workspace-basename
+                     (dsh-protocol-workspace-path workspace))))
+         (environment (dsh-emacs--workspace-environment workspace))
+         (resources (and environment
+                         (dsh-protocol-environment-resources environment))))
+    (concat
+     (format "%s\n\n" title)
+     (format "Workspace ID: %s\n"
+             (dsh-protocol-workspace-workspace-id workspace))
+     (if environment
+         (concat
+          (format "Environment ID: %s\n"
+                  (dsh-protocol-environment-environment-id environment))
+          (format "Main directory: %s\n\n"
+                  (dsh-protocol-workspace-path workspace))
+          "Directories:\n"
+          (mapconcat
+           (lambda (resource)
+             (let ((kind (dsh-protocol-environment-resource-kind resource))
+                   (path (dsh-protocol-environment-resource-path resource)))
+               (format "%s %-7s %s%s\n"
+                       (if (eq resource (car resources)) "*" " ")
+                       (or kind "unknown") path
+                       (if (eq resource (car resources)) " (main)" ""))))
+           resources ""))
+       (format "Directory: %s\n\nNo environment metadata is loaded.\n"
+               (dsh-protocol-workspace-path workspace))))))
+
+(defun dsh-emacs-describe-workspace (&optional workspace-id)
+  "Display WORKSPACE-ID's identity and all cached directories.
+Interactively use the workspace at point or owning the current chat; otherwise
+prompt among the loaded workspaces.  Uses cached follow data without an RPC."
+  (interactive
+   (list (dsh-emacs-session--workspace-id-for-command "Describe workspace: ")))
+  (let ((workspace (and workspace-id (dsh-emacs--workspace-by-id workspace-id))))
+    (unless workspace
+      (user-error "Workspace is not loaded: %s" workspace-id))
+    (with-help-window (help-buffer)
+      (princ (dsh-emacs-session--workspace-info-text workspace)))
+    workspace-id))
+
+(defun dsh-emacs-session--read-workspace-folders (workspace resources)
+  "Choose one folder edit for WORKSPACE without mutating RESOURCES.
+Return (REPLACEMENT FOLDER-TO-CHECK), or nil for no change."
+  (let* ((main (car resources))
+         (others (cdr resources))
+         (paths (mapcar #'dsh-protocol-environment-resource-path resources))
+         (prompt (format "Edit %s folders (%d, main: %s): "
+                         (or (dsh-protocol-workspace-title workspace)
+                             (dsh-protocol-workspace-workspace-id workspace))
+                         (length paths)
+                         (dsh-emacs-session--workspace-basename (car paths)))))
+    (cl-labels
+        ((pick (label candidates)
+           (let ((path (completing-read label candidates nil t)))
+             (or (cl-find path resources :test #'equal
+                          :key #'dsh-protocol-environment-resource-path)
+                 (user-error "No folder selected")))))
+      (pcase (completing-read prompt
+                              '("Add folder" "Make main folder" "Remove folder")
+                              nil t)
+        ("Add folder"
+         ;; Only the Host can resolve aliases on its filesystem.
+         (let ((path (directory-file-name
+                      (read-directory-name "Add workspace folder: " nil nil t))))
+           (if (member path paths)
+               (progn (message "Folder is already listed") nil)
+             (let ((added (dsh-protocol-environment-resource "dir" path)))
+               (list (append resources (list added)) added)))))
+        ("Make main folder"
+         (if (null others)
+             (progn (message "Already the only folder") nil)
+           (let ((picked (pick "Make main folder: " (cdr paths))))
+             (list (cons picked (remq picked resources)) picked))))
+        ("Remove folder"
+         (if (null others)
+             (progn (message "A workspace needs at least one folder") nil)
+           (let ((removed (pick "Remove folder: " paths)))
+             (if (not (eq removed main))
+                 (list (remq removed resources) nil)
+               (let ((next (if (cdr others)
+                               (pick "New main folder: " (cdr paths))
+                             (car others))))
+                 (list (cons next (remq next others)) next))))))))))
+
+(defun dsh-emacs-session--environment-current-p (workspace-id environment-id
+                                                              updated-at)
+  "Whether WORKSPACE-ID still has ENVIRONMENT-ID at UPDATED-AT in cache."
+  (let* ((workspace (dsh-emacs--workspace-by-id workspace-id))
+         (environment (dsh-emacs--environment-by-id environment-id)))
+    (and workspace environment
+         (equal (dsh-protocol-workspace-default-environment-id workspace)
+                environment-id)
+         (equal (dsh-protocol-environment-updated-at environment) updated-at))))
+
+(defun dsh-emacs-edit-workspace-folders (&optional workspace-id)
+  "Add, promote or remove a folder in WORKSPACE-ID's default environment.
+Use the workspace at point or in the current chat, or prompt for one.
+Check a new folder or new main folder with the Host before submitting
+the full replacement.  Existing chats keep their working directories."
+  (interactive
+   (list (dsh-emacs-session--workspace-id-for-command "Edit workspace folders: ")))
+  (dsh-emacs-server-ensure)
+  (let* ((workspace (and workspace-id (dsh-emacs--workspace-by-id workspace-id)))
+         (environment (dsh-emacs--workspace-environment workspace))
+         (original (and environment (dsh-protocol-environment-resources environment))))
+    (unless workspace
+      (user-error "Workspace is not loaded: %s" workspace-id))
+    (unless environment
+      (user-error "Workspace environment metadata is not loaded"))
+    (unless (and original
+                 (cl-loop for resource in original
+                          for path = (dsh-protocol-environment-resource-path resource)
+                          always (and (equal (dsh-protocol-environment-resource-kind
+                                              resource) "dir")
+                                      (stringp path) (not (string-empty-p path)))))
+      (user-error "Only directory environments can be edited"))
+    (pcase-let* ((id (dsh-protocol-environment-environment-id environment))
+                 (version (dsh-protocol-environment-updated-at environment))
+                 (`(,revised ,check)
+                  (dsh-emacs-session--read-workspace-folders workspace original)))
+      (cl-labels
+          ((submit ()
+             (dsh-emacs--rpc-async
+              "workspace/updateEnvironment"
+              (dsh-protocol-workspace-update-environment-request id revised)
+              (lambda (ok value)
+                ;; Only workspace/follow owns the cache.  This reply can
+                ;; arrive after a newer edit or removal on another client.
+                (cond
+                 ((not ok)
+                  (message "Failed to update workspace folders: %s"
+                           (dsh-emacs-rpc-error-text value)))
+                 ((dsh-protocol-environment-result-environment
+                   (dsh-protocol-environment-result--from-alist value))
+                  (message "Workspace folders updated"))
+                 (t (message "workspace/updateEnvironment returned no environment")))))))
+        (when revised
+          (unless (dsh-emacs-session--environment-current-p workspace-id id version)
+            (user-error "Workspace folders changed while editing; try again"))
+          (if (not check)
+              (submit)
+            (dsh-emacs--rpc-async
+             "workspace/checkResources"
+             (dsh-protocol-workspace-check-resources-request (list check))
+             (lambda (ok value)
+               (cond
+                ((not ok)
+                 (message "Failed to check workspace folders: %s"
+                          (dsh-emacs-rpc-error-text value)))
+                ((dsh-protocol-environment-check-unavailable
+                  (dsh-protocol-environment-check--from-alist value))
+                 (message "Workspace folders not updated; unavailable: %s"
+                          (dsh-protocol-environment-resource-path check)))
+                ((not (dsh-emacs-session--environment-current-p workspace-id id version))
+                 (message "Workspace folders changed while editing; not updated"))
+                (t (submit)))))))))))
 
 (defun dsh-emacs-delete-workspace-at-point ()
   "Remove workspace registration at point (directory and logs are kept)."

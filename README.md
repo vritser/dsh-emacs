@@ -48,7 +48,9 @@ and optional [LaTeX math previews](docs/customization.md#math-previews).
 `M-x dsh-emacs` highlights the current chat or a project's unique matching
 workspace. If several workspaces share a project root, press `C-c C-c` in
 a new project draft to choose one. The `w` filter shows IDs for duplicate
-workspace names.
+workspace names. Multi-folder workspace headers show a directory count;
+`I` describes all folders and `E` [edits them](docs/customization.md#workspace-folders),
+including replacing a missing main folder (dsh 0.4).
 
 - `RET` open session · `c` create session · `TAB` fold group or expand subagents
 - `/` [search session history](docs/customization.md#searching-session-history)

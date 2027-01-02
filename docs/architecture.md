@@ -1036,8 +1036,17 @@ protocol field changes stay in the decoder. Covered payloads:
   decoded name to the target chat; absent/empty values leave the old segment
   unchanged. This value is independent of the selectable preset catalog.
 - `workspace/follow` baseline → `dsh-protocol-workspace-list` (items,
-  archived-session-ids, pinned-session-ids) → `dsh-protocol-workspace`
-  (workspaceId, sessionIds, title, path, createdAt, updatedAt)
+  archived-session-ids, pinned-session-ids, environments) →
+  `dsh-protocol-workspace` (workspaceId, sessionIds, title, path, createdAt,
+  updatedAt, default-environment-id) and `dsh-protocol-environment`
+  (environment-id, resources, createdAt, updatedAt) →
+  `dsh-protocol-environment-resource` (kind, path). Live `environment` and
+  `environmentRemoved` increments decode to an environment struct and ID.
+  `workspace/checkResources` and `workspace/updateEnvironment` use
+  `dsh-protocol-workspace-check-resources-request` and
+  `dsh-protocol-workspace-update-environment-request`; their responses decode
+  through `dsh-protocol-environment-check` and
+  `dsh-protocol-environment-result`.
 - The draft flow reads `dsh-protocol-workspace-result` after
   `workspace/create`. Workspace commands refresh the directory on success.
   `workspace/insertBefore` also returns an ordered list of workspace IDs.
@@ -2453,6 +2462,25 @@ Event updates and workspace move responses apply the same ordering rule,
 appending any unlisted rows in their previous order. Session actions and
 workspace commands live with the list UI. Chat creation and navigation
 stay with the coordinator. See [222](../postmortem/222-shared-module-ownership.md).
+
+`dsh-emacs--environments` is the environment-ID cache. A workspace baseline
+replaces it together with workspaces and archives; environment upserts and
+removals apply independently, including before the first workspace arrives,
+and refresh replay records both. Connection cleanup clears it. The main
+directory stays `WorkspaceView.path`; secondary resources are never used to
+choose a project workspace.
+
+The workspace UI shows a multi-folder count and help text in each header,
+describes cached identities and directories with `I`, and edits local `dir`
+resources with `E`. Each invocation applies one chosen action immediately:
+it snapshots `updatedAt`, preserves stored Host paths, refuses unknown
+resource kinds and checks only added or newly promoted folders with
+`workspace/checkResources`. It sends a full replacement through
+`workspace/updateEnvironment`. Only `workspace/follow` updates the cache,
+so a late HTTP reply cannot undo a newer edit or restore a deleted
+environment. Existing chats and running tools
+keep their working directory. See
+[253](../postmortem/253-workspace-environments.md).
 
 `dsh-emacs--apply-session-list` applies decoded `session/list` rows for
 connection setup, directory refresh and parent availability checks. A full

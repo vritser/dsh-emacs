@@ -350,7 +350,7 @@ does not change any wire contract.
 
 | Area | Host contract at 0.4.0-rc.2 | Impact on dsh-emacs |
 |---|---|---|
-| Workspace identity and environments | Workspaces are identified by `workspaceId`; titles need not be unique, and `workspace/updateEnvironment` can give several Workspaces the same main directory. `workspace/create` resolves an existing directory to its existing Workspace (`created:false`); `workspace/rename` accepts duplicate titles and `workspace/name-conflict` is removed. `WorkspaceView` adds `defaultEnvironmentId`. `workspace/follow` adds `environments` to the baseline and `environment` / `environmentRemoved` increments. New `workspace/updateEnvironment` and `workspace/checkResources` (§4.4). | Existing calls and decoders remain compatible: extra keys are ignored and unknown increments are no-ops. For shared project roots, the draft asks for a workspace and retains its ID. Multi-folder display and editing are optional new UI. |
+| Workspace identity and environments | Workspaces are identified by `workspaceId`; titles need not be unique, and `workspace/updateEnvironment` can give several Workspaces the same main directory. `workspace/create` resolves an existing directory to its existing Workspace (`created:false`); `workspace/rename` accepts duplicate titles and `workspace/name-conflict` is removed. `WorkspaceView` adds `defaultEnvironmentId`. `workspace/follow` adds `environments` to the baseline and `environment` / `environmentRemoved` increments. New `workspace/updateEnvironment` and `workspace/checkResources` (§4.4). | Existing calls stay compatible and the client now caches environments. For shared project roots, the draft asks for a workspace and retains its ID. `I` describes all folders and `E` edits the local directory list (§14). |
 | Workspace files | `workspaceFiles/read`, `readBytes`, `stat`, `list`, `changes`, `search` replace `path` with `WorkspaceLocation {path, hostId?}`. New `workspace-file/host-unavailable` and `host-not-authorized` (§4.16). | dsh-emacs never calls this namespace. Raw `/api/changes.summary`, `/api/changes.diff` and `/api/session/uploadFileBinary` are unchanged and must not be migrated to these RPCs. |
 | Session search | Unary `session/search` is removed. Streamed `session/searchStream` returns ranked snippets and UTF-16 highlight spans through the mux (§4.1). | **Implemented.** [History search](customization.md#searching-session-history) supports archive scopes, highlighted excerpts and index availability. |
 | Queue resume | New `session/resumeQueue {sessionId}` wakes an idle or cold Agent to claim pending items in inbox order: `nextStep` FIFO first, then one queued `nextTurn` prompt (§4.1, §8). | **Implemented.** The queue menu and Next Message arrow resume the idle queue with attachments intact. During a turn, they still steer by item ID. |
@@ -1348,9 +1348,8 @@ environment of each Workspace in `items`, in the same order. `environment`
 inserts or replaces an `EnvironmentView` by `environmentId`; an environment
 frame may arrive before the first Workspace upsert that uses it. A change to an
 environment's resources is also followed by affected Workspace upserts because
-`path`/`updatedAt` may change. `environmentRemoved` deletes it. Current Emacs
-ignores these two unknown increments and only reads the fields it knows; it has
-no environment cache or multi-folder UI yet.
+`path`/`updatedAt` may change. `environmentRemoved` deletes it. Emacs
+applies both increments to its environment cache.
 Session-list `p` calls `workspace/pinSession` or `workspace/unpinSession`.
 Only the stream updates pin ranks so a late RPC reply cannot undo a newer
 pin change from Web.
@@ -3515,12 +3514,27 @@ unavailable index and ignores `hasMore`, `progress` and `complete`.
 A hit has no event cursor, so `RET` opens the session by ID.
 See [decision 249](../postmortem/249-session-history-search.md).
 
+### Workspace environments
+
+The workspace stream populates the `EnvironmentView` cache. A workspace header
+shows a directory count when its default environment has more than one
+resource, with all paths in help text. `I` (`dsh-emacs-describe-workspace`)
+lists identities and directories; `E` (`dsh-emacs-edit-workspace-folders`)
+applies one local `dir` action at a time. It checks `updatedAt`, calls
+`workspace/checkResources` for an added or newly promoted folder, then
+submits the full list through `workspace/updateEnvironment`. The reply
+confirms the write. Only `workspace/follow` updates the cached folders
+and main path. See
+[workspace folders](customization.md#workspace-folders) and
+[decision 253](../postmortem/253-workspace-environments.md).
+
 ### Compatibility and required work
 
 No used RPC, mux frame, authentication exchange, raw upload or changes-diff
 route was removed or changed in a breaking way. The 46 unary RPCs and nine
 logical streams called by dsh-emacs 0.9.x remain available. The client
-adds `session/resumeQueue` as its 47th unary RPC and `session/searchStream`
+adds `session/resumeQueue`, `workspace/checkResources` and
+`workspace/updateEnvironment` for 49 unary RPCs, and `session/searchStream`
 as its tenth logical stream. It never called the removed `session/search`
 or sent `session/fork.origin`. All new
 projection/event fields are optional or additive and current decoders either
@@ -3532,7 +3546,7 @@ These 0.4.0 behaviors need separate checks beyond the default E2E suite.
 |---|---|
 | Unknown default events | Fixture `environment/change` in snapshot, live and paged history paths; verify cursor advancement, later rendering and history pagination. `auxiliary-model/changed` emit must be a silent no-op. |
 | Successful `assistant/attempt` | Exercise a runtime-lowered `max-tokens` reply retried by compaction; verify the discarded stream becomes one attempt row, compaction renders, the replacement message replaces the new live body, and reconnect snapshots agree. Review "Incomplete reply" wording for a non-failure attempt. |
-| Workspace identity | Several Workspaces may share one main directory/title. Drafts wait for the baseline and ask which ID to use for shared roots. The workspace filter disambiguates duplicate names. Keep existing single-folder flows while ignoring new environment increments. |
+| Workspace identity and environments | Several Workspaces may share one main directory/title. Drafts wait for the baseline and ask which ID to use for shared roots, and the filter disambiguates duplicate names. Environment increments are cached and replayed; `I`/`E` cover folder display and local editing. Exercise multi-folder sessions, unavailable-directory rejection and follow updates to a new main path against a real server. |
 | Fork of interrupted cold Sessions | Cutting only at stored events can return `session/fork-unavailable` where synthetic read-time closers previously allowed a cut. Surface the failure clearly and update fork expectations/tests. |
 | Background jobs | Attached foreground jobs no longer appear in the `job/list` roster; `job/follow` still observes an explicitly addressed attached job. Confirm the Emacs job roster intentionally shows only detached/background work. |
 | Subagent history | A local fork may inherit parent events before the delegating `step/start`, including earlier steps of an active turn. Verify continuable child snapshots/history contain no assumption that only completed turns are inherited. |
@@ -3541,7 +3555,6 @@ These 0.4.0 behaviors need separate checks beyond the default E2E suite.
 
 | Priority | Candidate | Existing Emacs surface and integration boundary |
 |---|---|---|
-| P1, medium | Workspace environments | Cache `environments`/`defaultEnvironmentId`, show all folders, subscribe to environment increments and use `checkResources` before `updateEnvironment`. Directory editing is local-UI work; no Host picker RPC is required for local resources. |
 | P2, medium | Auxiliary models | Extend the primary model picker with per-task model/effort preferences from `models/catalog` descriptors through `settings/describe` / `settings/mutate` CAS. Benefits cost/latency control; otherwise automatic selection keeps working unchanged. |
 | P2, small | Job description | Use optional `JobView.description` as the roster/output heading when nonblank, retaining `label` as fallback. `attached` jobs should remain hidden. |
 

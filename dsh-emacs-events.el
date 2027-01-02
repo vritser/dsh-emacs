@@ -1738,6 +1738,10 @@ repaint themselves here; the drain batches them and repaints once."
      (dsh-emacs-events--host-upsert-workspace (cadr frame)))
     (:remove-workspace
      (dsh-emacs-events--host-remove-workspace (cadr frame)))
+    (:upsert-environment
+     (dsh-emacs-events--host-upsert-environment (cadr frame)))
+    (:remove-environment
+     (dsh-emacs-events--host-remove-environment (cadr frame)))
     (:reorder-workspaces
      (dsh-emacs-events--host-reorder-workspaces (cadr frame)))
     (:set-archived
@@ -1809,6 +1813,16 @@ the cached workspace (including its `session-ids') is replaced wholesale."
            (not (equal workspace-id
                        (dsh-protocol-workspace-workspace-id ws))))
          dsh-emacs--workspaces))
+  (dsh-emacs-events--host-repaint))
+
+(defun dsh-emacs-events--host-upsert-environment (environment)
+  "Insert or replace ENVIRONMENT in the cache and repaint workspace headers."
+  (dsh-emacs--upsert-environment environment)
+  (dsh-emacs-events--host-repaint))
+
+(defun dsh-emacs-events--host-remove-environment (environment-id)
+  "Remove ENVIRONMENT-ID from the cache and repaint workspace headers."
+  (dsh-emacs--remove-environment environment-id)
   (dsh-emacs-events--host-repaint))
 
 (defun dsh-emacs-events--host-reorder-workspaces (workspace-ids)
@@ -2008,6 +2022,15 @@ retires a pending waterfall by `eventId'."
       ("remove"
        (dsh-emacs-events--host-remove-workspace value)
        (dsh-emacs-events--host-frame-record (list :remove-workspace value)))
+      ("environment"
+       (when value
+         (dsh-emacs-events--host-upsert-environment value)
+         (dsh-emacs-events--host-frame-record (list :upsert-environment value))))
+      ("environmentRemoved"
+       (when value
+         (dsh-emacs-events--host-remove-environment value)
+         (dsh-emacs-events--host-frame-record
+          (list :remove-environment value))))
       ("order"
        (dsh-emacs-events--host-reorder-workspaces value)
        (dsh-emacs-events--host-frame-record (list :reorder-workspaces value)))
@@ -2120,9 +2143,10 @@ retires a pending waterfall by `eventId'."
 (defun dsh-emacs-events--host-workspace-baseline (baseline)
   "Replace registry caches from a workspace BASELINE or a live replacement."
   (pcase-let (((cl-struct dsh-protocol-workspace-list items
-                         archived-session-ids pinned-session-ids)
+                         archived-session-ids pinned-session-ids environments)
                baseline))
     (setq dsh-emacs--workspaces items)
+    (dsh-emacs--install-environments environments)
     (dsh-emacs-events--host-set-pinned pinned-session-ids)
     (dsh-emacs-events--host-set-archived archived-session-ids)
     (dsh-emacs-events--host-repaint)))

@@ -18,6 +18,13 @@ minor) and stay undated until the release is cut.
 
 ### Added
 
+- **See and edit a workspace's folders.** Workspace headers with multiple
+  folders show a directory count and list every path in their help text.
+  Press `I` to describe a workspace or `E` to add, remove or choose a new
+  main folder. You can replace a missing main folder without recreating
+  it. Existing chats keep their working directory.
+  (rationale: [postmortem/253](postmortem/253-workspace-environments.md))
+
 - **Find sessions across workspaces.** Press `/` in the session list to
   search titles and messages, or `C-u /` to choose an archive scope.
   Pick a loaded title immediately or open a match as it arrives from

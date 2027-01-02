@@ -37,6 +37,11 @@ and the index table that cache state describes.")
 (defvar dsh-emacs--workspaces nil
   "Cache of the workspace list.")
 
+(defvar dsh-emacs--environments (make-hash-table :test 'equal)
+  "Environment ID → decoded `dsh-protocol-environment' for workspaces.
+Rebuilt from each `workspace/follow' baseline and updated by environment
+increments.  Missing or unknown IDs are normal while streams reconnect.")
+
 (defvar dsh-emacs--archived-sessions nil
   "Set of archived session IDs (hash table).")
 
@@ -164,6 +169,39 @@ any older parent read, including rows absent from the new directory."
   "Display title for SESSION-ID, identical to the session list row, or nil."
   (let ((item (dsh-emacs--chat-session-item session-id)))
     (and item (dsh-emacs-session--display-title item))))
+
+(defun dsh-emacs--install-environments (environments)
+  "Replace the environment cache with decoded ENVIRONMENTS."
+  (let ((table (make-hash-table :test 'equal)))
+    (dolist (environment environments)
+      (when-let* ((id (dsh-protocol-environment-environment-id environment)))
+        (puthash id environment table)))
+    (setq dsh-emacs--environments table)))
+
+(defun dsh-emacs--upsert-environment (environment)
+  "Insert or replace ENVIRONMENT in the environment cache.
+An upsert before the first workspace baseline is valid and retained."
+  (when-let* ((id (dsh-protocol-environment-environment-id environment)))
+    (unless (hash-table-p dsh-emacs--environments)
+      (setq dsh-emacs--environments (make-hash-table :test 'equal)))
+    (puthash id environment dsh-emacs--environments)))
+
+(defun dsh-emacs--remove-environment (environment-id)
+  "Remove ENVIRONMENT-ID from the environment cache, if present."
+  (when (hash-table-p dsh-emacs--environments)
+    (remhash environment-id dsh-emacs--environments)))
+
+(defun dsh-emacs--environment-by-id (environment-id)
+  "Return the cached environment struct with ENVIRONMENT-ID, or nil."
+  (when (and environment-id (hash-table-p dsh-emacs--environments))
+    (gethash environment-id dsh-emacs--environments)))
+
+(defun dsh-emacs--workspace-environment (workspace)
+  "Return WORKSPACE's cached default environment, or nil.
+Older fixtures or snapshots without environment metadata return nil."
+  (when workspace
+    (dsh-emacs--environment-by-id
+     (dsh-protocol-workspace-default-environment-id workspace))))
 
 (defun dsh-emacs--workspace-by-id (workspace-id)
   "Return the cached workspace struct with WORKSPACE-ID, or nil."

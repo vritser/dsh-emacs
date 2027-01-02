@@ -495,7 +495,47 @@ These default keys apply in the session list opened by `M-x dsh-emacs`:
 | `R` | Rename the workspace under point |
 | `D` | Delete the workspace under point |
 | `M` | Reorder the workspace under point |
+| `I` | Describe the workspace under point and list all folders |
+| `E` | Edit the workspace's default environment folders |
 | `w` | Filter by workspace; empty input clears the filter |
+
+### Workspace folders
+
+With dsh 0.4, a workspace has a default environment containing one or more
+directory resources. The first directory is the main folder where new
+sessions start; the others are additional folders available to its sessions.
+A workspace header with more than one folder shows a count such as `· 2
+dirs`, and its `help-echo` lists every path.
+
+Press `I` on a workspace header or run `M-x dsh-emacs-describe-workspace`
+in a chat. The command prompts for a workspace if needed. It shows the
+workspace and environment IDs, main folder and all cached directories in
+a read-only help buffer without calling the server.
+
+Press `E` (`dsh-emacs-edit-workspace-folders`) to edit the default
+environment. Each invocation chooses one action and applies it immediately:
+
+- **Add folder** reads an existing local directory and appends it.
+- **Make main folder** moves an existing additional folder to the front; the
+  former main folder remains available as an additional folder.
+- **Remove folder** removes any folder except the last one. If you remove
+  the main folder, the only remaining folder becomes main. When several
+  remain, choose the new main folder.
+
+`C-g` cancels the current prompt. Emacs checks that a newly added folder
+or a newly selected main folder is available on the server. Other missing
+folders can stay in the list. If the only folder is missing, add a working
+folder first, then remove the missing one.
+
+If the environment changes during selection or the availability check,
+Emacs abandons the edit. Otherwise it submits one complete replacement.
+The folder list and main path refresh through `workspace/follow`.
+
+Existing chats and running tools keep their current working directory.
+New sessions start in the new main folder. Environments containing
+non-directory resource kinds are shown by `I` but refuse `E` instead of
+dropping unfamiliar resources. Older servers without environment metadata
+show only the workspace's main path.
 
 ### Searching session history
 

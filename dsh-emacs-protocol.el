@@ -690,6 +690,35 @@ decide whether the sample is usable and which estimate to display."
   context-projected
   model-selection)
 
+(cl-defstruct (dsh-protocol-environment-resource
+               (:constructor dsh-protocol-environment-resource (kind path))
+               (:constructor dsh-protocol-environment-resource--from-alist
+                             (alist
+                              &aux
+                              (kind (cdr (assq 'kind alist)))
+                              (path (cdr (assq 'path alist))))))
+  "One resource of a workspace environment.
+`dir' resources carry an absolute PATH; unknown KIND values are retained."
+  kind
+  path)
+
+(cl-defstruct (dsh-protocol-environment
+               (:constructor dsh-protocol-environment--from-alist
+                             (alist
+                              &aux
+                              (environment-id (cdr (assq 'environmentId alist)))
+                              (resources
+                               (mapcar #'dsh-protocol-environment-resource--from-alist
+                                       (dsh-protocol--list
+                                        (dsh-protocol--field 'resources alist))))
+                              (created-at (cdr (assq 'createdAt alist)))
+                              (updated-at (cdr (assq 'updatedAt alist))))))
+  "A saved workspace environment: its ID and ordered directory resources."
+  environment-id
+  resources
+  created-at
+  updated-at)
+
 (cl-defstruct (dsh-protocol-workspace
                (:constructor dsh-protocol-workspace--from-alist
                              (alist
@@ -700,7 +729,9 @@ decide whether the sample is usable and which estimate to display."
                               (title (cdr (assq 'title alist)))
                               (path (cdr (assq 'path alist)))
                               (created-at (cdr (assq 'createdAt alist)))
-                              (updated-at (cdr (assq 'updatedAt alist))))))
+                              (updated-at (cdr (assq 'updatedAt alist)))
+                              (default-environment-id
+                               (cdr (assq 'defaultEnvironmentId alist))))))
   "One workspace row of the `workspace/follow' baseline (the
 `WorkspaceView' shape)."
   workspace-id
@@ -708,7 +739,8 @@ decide whether the sample is usable and which estimate to display."
   title
   path
   created-at
-  updated-at)
+  updated-at
+  default-environment-id)
 
 (cl-defstruct (dsh-protocol-workspace-list
                (:constructor dsh-protocol-workspace-list--from-alist
@@ -722,11 +754,16 @@ decide whether the sample is usable and which estimate to display."
                                 (dsh-protocol--field 'archivedSessionIds alist)))
                               (pinned-session-ids
                                (dsh-protocol--list
-                                (dsh-protocol--field 'pinnedSessionIds alist))))))
-  "Workspace registry snapshot with archives and most recent pins first."
+                                (dsh-protocol--field 'pinnedSessionIds alist)))
+                              (environments
+                               (mapcar #'dsh-protocol-environment--from-alist
+                                       (dsh-protocol--list
+                                        (dsh-protocol--field 'environments alist)))))))
+  "Workspace registry snapshot with archives, pins and environments."
   items
   archived-session-ids
-  pinned-session-ids)
+  pinned-session-ids
+  environments)
 
 (cl-defstruct (dsh-protocol-workspace-result
                (:constructor dsh-protocol-workspace-result--from-alist
@@ -2507,6 +2544,10 @@ wire array []; absent/null items retain the control-baseline route."
         (when-let* ((workspace (dsh-protocol--field 'workspace frame)))
           (dsh-protocol-workspace--from-alist workspace)))
        ("remove" (dsh-protocol--field 'workspaceId frame))
+       ("environment"
+        (when-let* ((environment (dsh-protocol--field 'environment frame)))
+          (dsh-protocol-environment--from-alist environment)))
+       ("environmentRemoved" (dsh-protocol--field 'environmentId frame))
        ("order" (dsh-protocol--list
                  (dsh-protocol--field 'workspaceIds frame)))
        ("archived" (dsh-protocol--list
@@ -2655,6 +2696,39 @@ Request background activation and assistant frames; omit a nil message bound."
   "Encode moving WORKSPACE before BEFORE, or to the end when nil."
   `((request . ((workspaceId . ,workspace)
                 ,@(when before `((beforeWorkspaceId . ,before)))))))
+
+(defun dsh-protocol--environment-resources-json (resources)
+  "Return decoded environment RESOURCES as a JSON-compatible vector."
+  (unless (listp resources)
+    (error "Environment resources must be a list"))
+  (vconcat
+   (mapcar
+    (lambda (resource)
+      (unless (dsh-protocol-environment-resource-p resource)
+        (error "Not a decoded environment resource: %S" resource))
+      (let ((kind (dsh-protocol-environment-resource-kind resource))
+            (path (dsh-protocol-environment-resource-path resource)))
+        (unless (and (stringp kind) (not (string-empty-p kind))
+                     (stringp path) (not (string-empty-p path)))
+          (error "Environment resource needs a kind and path: %S" resource))
+        `((kind . ,kind) (path . ,path))))
+    resources)))
+
+(defun dsh-protocol-workspace-update-environment-request (environment-id resources)
+  "Encode replacing ENVIRONMENT-ID's complete resource list with RESOURCES.
+RESOURCES is a non-empty list of decoded `dsh-protocol-environment-resource'
+structs as returned by `dsh-protocol-environment-resource'."
+  (unless (and (stringp environment-id) (not (string-empty-p environment-id)))
+    (error "Environment ID must be a non-empty string: %S" environment-id))
+  (let ((encoded (dsh-protocol--environment-resources-json resources)))
+    (when (zerop (length encoded))
+      (error "An environment needs at least one resource"))
+    `((request . ((environmentId . ,environment-id)
+                  (resources . ,encoded))))))
+
+(defun dsh-protocol-workspace-check-resources-request (resources)
+  "Encode an availability check for RESOURCES, a list of decoded resources."
+  `((request . ((resources . ,(dsh-protocol--environment-resources-json resources))))))
 
 (defun dsh-protocol-job-list-request (session)
   "Encode a background job roster subscription for SESSION."
@@ -3349,6 +3423,28 @@ the server provides, or nil when the error names none."
 (defun dsh-protocol-workspace-order--from-alist (value)
   "Return the authoritative workspace order in RPC VALUE as a list."
   (dsh-protocol--list (dsh-protocol--field 'workspaceIds value)))
+
+(cl-defstruct (dsh-protocol-environment-result
+               (:constructor dsh-protocol-environment-result--from-alist
+                             (alist
+                              &aux
+                              (environment
+                               (when-let* ((value (dsh-protocol--field
+                                                   'environment alist)))
+                                 (dsh-protocol-environment--from-alist value))))))
+  "The `workspace/updateEnvironment' response."
+  environment)
+
+(cl-defstruct (dsh-protocol-environment-check
+               (:constructor dsh-protocol-environment-check--from-alist
+                             (alist
+                              &aux
+                              (unavailable
+                               (mapcar #'dsh-protocol-environment-resource--from-alist
+                                       (dsh-protocol--list
+                                        (dsh-protocol--field 'unavailable alist)))))))
+  "The `workspace/checkResources' response: unavailable resources."
+  unavailable)
 
 (defun dsh-protocol-job-kill--from-alist (value)
   "Return the server's job kill outcome in VALUE, if present."

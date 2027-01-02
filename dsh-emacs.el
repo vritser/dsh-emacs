@@ -2636,6 +2636,7 @@ without probing or starting the default server.  Unsent work blocks a switch."
     (setq dsh-emacs--reading-timer nil))
   (cl-incf dsh-emacs--session-list-fetch-generation)
   (dsh-emacs--sessions-install nil)
+  (dsh-emacs--install-environments nil)
   (setq dsh-emacs--workspaces nil
         dsh-emacs--agent-presets nil dsh-emacs--archived-sessions nil
         dsh-emacs--pinned-sessions nil
